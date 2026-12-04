@@ -52,16 +52,17 @@ public class Position extends Observable {
 		assert invariant();
 	}
 	
-	/** Retreat up the current path until we reach an item that is actually
-	 * reachable from the root. This is needed in case we complete a one-shot
-	 * item that is the current item (which can cascade).
+	/** Trim the current path at the first link removed by cascading completion.
 	 */
 	private void moveUpUntilOk() {
-		while (path.size() > 0) {
-			Item parent = path.get(path.size() - 1);
-			if (parent.hasKid(current)) return;
-			current = parent;
-			path.remove(path.size() - 1);
+		for (int i = 0; i < path.size(); i++) {
+			Item parent = path.get(i);
+			Item child = i + 1 < path.size() ? path.get(i + 1) : current;
+			if (!parent.hasKid(child)) {
+				current = parent;
+				path.subList(i, path.size()).clear();
+				return;
+			}
 		}
 	}
 
@@ -72,6 +73,27 @@ public class Position extends Observable {
 		path.add(current);
 		current = k;
 		assert invariant();
+	}
+
+	/// Return the current location as child indexes from the root.
+	public int[] location() {
+		int[] indexes = new int[path.size()];
+		for (int i = 0; i < indexes.length; i++) {
+			Item child = i + 1 < path.size() ? path.get(i + 1) : current;
+			indexes[i] = path.get(i).indexOfKid(child);
+		}
+		return indexes;
+	}
+
+	/// Navigate to a saved location, stopping at the deepest valid list.
+	/// Requires that no edit is active.
+	public void restoreLocation(int[] indexes) {
+		path.clear();
+		current = model.root;
+		for (int index : indexes) {
+			if (index < 0 || index >= current.numKids()) return;
+			moveDownTo(current.get(index));
+		}
 	}
 
 	public Iterable<Item> items() {
@@ -257,6 +279,12 @@ public class Position extends Observable {
 	private void addKid(Item k) {
 		current.addKid(k);
 		notifyChanged();		
+	}
+
+	/// Move the top-level checklists from a separately loaded model into the current list.
+	public void importChecklists(Model imported) {
+		current.adoptKids(imported.root);
+		notifyChanged();
 	}
 	public void removeKid(Item k) throws Item.Warning {
 		if (!current.hasKid(k))

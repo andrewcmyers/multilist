@@ -5,7 +5,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
+import java.util.Map;
 import java.util.Set;
 
 public class Item implements Iterable<Item>, Serializable {
@@ -74,6 +76,47 @@ public class Item implements Iterable<Item>, Serializable {
 		name = "ALL";
 		assert invariant();
 	}	
+
+	/// Return an independent copy of this item and its descendants, preserving child order
+	/// and shared descendants.
+	public Item copyChecklist() {
+		return copyChecklist(new IdentityHashMap<Item, Item>(), newItems(), false);
+	}
+
+	/// Rebuild parent links from child links, dropping links back to ancestors in child order.
+	public Item copyChecklistForImport() {
+		return copyChecklist(new IdentityHashMap<Item, Item>(), newItems(), true);
+	}
+
+	/// Copy this checklist into an existing mapping, optionally dropping cyclic links.
+	private Item copyChecklist(Map<Item, Item> copies, Set<Item> ancestors, boolean repairCycles) {
+		Item copy = copies.get(this);
+		if (copy != null) return copy;
+		if (name == null || note == null || quantity < 1 || kids == null || kid_ordering == null
+				|| kids.size() != kid_ordering.size()
+				|| !kids.equals(new HashSet<Item>(kid_ordering)) || kids.contains(null)) {
+			throw new IllegalArgumentException("Invalid checklist item.");
+		}
+		copy = new Item();
+		copy.name = name;
+		copy.note = note;
+		copy.quantity = quantity;
+		copy.due_date = due_date;
+		copy.fulfilled = fulfilled;
+		copy.showFulfilled = showFulfilled;
+		copy.removeOnFulfill = removeOnFulfill;
+		copies.put(this, copy);
+		ancestors.add(this);
+		for (Item kid : kid_ordering) {
+			if (ancestors.contains(kid)) {
+				if (!repairCycles) throw new IllegalArgumentException("Checklist contains a cycle.");
+				continue;
+			}
+			copy.addKid(kid.copyChecklist(copies, ancestors, repairCycles));
+		}
+		ancestors.remove(this);
+		return copy;
+	}
 	public Set<Item> newItems() {
 		return new HashSet<Item>();
 	}
@@ -113,6 +156,17 @@ public class Item implements Iterable<Item>, Serializable {
 		unfulfilledKids_computed = false;
 		assert invariant();
 		return result;
+	}
+
+	/// Transfer the top-level checklists from a separately imported model.
+	void adoptKids(Item importedRoot) {
+		for (Item kid : importedRoot.kid_ordering) {
+			addKid(kid);
+			kid.parents.remove(importedRoot);
+		}
+		importedRoot.kids.clear();
+		importedRoot.kid_ordering.clear();
+		importedRoot.unfulfilledKids_computed = false;
 	}
 	public boolean removeKid(Item k) throws Warning {
 		assert invariant();
@@ -173,13 +227,14 @@ public class Item implements Iterable<Item>, Serializable {
 			if (!bumped) due_date = now.plusDays(1);
 		}
 		fulfilled = f;
-		Set<Item> par = parents;
-		outer: for (Item p : par) {
+		boolean remove = removeWhenComplete() && fulfilled;
+		// Removing this item from a parent also removes that parent from parents.
+		Iterable<Item> currentParents = remove ? new ArrayList<Item>(parents) : parents;
+		outer: for (Item p : currentParents) {
 			p.unfulfilledKids_computed = false;
-			if (removeWhenComplete() && fulfilled) {
+			if (remove) {
 				try {
-					ret = true;
-					p.removeKid(this);
+					ret |= p.removeKid(this);
 				} catch (Warning e) {
 					// silently stop removals that break the rules
 				}
@@ -240,6 +295,11 @@ public class Item implements Iterable<Item>, Serializable {
 	Item get(int i) {
 		assert 0 <= i && i < kids.size();
 		return kid_ordering.get(i);
+	}
+
+	/// Return the child's display index or -1 if it is absent.
+	int indexOfKid(Item kid) {
+		return kid_ordering.indexOf(kid);
 	}
 
 	public Iterable<Item> orderedKids() {

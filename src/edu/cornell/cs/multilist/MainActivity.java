@@ -3,13 +3,16 @@ package edu.cornell.cs.multilist;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.graphics.Color;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.*;
@@ -54,11 +57,15 @@ public class MainActivity extends Activity {
 	TextView edit_text;
 	TextView notes;
 	Button clear_date;
-	PopupWindow popup; // null if no popup
+	private File pendingExport;
 
 	static final String APP_STATE_KEY = "state";
 	static final String PERSISTENT_STATE_KEY = "MultiList";
 	static final String ENCODING_CHARSET = "ISO-8859-1";
+	private static final String PENDING_EXPORT_KEY = "pendingExport";
+	private static final String LOCATION_KEY = "location";
+	private static final int IMPORT_DOCUMENT = 1;
+	private static final int EXPORT_DOCUMENT = 2;
 
 	static final int selectedColor = Color.argb(255, 155, 147, 100),
 			scrollerColor = Color.argb(255, 32, 32, 40),
@@ -81,6 +88,10 @@ public class MainActivity extends Activity {
 	protected void onCreate(Bundle savedInstanceState) {
 		super.onCreate(savedInstanceState);
 		restoreState(savedInstanceState);
+		if (savedInstanceState != null) {
+			String filename = savedInstanceState.getString(PENDING_EXPORT_KEY);
+			if (filename != null) pendingExport = new File(getCacheDir(), filename);
+		}
 
 		setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
 		
@@ -111,6 +122,10 @@ public class MainActivity extends Activity {
 		add(scroller,  box);
 		
 		pos = new Position(model);
+		if (savedInstanceState != null) {
+			int[] location = savedInstanceState.getIntArray(LOCATION_KEY);
+			if (location != null) pos.restoreLocation(location);
+		}
 
 		setup();
 		setContentView(outer);
@@ -156,6 +171,8 @@ public class MainActivity extends Activity {
 	@Override
 	protected void onSaveInstanceState(Bundle savedState) {
 		savedState.putSerializable(APP_STATE_KEY, model);
+		savedState.putIntArray(LOCATION_KEY, pos.location());
+		if (pendingExport != null) savedState.putString(PENDING_EXPORT_KEY, pendingExport.getName());
 	}
 
 	@Override
@@ -458,7 +475,11 @@ public class MainActivity extends Activity {
 	}
 
 	private void finishEditing() {
-		pos.setNote(notes.getText().toString());
+		finishEditing(pos.current());
+	}
+
+	private void finishEditing(Item viewedItem) {
+		viewedItem.setNote(notes.getText().toString());
 		if (pos.isEditing()) {
 			pos.finishEditing(edit_text.getText().toString());
 			setup_row(pos.editItem(), edit_row);
@@ -607,9 +628,10 @@ public class MainActivity extends Activity {
 					navigateDownTo(k);
 					return;					
 				}
+				Item viewedItem = pos.current();
 				boolean removed = pos.setCompleted(k, !cb.isChecked(), AndroidDateFactory.now());
 				if (removed || !pos.showCompleted()) {
-					finishEditing();
+					finishEditing(viewedItem);
 					setup();
 				}
 			}
@@ -723,15 +745,6 @@ public class MainActivity extends Activity {
 		return true;
 	}
 	
-	public void onBackPressed() {
-		if (popup != null) {
-			popup.dismiss();
-			popup = null;
-		} else {
-			super.onBackPressed();
-		}
-	}
-
 	@Override
 	public boolean onOptionsItemSelected(MenuItem item) {
 		String op = item.getTitle().toString();
@@ -753,79 +766,148 @@ public class MainActivity extends Activity {
 		return super.onOptionsItemSelected(item);
 	}
 	
-	static class FilePopup {
-		EditText prompt;
-		PopupWindow popup;
-	}
-	
-	FilePopup createFilePopup(String message) {
-		LinearLayout content = new LinearLayout(this);
-		content.setBackgroundColor(Color.DKGRAY);
-		content.setOrientation(LinearLayout.VERTICAL);
-		TextView msg = new TextView(this);
-		msg.setText(message);
-		final EditText file_prompt = new EditText(this);
-		file_prompt.setMaxLines(1);
-		file_prompt.setInputType(InputType.TYPE_CLASS_TEXT);
-		content.addView(file_prompt);
-		content.addView(msg);
-		final PopupWindow pw = new PopupWindow(content);
-		pw.showAtLocation(outer, Gravity.TOP, 10, 10);
-		pw.setOutsideTouchable(true);
-		pw.setFocusable(true);
-		Display display = getWindowManager().getDefaultDisplay();
-		
-		int screenWidth = display.getWidth();
-		int screenHeight = display.getHeight();
-		pw.update(screenWidth-20, screenHeight/4);
-		popup = pw;
-		
-		FilePopup ret = new FilePopup();
-		ret.prompt = file_prompt;
-		ret.popup = pw;
-		return ret;
-	}
-
+	/// Start exporting the open checklist or a full backup from the root view.
 	private void export_items() {
-		final FilePopup fpop = createFilePopup("Export item to file:");
-		
-		fpop.prompt.setOnKeyListener(new OnKeyListener() {
-			@Override
-			public boolean onKey(View v, int keyCode, KeyEvent event) {
-				if (keyCode == KeyEvent.KEYCODE_ENTER) {			
-//					IO.exportToFile(model.root, popup.prompt.getText().toString());
-					IO.exportToFile(pos.current(), fpop.prompt.getText().toString());
+		finishEditing();
+		if (Build.VERSION.SDK_INT < 19) {
+			promptForFile(true);
+			return;
+		}
 
-					fpop.popup.dismiss();
-					return true;
-				}
-				return false;
-			}			
-		});
+		try {
+			pendingExport = File.createTempFile("multilist-", ".mlist", getCacheDir());
+			Item item = pos.current();
+			IO.exportToFile(item, new FileOutputStream(pendingExport));
+			String title = item.isRoot() ? "multilist" : item.name().replace('/', '_').replace('\\', '_');
+			Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+					.addCategory(Intent.CATEGORY_OPENABLE)
+					.setType("application/octet-stream")
+					.putExtra(Intent.EXTRA_TITLE, title + ".mlist");
+			startActivityForResult(picker, EXPORT_DOCUMENT);
+		} catch (IOException | SecurityException | ActivityNotFoundException e) {
+			clearPendingExport();
+			warn("Could not export checklist. " + e.getMessage());
+		}
 	}
 
+	/// Start selecting a checklist or backup to import.
 	private void import_items() {
-		final FilePopup fpop = createFilePopup("Import from file:");
-		fpop.prompt.setOnKeyListener(new OnKeyListener() {
-			@Override
-			public boolean onKey(View v, int keyCode, KeyEvent event) {
-				if (keyCode == KeyEvent.KEYCODE_ENTER) {	
-					Object read_obj = IO.importFromFile(fpop.prompt.getText().toString());
-					fpop.popup.dismiss();
-					if (read_obj instanceof Model) {
-						System.out.println("read a model successfully?");
-						// Models should be merged.
-						model = (Model) read_obj;
-						pos = new Position(model);
-					} else if (read_obj instanceof Item) {
-						pos.current().addKid((Item) read_obj);
-					}
-					setup();
-					return true;
+		finishEditing();
+		if (Build.VERSION.SDK_INT < 19) {
+			promptForFile(false);
+			return;
+		}
+
+		Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+				.addCategory(Intent.CATEGORY_OPENABLE)
+				.setType("*/*");
+		try {
+			startActivityForResult(picker, IMPORT_DOCUMENT);
+		} catch (ActivityNotFoundException e) {
+			warn("This device could not open a file picker.");
+		}
+	}
+
+	/// Finish importing or exporting the selected document.
+	@Override
+	protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+		super.onActivityResult(requestCode, resultCode, data);
+		if (requestCode != IMPORT_DOCUMENT && requestCode != EXPORT_DOCUMENT) return;
+
+		boolean exporting = requestCode == EXPORT_DOCUMENT;
+		try {
+			Uri document = data == null ? null : data.getData();
+			if (resultCode != RESULT_OK || document == null) return;
+
+			if (exporting) {
+				if (pendingExport == null || !pendingExport.isFile()) {
+					throw new IOException("Please choose Export again.");
 				}
-				return false;
-			}			
-		});
+				OutputStream out = getContentResolver().openOutputStream(document);
+				if (out == null) throw new IOException("Could not open the destination.");
+				IO.copyFile(pendingExport, out);
+			} else {
+				InputStream in = getContentResolver().openInputStream(document);
+				if (in == null) throw new IOException("Could not open the selected file.");
+				applyImport(IO.importFromFile(in));
+			}
+		} catch (IOException | SecurityException e) {
+			warn((exporting ? "Could not export checklist. " : "Could not import checklist. ")
+					+ e.getMessage());
+		} finally {
+			if (exporting) clearPendingExport();
+		}
+	}
+
+	/// Discard the export staged for the file picker.
+	private void clearPendingExport() {
+		if (pendingExport != null) {
+			pendingExport.delete();
+			pendingExport = null;
+		}
+	}
+
+	/// Prompt for a file path on Android versions without the system document picker.
+	private void promptForFile(final boolean exporting) {
+		final EditText path = new EditText(this);
+		path.setSingleLine(true);
+		path.setHint("File path");
+		new AlertDialog.Builder(this)
+				.setTitle(exporting ? "Export checklist" : "Import checklist")
+				.setView(path)
+				.setNegativeButton(android.R.string.cancel, null)
+				.setPositiveButton(exporting ? "Export" : "Import", (dialog, which) -> {
+					String filename = path.getText().toString();
+					try {
+						if (filename.trim().isEmpty()) throw new IOException("Enter a file path.");
+						if (exporting) {
+							File destination = new File(filename);
+							if (!destination.createNewFile()) throw new IOException("File already exists.");
+							try {
+								IO.exportToFile(pos.current(), new FileOutputStream(destination));
+							} catch (IOException | SecurityException e) {
+								destination.delete();
+								throw e;
+							}
+						} else {
+							applyImport(IO.importFromFile(new FileInputStream(filename)));
+						}
+					} catch (IOException | SecurityException e) {
+						warn((exporting ? "Could not export checklist. " : "Could not import checklist. ")
+								+ e.getMessage());
+					}
+				}).show();
+	}
+
+	/// Add an imported item or let the user choose how to apply a full backup.
+	private void applyImport(final Object imported) {
+		if (imported instanceof Model) {
+			new AlertDialog.Builder(this)
+					.setTitle("Import Multilist backup")
+					.setMessage("Add the checklists from this file to the list you have open.")
+					.setNegativeButton(android.R.string.cancel, null)
+					.setNeutralButton("Restore backup", (dialog, which) -> restoreBackup((Model) imported))
+					.setPositiveButton("Add", (dialog, which) -> {
+						pos.importChecklists((Model) imported);
+						setup();
+					}).show();
+		} else {
+			pos.current().addKid((Item) imported);
+			setup();
+		}
+	}
+
+	/// Ask before replacing the current model with a backup.
+	private void restoreBackup(final Model backup) {
+		new AlertDialog.Builder(this)
+				.setTitle("Restore Multilist backup?")
+				.setMessage("This will replace your current checklists.")
+				.setNegativeButton(android.R.string.cancel, null)
+				.setPositiveButton("Restore", (dialog, which) -> {
+					model = backup;
+					pos = new Position(model);
+					setup();
+				}).show();
 	}
 
 	private void select_all() {
