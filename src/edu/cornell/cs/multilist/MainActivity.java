@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.Uri;
@@ -129,6 +130,18 @@ public class MainActivity extends Activity {
 
 		setup();
 		setContentView(outer);
+		if (Build.VERSION.SDK_INT >= 35) keepControlsInsideSystemBars();
+	}
+
+	/** Keep the checklist below the action bar and above navigation and keyboard controls. */
+	private void keepControlsInsideSystemBars() {
+		outer.setOnApplyWindowInsetsListener((view, insets) -> {
+			Insets safeArea = insets.getInsets(WindowInsets.Type.systemBars()
+					| WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+			view.setPadding(safeArea.left, safeArea.top, safeArea.right, safeArea.bottom);
+			return insets;
+		});
+		outer.requestApplyInsets();
 	}
 
 	private void restoreState(Bundle savedInstanceState) {
@@ -234,7 +247,8 @@ public class MainActivity extends Activity {
 			imm.showSoftInput(edit_text, InputMethodManager.SHOW_IMPLICIT);
 			// edit_text.setShowSoftInputOnFocus(true); // API 21...
 
-			getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+			getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+					| WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
 			edit_text.requestFocus();
 		}
 	}
@@ -891,10 +905,28 @@ public class MainActivity extends Activity {
 						pos.importChecklists((Model) imported);
 						setup();
 					}).show();
-		} else {
-			pos.current().addKid((Item) imported);
-			setup();
+			return;
 		}
+
+		Item checklist = (Item) imported;
+		if ("ALL".equals(checklist.name())) {
+			// Older versions exported the root as an Item named ALL.
+			new AlertDialog.Builder(this)
+					.setTitle("Import legacy Multilist export")
+					.setMessage("Restore the full collection or add it as a single checklist.")
+					.setNegativeButton(android.R.string.cancel, null)
+					.setNeutralButton("Add as checklist", (dialog, which) -> addImportedChecklist(checklist))
+					.setPositiveButton("Restore backup", (dialog, which) -> restoreBackup(new Model(checklist)))
+					.show();
+		} else {
+			addImportedChecklist(checklist);
+		}
+	}
+
+	/// Add the imported checklist to the open list.
+	private void addImportedChecklist(Item checklist) {
+		pos.current().addKid(checklist);
+		setup();
 	}
 
 	/// Ask before replacing the current model with a backup.

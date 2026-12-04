@@ -19,3 +19,23 @@ multiple users.
 See the file LICENSE for information about using this code.
 
 Andrew Myers, April 2017
+
+## Build a signed APK
+
+Install a JDK, Android SDK Build-Tools 37.0.0, and the Android SDK platform
+listed in `project.properties`. Set `ANDROID_HOME` if the SDK is outside the
+default macOS location at `~/Library/Android/sdk`. Set
+`ANDROID_BUILD_TOOLS_VERSION` to use another installed Build-Tools version.
+
+```sh
+./build-apk.sh 4 1.0.3
+```
+
+The arguments are Android's integer version code and the displayed version
+name. Use a higher version code than the APK you are updating. The example
+writes `build/Multilist-1.0.3-4.apk` with the existing sideloaded app ID.
+
+Signing reads `multilist-local.p12` (alias `multilist-local`) and `password`
+from `~/.android/multilist-local-signing/`. Set `MULTILIST_SIGNING_DIR` if you
+keep those two files elsewhere. Keep both files outside the repository. The
+script reads them in place and Git ignores the generated `build/` directory.
