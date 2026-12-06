@@ -1,0 +1,386 @@
+Currently, sharing between checklists of different users is not great. You can export a checklist (and reachable children) and other people can import it, but they get a copy.
+
+I would like to make it possible to share a checklist so that the recipient can check things off and I will see their actions (with some delay, inevitably).  I don't want every user's state to be kept in sync. I want each user to own their own top-level checklist. And in general the user will have a tree of private checklists underneath that. However, it should be possible for another user to share a checklist with me - perhaps via a URL - and then I can place it under one of my private checklists. At that point updates to the checklist will be seen by both users. But the other user will not gain access to my checklists.
+
+In fact, private checklists should not be put on the shared server at all. They should stay local. Only when a checklist is 'published' does it get put on the server. I'm imagining that there can be multiple checklist servers, and publishing a checklist to one of them yields a URL that can be shared with other users. The app can copy the URL into the copy buffer so it can be pasted into an email or Slack message or other medium.
+
+Getting the right data model is interesting. Items (checklists) can have multiple parents and multiple children. Publication of an item also publishes all items reachable from it. So I think it makes most sense for the data associated with an item to be its list of children. This is the thing that all clients will agree on. The set of parents varies depending on whom you ask.
+
+There can be multiple private local incoming links to a published DAG. All of them should continue to point to the published version. Publishing an item doesn't behave as though it "moves" it anywhere; conceptually it just makes it visible to other users.
+
+Each checklist will need a unique identity (large, to prevent collisions) and some notion of versioning, which might be simple version numbers or possibly secure hashes.
+
+What stops us from having an item published at multiple servers, which then fight over who owns the log? My thinking is that once the app associates the ID with a particular server, it keeps that association and does not let you publish it anywhere else. When a client app learns about an object ID from a URL, it associates the ID with that URL permanently. (Maybe there is some migration mechanism to switch servers but that is going to be a major operation that takes down one server and replaces it with another.)
+
+I'm thinking the format of the URL is just https://server.domain/multilist/<id>, so there is only one unique way to name a given item.
+
+Now, suppose we have two servers. Can we install a link to an item on server 2 from a checklist on server 1? I think this might be ok and certainly it's useful. But what about cross-server cycles?
+
+Two possible models:
+
+1. There is some back-end store that keeps track of state of checklist items, and users synchronize with it.  This might be implemented using Also. However, it's not clear how to handle conflicting updates.
+
+2. A purely gossip-based approach where each user's actions that change the state of a checklist are appended to a log, and this log is applied to the state of other users' checklists. In general it may be infeasible to keep all user checklists synchronized, and there may be conflicting updates that create cycles.
+
+In either case there needs to be some kind of merge procedure to handle conflicting updates. I'm imagining that each user's app is keeping track of a log of updates.  Exactly what the update operations are needs to be nailed down, but presumably they roughly correspond to UI operations that change state. The current selection should not be part of the shared state, though.
+
+Some operations that come to mind:
+
+    - add a new item with a specified parent
+    - add a parent to an existing item
+    - edit content of an item (name, notes, due date)
+    - remove an item from its parent
+
+Once we have a back-end server, there is no reason why this needs to be only an Android application.
+There should be an iPhone version and a Web-based version.
+
+First implementation
+====================
+
+Start with the Java Android app and one trusted server. The server is authoritative
+for published items and accepts offline edits when clients reconnect. Private
+checklists, private attachments, selection, navigation, and display preferences
+stay on the device. Support for multiple servers, cross-server child links,
+gossip, and iPhone and Web clients can come later. The protocol can be specified
+independently of the server implementation. ALSO is one possible implementation.
+
+Items, links, and publication
+-----------------------------
+
+Every item is a task *and* a checklist. Give each item a UUIDv4 and keep it through
+renames and edits. The canonical name of a published item is
+https://server.domain/multilist/<uuid>. An item being shared as the root of a
+publication uses that same item ID. Access through a published root determines
+which data a collaborator can reach. The checklist URL is a bearer capability.
+See Security and storage limits for the operations it authorizes.
+
+The parent's outgoing child links are authoritative. Each attachment has its own
+UUID so that removing one attachment cannot accidentally remove a later
+reattachment of the same child. Derive incoming links from the edges visible in
+the relevant graph. The server can maintain a reverse index for published edges.
+A phone can also derive incoming links from its own private lists.
+
+Publishing an item submits its reachable descendants and the child links between
+them, then makes the root available at its canonical URL. Existing private
+attachments keep referring to their items, including any descendant that also
+appears under another private list. The app can copy the root URL to the system
+clipboard. A recipient opens that URL and attaches the live item under any of
+their private lists. Moving or removing that private attachment is a local edit.
+In the prototype, open the published root to copy its share link.
+If two published roots reach the same item, the server stores the item once and
+makes its accepted changes visible through both roots.
+
+The client saves the item UUID before sending the first publish request.
+A confirmed publication or subscription establishes the home server. If
+the publish response is lost, retrying the same UUID at the original
+address can recover the publication. The public hostname can stay fixed
+if the service moves to a different machine.
+
+Operations
+----------
+
+Generate a UUID for each operation when it is durably queued. Keep the UUID and
+the original payload on retries. This also lets a server recognize the same
+pending operation if a device backup is restored onto another phone. Both phones
+generate fresh UUIDs for edits they make after the restore.
+
+The targets of operations carry structured UUIDs. A field edit carries an item
+ID and a field name. A link edit carries the parent ID and attachment ID, plus
+the child ID when adding a link.
+
+  createItem(itemId, initialValues)
+      Create the item without links. Its previous value is absent. The
+      initial values include the immutable oneShot attribute. A new item can
+      start unchecked and carry its first occurrence ID.
+
+  addLink(parentId, childId, linkId)
+      Add a child to the parent's outgoing links. The before value is no
+      attachment and the after value is the new attachment. Keep the client's
+      link UUID even if another attachment connects the same pair. The app
+      can display one row for the pair.
+
+  removeLink(parentId, linkId)
+      Remove that specific attachment. The before value is the observed
+      attachment and the after value is absent. The child and its other links
+      remain. When removing a row that represents several attachments, remove
+      the link UUIDs visible to the client at the time of the edit.
+
+  removeItem(itemId)
+      Retire the item and remove all of its published links in one commit,
+      including incoming links from parents the client cannot see. The before
+      value is a live item and the after value is a tombstone. Reject the
+      removal if any child would become unreachable from the remaining
+      published roots. Check reachability in the same transaction as removal.
+
+  editField(itemId, field, before, after)
+      Edit a name, note, or due date. A null due date explicitly clears it.
+
+  setCompleted(itemId, occurrenceId, beforeVersion, before, after)
+      Set the displayed checked state to an explicit boolean using the
+      completion version the client saw. The occurrence ID keeps a delayed
+      check-off from completing the next occurrence of a recurring item.
+
+To send a new graph, create the items first, then link them with addLink. To add
+a subtree to an existing published list, build its internal links first and link
+its root into the existing list last. For a new publication, publish(rootId) is
+the final step. If an attachment is rejected, the creator can retain the new
+items and choose another placement.
+
+Operation ordering
+------------------
+
+Aim for concurrent operations to commute. Swapping independent operations
+should leave the same state and preserve equivalent outcomes for callers.
+Keep causal order where an operation depends on an earlier effect, such as
+creating an item before linking it.
+
+- Creating items with distinct UUIDs commutes. A repeat of the same creation
+  can be acknowledged as already satisfied.
+- Link additions with distinct UUIDs commute for membership when both orders
+  satisfy the graph invariants. The same applies to link removals. Removing
+  an observed link and adding a fresh link for the same pair leaves the fresh
+  link in either legal order. To make shared display order commute as well,
+  carry a position with each insertion and use a stable tie-breaker for
+  equal positions.
+- Two check-offs of the same occurrence have the effect of one. A possible
+  reopen rule starts a new occurrence so a delayed check-off of the previous
+  occurrence leaves the new one open. The rule for concurrent reopens still
+  needs to be defined.
+- Edits to different item fields commute. Competing edits to the same field
+  need a merge or conflict rule. Keep before/after values for comparison and
+  use the before value as the base for a three-way note merge.
+
+The server checks graph invariants at commit time. Adding A -> B and B -> A
+can pass independently and form a cycle together. Two removals can each
+leave another path to a child and together remove its last path. The server
+validates each edit against the graph produced by earlier committed edits.
+
+Test each claimed commutation by replaying both orders, including retries,
+and comparing the final state and the outcomes clients act on. Specify which
+effect a dependent edit needs for pairs where order matters.
+
+Sync and conflicts
+------------------
+
+The client stores the last confirmed server state and its ordered pending log
+durably. It shows the confirmed state with local pending edits applied on top.
+An edit can appear immediately while the phone is offline.
+
+A sync request carries the previous download cursor and ordered pending
+operations. The server applies each operation directly to its current state
+and returns its outcome and the effects that actually committed. A later
+operation can require a specific effect, such as a tombstone for a removal
+the client expected to succeed. Use committed outcomes for dependencies
+on what happened and the current graph for conditions on what is true now.
+If the requirement is unmet, leave the dependent edit pending for resolution
+and continue with independent edits. The server stores each outcome and its
+effects in the same transaction as the corresponding state changes. After a
+lost response, it returns existing outcomes and evaluates new operations.
+
+For a field edit, apply after if the current value equals before. If the
+current value already equals after, acknowledge that the edit is satisfied.
+Changes to different fields can both succeed. For notes, try a three-way merge
+of edits to different parts of the text. For overlapping text changes or
+competing scalar values, preserve the current server value and return the
+proposed value as a conflict the client can resolve.
+
+For addLink(P, C, linkId), check whether C already reaches P, then commit
+the edge atomically with that check. A client can submit dependent changes
+as one atomic group with preconditions. If any precondition or operation in
+the group fails, the group leaves the server state unchanged. The phone handles
+effects on its private ancestors locally.
+
+Example: the phone last synced at revision 40. Another client edits A's note at
+41 and adds A -> B at 42. While offline, this phone edits the same part of A's
+note, renames B, and adds B -> A. Sync returns a conflict for the note, commits
+the independent rename at 43, and rejects B -> A because it would form the
+cycle B -> A -> B. The response includes revisions 41 through 43 and the
+outcomes of all three submitted operations.
+
+The server returns a coherent snapshot or ordered changes since the download
+cursor, along with the outcomes and a new cursor. The cursor can be opaque and
+the request needs only one. Field edits retain their original before/after
+values across sync attempts. Committed changes record what the server actually
+changed. The client saves confirmed state, cursor, and queue updates together,
+retains conflict drafts, and reapplies edits still pending. A first prototype
+can return full snapshots on every sync and add incremental downloads later.
+Operation receipts can be retained separately from the change log. Completion
+operations have bounded retention and can use the occurrence ID and completion
+version to handle retries after their receipts expire.
+
+An offline batch with dependent effects
+--------------------------------------
+
+Pack batteries is a child of both Lighting, a one-shot checklist, and
+Supplies. On the phone, the user checks off Pack batteries. The app requests
+removal of Lighting because its last child is complete and Supplies still
+provides a path to it. The offline batch contains three actions.
+
+  1. Check off Pack batteries and request conditional removal of Lighting.
+  2. Attach a staged replacement checklist, provided Lighting was retired.
+  3. Rename Water to Drinking water.
+
+Before this batch arrives, another client removes the attachment from
+Supplies to Pack batteries. The server commits the check-off and reports
+that removing Lighting would strand Pack batteries. Lighting stays attached
+and complete. The replacement attachment waits because the tombstone it
+requires is missing. The rename commits independently. If Lighting had been
+retired, the replacement could have been attached in the same batch.
+
+Server locking and persistence
+------------------------------
+
+The prototype serves HTTP on four worker threads. One lock serializes access
+to checklist state across all publications. A commit holds that lock while
+it writes the full server state, including retry receipts, to a temporary
+JSON file, flushes it, and atomically replaces the state file. The server
+then installs the new state in memory and replies.
+
+A deployed server can keep the same sync protocol and update only the
+affected database rows. Commit item and link changes, completion versions,
+and retry receipts in one transaction. For finer-grained locking, acquire
+item locks in UUID order, including parents affected by cascading check-offs.
+If the set of affected items grows, retry with the expanded set and
+revalidate. Use serializable transactions for cycle and reachability
+checks so concurrent link edits cannot invalidate those checks.
+
+Security and storage limits
+---------------------------
+
+Anyone holding a checklist URL can read and check off its reachable items,
+reopen reusable items, and call removeItem on a reachable one-shot item as
+part of check-off. These actions require no storage grant. Removing a
+reusable item requires separate deletion permission. The server checks the
+target's reachability and immutable oneShot attribute when authorizing a
+removal. Treat capability URLs as secrets and redact them from access logs
+and diagnostics.
+
+The server maintains a storage allowlist keyed by user UUID. Authenticate a
+user with a separate credential before looking up their UUID. Publishing,
+creating items, adding links, and growing item content require a storage grant.
+An edit to existing published content also requires its checklist capability.
+The operator grants storage privileges manually in v1. A future payment system
+can grant or renew the same privilege.
+
+Enforce storage quotas against the authorized user's budget, including items
+created before they are attached. A recognized retry uses its stored outcome
+without another charge. Limit request size, operations per batch, and check-off
+rate per checklist. Reject requests over those limits before writing a receipt
+for each operation, so failed batches cannot fill storage.
+
+Compacting completion logs
+--------------------------
+
+The server keeps the current checked state and version of each active
+occurrence, with a bounded window of completion changes and retry receipts.
+Clients whose download cursors predate the retained changes get a snapshot.
+Completion versions and download cursors serve separate purposes.
+
+For example, unchecked at version 7, checked at version 8, and unchecked at
+version 9 can be compacted to unchecked at version 9. A client that saw version 8
+still needs the final unchecked state. If reopening starts a new occurrence,
+the snapshot carries that occurrence's ID. A retry for the original check-off
+then leaves the current occurrence open even if its receipt has expired.
+Use the occurrence ID and completion version to distinguish edits that end
+at the same boolean value.
+
+Before upload, the phone can also telescope unsent changes to a checkbox down
+to the original before value and final after value, or drop a run that returns
+to its starting value. Do this only for changes with no side effects or
+dependent operations. Compaction on the server preserves any effects already
+committed, including removeItem tombstones and changes to recurring occurrences.
+Keep tombstones when pruning retry receipts so a late retry or stale edit
+still gets a removal outcome.
+
+Shared one-shot items
+---------------------
+
+The oneShot attribute is set at creation and stays fixed for the lifetime of
+the item. The client decides when its check-off rules call for removeItem.
+In the proposed replay design, a valid check-off commits as the primary
+effect. The client requests one or more conditional removals for one-shot
+items that it expects to complete. The server evaluates those removals
+against the current completion state and graph and returns each effect's
+outcome. If a removal would strand a child, the item stays attached in its
+completed state. Other safe removals can still commit. The current prototype
+uses an atomic check-off and removal group with a client retry when a
+removal is blocked.
+
+The server records the item's UUID and removal revision in the tombstone,
+along with the removing operation's UUID. A retry returns the same removal
+outcome, and a stale edit to the item returns "item removed." The UUID stays
+retired. Each collaborator receives the link changes visible through the
+published items they can access. An offline client can show the check-off as
+pending and reconcile it on reply. Each phone updates its own private
+attachments and parent completion locally.
+
+Garbage collection
+------------------
+
+Each explicit publication registers its item as a garbage-collection root.
+Keep those roots and every item reachable from any of them. Publishing a
+checklist makes its descendants visible, and a descendant needs its own
+explicit publication to stay live after the last path from a published
+root is removed. Saving a URL or attaching an item under a private list
+leaves the server's root set unchanged. Items being assembled for a
+publication or attachment get a temporary staging hold.
+
+Before retiring an item, the server rechecks reachability and staging
+in the same transaction, so a concurrent attachment can protect it.
+The server can then reclaim the item content and keep a tombstone with the
+item UUID and retirement revision. An explicit removeItem creates its
+tombstone at commit time. A late sync can report that the item was retired
+and let the phone preserve any pending edit as a draft.
+
+First end-to-end test
+---------------------
+
+Publish Camping on one phone. On another phone, open its URL and attach it
+locally under Trips. Check off an ordinary task while offline, reconnect, and
+verify that the first phone sees the check-off. Drop a sync response and retry
+the same operation to check that it commits only once. Move the Trips
+attachment and verify that the server receives no edit for it. Then test the
+concurrent link additions and conflicting note example above.
+
+Add a shared one-shot item under two published parents. Check it off from a
+phone that can see only one parent and verify that a collaborator sees the
+item disappear from the other parent too. Retry removeItem after a lost
+response and verify that a stale edit reports the tombstone. Try removal
+with and without another path to each child. Verify that a checklist link
+allows removal of the one-shot and that removing a reusable item requires
+deletion permission.
+
+Replay the offline batch above with and without the alternate attachment.
+Verify that the replacement is attached only when Lighting is retired and
+that the rename commits in both cases.
+
+
+Related applications
+--------------------
+
+Workflowy mirrors put the same live item and its children in several places.
+Checking off a mirror updates its source. A recipient can mirror shared content
+into their private outline. Workflowy gives each mirror node its own ID and
+an origin ID, and permits loops through mirrors. MultiList represents each
+placement as a separately identified child link to the existing item. Its
+server rejects links that would create a cycle.
+https://workflowy.com/api-reference/#list-nodes
+https://beta.workflowy.com/help/mirrors-and-sharing
+
+InfoQube gives items multiple parents and children directly. It designates one
+main parent for some views, and its standard task workflow treats parent
+completion as a separate action. MultiList gives each parent link equal
+standing and can infer a parent's completion from its children. Attachments
+under private checklists and any resulting private completion changes stay on
+the device.
+https://infoqubeim.com/drupal5/index.php/node/115
+https://infoqubeim.com/drupal5/index.php/node/4874
+
+Backward compatibility
+------
+
+It should be possible to recover from legacy application state, which
+I think means adding missing UUIDs for items and links. It should also be
+possible to import legacy application exports.
+
+# vim: textwidth=0 linebreak

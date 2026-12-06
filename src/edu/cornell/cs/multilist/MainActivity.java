@@ -3,7 +3,10 @@ package edu.cornell.cs.multilist;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
+import android.app.ProgressDialog;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -15,6 +18,9 @@ import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.view.*;
 import android.view.ContextMenu.ContextMenuInfo;
@@ -28,13 +34,32 @@ import android.widget.PopupMenu.OnMenuItemClickListener;
 import edu.cornell.cs.multilist.model.*;
 import edu.cornell.cs.multilist.model.Item.Warning;
 import edu.cornell.cs.multilist.model.Position.DateAnalysis;
+import edu.cornell.cs.multilist.model.Position.SharedRemovalWarning;
+import edu.cornell.cs.multilist.model.Sharing.Checkoff;
+import edu.cornell.cs.multilist.model.Sharing.Publication;
+import edu.cornell.cs.multilist.model.Sharing.Snapshot;
+import edu.cornell.cs.multilist.model.Sharing.Subscription;
+import edu.cornell.cs.multilist.sharing.SharingClient;
+import edu.cornell.cs.multilist.sharing.Wire;
 
 import java.io.*;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Calendar;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 public class MainActivity extends Activity {
 
@@ -59,10 +84,20 @@ public class MainActivity extends Activity {
 	TextView notes;
 	Button clear_date;
 	private File pendingExport;
+	private final Handler sharingHandler = new Handler(Looper.getMainLooper());
+	private final ExecutorService sharingWorker = Executors.newSingleThreadExecutor();
+	private boolean sharingBusy;
+	private boolean sharingForeground;
+	private boolean destroyed;
+	private ProgressDialog sharingProgress;
+	private static final long SYNC_RETRY_DELAY = 30_000;
+	private long nextViewRefresh;
+	private final Runnable retrySync = () -> syncShared(false);
 
 	static final String APP_STATE_KEY = "state";
 	static final String PERSISTENT_STATE_KEY = "MultiList";
 	static final String ENCODING_CHARSET = "ISO-8859-1";
+	private static final String LAST_PUBLISH_SERVER_KEY = "lastPublishServer";
 	private static final String PENDING_EXPORT_KEY = "pendingExport";
 	private static final String LOCATION_KEY = "location";
 	private static final int IMPORT_DOCUMENT = 1;
@@ -89,6 +124,9 @@ public class MainActivity extends Activity {
 	protected void onCreate(Bundle savedInstanceState) {
 		super.onCreate(savedInstanceState);
 		restoreState(savedInstanceState);
+		boolean changed = model.assignIdentifiers();
+		changed |= model.sharing().pruneDetached(model.root);
+		if (changed) saveModel();
 		if (savedInstanceState != null) {
 			String filename = savedInstanceState.getString(PENDING_EXPORT_KEY);
 			if (filename != null) pendingExport = new File(getCacheDir(), filename);
@@ -189,13 +227,36 @@ public class MainActivity extends Activity {
 	}
 
 	@Override
+	protected void onResume() {
+		super.onResume();
+		sharingForeground = true;
+		sharingHandler.post(() -> syncShared(false));
+	}
+
+	@Override
 	protected void onPause() {
+		sharingForeground = false;
+		sharingHandler.removeCallbacks(retrySync);
 		finishEditing();
 		super.onPause();
 	}
 
 	@Override
 	protected void onStop() {
+		saveModel();
+		super.onStop();
+	}
+
+	@Override
+	protected void onDestroy() {
+		destroyed = true;
+		if (sharingProgress != null) sharingProgress.dismiss();
+		sharingWorker.shutdownNow();
+		super.onDestroy();
+	}
+
+	/** Save the current graph and the durable sharing queue together. */
+	private boolean saveModel() {
 		SharedPreferences.Editor edit = getPreferences(MODE_PRIVATE).edit();
 
 		ByteArrayOutputStream bout = new ByteArrayOutputStream();
@@ -213,11 +274,312 @@ public class MainActivity extends Activity {
 			// System.err.println(" = " + enc.length() + " chars");
 			// System.err.println("output: " + enc);
 			edit.putString(PERSISTENT_STATE_KEY, enc);
-			edit.commit();
+			return edit.commit();
 		} catch (IOException e) {
-			assert false;
+			return false;
 		}
-		super.onStop();
+	}
+
+	/** Return whether this item belongs to a publication. */
+	private boolean shared(Item item) {
+		return item != null && model.sharing().subscription(item) != null;
+	}
+
+	/** Apply a local check-off or save an offline operation for a shared item. */
+	private boolean setItemCompleted(Item item, boolean completed) {
+		if (!shared(item)) {
+			boolean removed = pos.setCompleted(item, completed, AndroidDateFactory.now());
+			if (removed) {
+				saveModel();
+				schedulePendingSync();
+			}
+			return removed;
+		}
+		if (model.sharing().checkOff(item, completed)) {
+			if (saveModel()) syncShared(false);
+			else {
+				schedulePendingSync();
+				warn("Could not save the pending check-off on this device.");
+			}
+		}
+		return true;
+	}
+
+	/** Return a text field for a sharing dialog. */
+	private EditText sharingField(String hint, int type) {
+		EditText entry = new EditText(this);
+		entry.setSingleLine(true);
+		entry.setInputType(type);
+		entry.setHint(hint);
+		return entry;
+	}
+
+	/** Publish the open checklist and copy its link using the system clipboard. */
+	private void publishChecklist() {
+		finishEditing();
+		Item item = pos.current();
+		Subscription existing = model.sharing().subscription(item);
+		if (existing != null) {
+			if (existing.publishes(item)) copyShareLink(existing.url);
+			else warn("This item is part of a published checklist. Open its published root to copy the checklist link.");
+			return;
+		}
+		if (item == model.root) {
+			warn("Open the checklist you want to publish.");
+			return;
+		}
+		EditText address = sharingField("Server address", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+		EditText credential = sharingField("Publishing key",
+				InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+		SharedPreferences preferences = getPreferences(MODE_PRIVATE);
+		String home = model.sharing().home();
+		address.setText(home != null ? home : preferences.getString(LAST_PUBLISH_SERVER_KEY, ""));
+		address.setSelection(address.length());
+		LinearLayout fields = new LinearLayout(this);
+		fields.setOrientation(LinearLayout.VERTICAL);
+		add(fields, address, credential);
+		new AlertDialog.Builder(this).setTitle("Publish checklist")
+				.setMessage("Publishes this checklist and its descendants.")
+				.setView(fields).setNegativeButton(android.R.string.cancel, null)
+				.setPositiveButton("Publish", (dialog, button) -> {
+					try {
+						String site = SharingClient.origin(address.getText().toString());
+						preferences.edit().putString(LAST_PUBLISH_SERVER_KEY, site).apply();
+						if (sharingBusy) {
+							warn("Sharing is busy. Try again shortly.");
+							return;
+						}
+						model.sharing().checkServer(site);
+						Publication local = model.sharing().preparePublish(item);
+						String link = SharingClient.link(site, item.id());
+						if (!saveModel()) throw new IOException("Could not save the checklist on this device.");
+						String key = credential.getText().toString().trim();
+						submitSharing(() -> SharingClient.publish(link, key, local.snapshot), snapshot -> {
+							model.sharing().acceptPublication(link, local, snapshot);
+							if (!saveModel()) throw new IOException("Could not save the publication on this device.");
+							setup();
+							copyShareLink(link);
+						}, true, true);
+					} catch (IOException | Warning e) {
+						warn(e.getMessage());
+					}
+				}).show();
+	}
+
+	/** Open a shared checklist as a child of the current private checklist. */
+	private void openSharedChecklist() {
+		finishEditing();
+		Item parent = pos.current();
+		if (shared(parent)) {
+			warn("Open a private checklist where you want to attach the shared checklist.");
+			return;
+		}
+		EditText input = sharingField("Checklist URL", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+		new AlertDialog.Builder(this).setTitle("Open shared checklist").setView(input)
+				.setNegativeButton(android.R.string.cancel, null)
+				.setPositiveButton("Open", (dialog, button) -> {
+					if (sharingBusy) {
+						warn("Sharing is busy. Try again shortly.");
+						return;
+					}
+					try {
+						String entered = input.getText().toString().trim();
+						String site = SharingClient.originOfLink(entered);
+						String link = SharingClient.link(site, entered.substring(entered.lastIndexOf('/') + 1));
+						model.sharing().checkServer(site);
+						submitSharing(() -> SharingClient.fetch(link), snapshot -> {
+							Item root = model.sharing().open(link, snapshot);
+							model.sharing().attach(parent, root);
+							if (!saveModel()) throw new IOException("Could not save the attachment on this device.");
+							pos.moveDownTo(root);
+							setup();
+						}, true, true);
+					} catch (IOException | Warning e) {
+						warn(e.getMessage());
+					}
+				}).show();
+	}
+
+	/** Place the share URL on the clipboard. */
+	private void copyShareLink(String link) {
+		ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+		clipboard.setPrimaryClip(ClipData.newPlainText("MultiList checklist", link));
+		Toast.makeText(this, "Checklist link copied.", Toast.LENGTH_SHORT).show();
+	}
+
+	/** Refresh or send pending edits when the app is active or the user asks. */
+	private void syncShared(boolean manual) {
+		if (destroyed || !sharingForeground) return;
+		if (sharingBusy) {
+			if (manual) Toast.makeText(this, "Sync is already in progress.", Toast.LENGTH_SHORT).show();
+			return;
+		}
+		sharingHandler.removeCallbacks(retrySync);
+		Map<Subscription, List<Checkoff>> requests = new HashMap<>();
+		boolean hasPending = false;
+		for (Subscription subscription : model.sharing().subscriptions()) {
+			List<Checkoff> pending = subscription.pending();
+			hasPending |= !pending.isEmpty();
+			requests.put(subscription, pending.subList(0, Math.min(64, pending.size())));
+		}
+		if (requests.isEmpty()) {
+			if (manual) Toast.makeText(this, "No shared checklists yet.", Toast.LENGTH_SHORT).show();
+			return;
+		}
+		if (hasPending && !saveModel()) {
+			if (manual) warn("Could not save the pending edits on this device.");
+			schedulePendingSync();
+			return;
+		}
+		nextViewRefresh = SystemClock.elapsedRealtime() + SYNC_RETRY_DELAY;
+		submitSharing(() -> synchronize(requests), results -> {
+			boolean changed = false;
+			boolean unavailable = false;
+			boolean conflict = false;
+			String error = null;
+			for (SyncUpdate update : results) {
+				if (!model.sharing().isSubscribed(update.subscription)) continue;
+				if (update.unavailable) {
+					unavailable |= model.sharing().forget(update.subscription);
+					changed = true;
+				} else if (update.error != null) {
+					error = update.error;
+				} else {
+					try {
+						changed |= model.sharing().acceptSync(model.root, update.subscription,
+								update.snapshot, update.resolved, update.blockedRemovals);
+						conflict |= update.conflict;
+					} catch (Warning e) {
+						error = e.getMessage();
+					}
+				}
+			}
+			if (changed) {
+				model.sharing().pruneDetached(model.root);
+				boolean viewChanged = pos.reconcileSharedChanges();
+				if (!saveModel()) error = "Could not save the synced checklists on this device.";
+				if (viewChanged || (!pos.isEditing() && !notes.hasFocus())) setup();
+			}
+			if (conflict) warn("A shared check-off changed on another device. The current state has been loaded.");
+			else if (manual && error != null) warn(error);
+			else if (manual && unavailable) warn("A shared checklist is unavailable. Its local copy was kept.");
+			else if (manual) Toast.makeText(this, "Shared checklists synced.", Toast.LENGTH_SHORT).show();
+		}, false, manual);
+	}
+
+	/** Retry only while the app is foregrounded and has pending edits. */
+	private void schedulePendingSync() {
+		sharingHandler.removeCallbacks(retrySync);
+		if (!destroyed && sharingForeground && model.sharing().hasPending()) {
+			sharingHandler.postDelayed(retrySync, SYNC_RETRY_DELAY);
+		}
+	}
+
+	/** Refresh on entering a shared view after the cooldown. */
+	private void refreshSharedView() {
+		if (shared(pos.current()) && SystemClock.elapsedRealtime() >= nextViewRefresh) syncShared(false);
+	}
+
+	/** Sync each publication independently on the network worker. */
+	private static List<SyncUpdate> synchronize(Map<Subscription, List<Checkoff>> requests) {
+		List<SyncUpdate> results = new ArrayList<>();
+		for (Map.Entry<Subscription, List<Checkoff>> request : requests.entrySet()) {
+			SyncUpdate update = new SyncUpdate(request.getKey());
+			results.add(update);
+			try {
+				JSONObject response = SharingClient.sync(update.subscription.url, request.getValue());
+				update.snapshot = Wire.snapshot(response.getJSONObject("snapshot"));
+				JSONArray outcomes = response.getJSONArray("outcomes");
+				Set<String> expected = new HashSet<>();
+				for (Checkoff operation : request.getValue()) expected.add(operation.opId);
+				for (int i = 0; i < outcomes.length(); i++) {
+					JSONObject outcome = outcomes.getJSONObject(i);
+					String id = outcome.getString("opId");
+					String status = outcome.getString("status");
+					if (!expected.remove(id)) {
+						throw new JSONException("Invalid sync receipt.");
+					}
+					switch (status) {
+						case "accepted":
+							break;
+						case "wouldOrphan":
+							String blocked = outcome.has("blockedItem") ? Wire.id(outcome.getString("blockedItem")) : null;
+							update.blockedRemovals.put(id, blocked);
+							break;
+						case "removed":
+						case "forbidden":
+						case "conflict":
+							update.conflict = true;
+							break;
+						default:
+							throw new JSONException("Invalid sync status.");
+					}
+					update.resolved.add(id);
+				}
+				if (!expected.isEmpty()) throw new JSONException("Missing sync receipts.");
+			} catch (SharingClient.ChecklistUnavailable e) {
+				update.unavailable = true;
+			} catch (IOException | JSONException e) {
+				update.error = "Could not sync. Pending edits are saved on this device.";
+			}
+		}
+		return results;
+	}
+
+	/** Run network I/O off the UI thread and apply the result to the same model. */
+	private <T> void submitSharing(Callable<T> job, SharingResult<T> result, boolean progress, boolean report) {
+		sharingBusy = true;
+		Model requestedModel = model;
+		if (progress) sharingProgress = ProgressDialog.show(this, "", "Connecting…", true, false);
+		sharingWorker.execute(() -> {
+			try {
+				T value = job.call();
+				sharingHandler.post(() -> {
+					finishSharingRequest();
+					if (destroyed || model != requestedModel) return;
+					try {
+						result.apply(value);
+					} catch (Exception e) {
+						if (report) warn(e.getMessage());
+					} finally {
+						schedulePendingSync();
+					}
+				});
+			} catch (Exception e) {
+				sharingHandler.post(() -> {
+					finishSharingRequest();
+					if (!destroyed && report) warn(e.getMessage());
+					schedulePendingSync();
+				});
+			}
+		});
+	}
+
+	/** Release the UI associated with a network request. */
+	private void finishSharingRequest() {
+		sharingBusy = false;
+		if (sharingProgress != null) {
+			if (!destroyed) sharingProgress.dismiss();
+			sharingProgress = null;
+		}
+	}
+
+	/** UI callback for a completed sharing request. */
+	private interface SharingResult<T> {
+		void apply(T result) throws Exception;
+	}
+
+	/** A subscription's snapshot and operation receipts, or its connection error. */
+	private static final class SyncUpdate {
+		final Subscription subscription;
+		final List<String> resolved = new ArrayList<>();
+		final Map<String, String> blockedRemovals = new HashMap<>();
+		Snapshot snapshot;
+		boolean unavailable;
+		boolean conflict;
+		String error;
+
+		SyncUpdate(Subscription subscription) { this.subscription = subscription; }
 	}
 
     /** Set up all the views for the current model and position.
@@ -272,6 +634,8 @@ public class MainActivity extends Activity {
 			}
 		});
 		add(bottom_line, b1, b);
+		b1.setEnabled(!shared(pos.current()));
+		b.setEnabled(!shared(pos.current()));
 		if (pos.isCopying())
 			bottom_line.addView(setup_copy_buffer());
 	}
@@ -326,6 +690,10 @@ public class MainActivity extends Activity {
 			setup();
 			return true;
 		} else if (it.equals("paste")) {
+			if (shared(pos.current())) {
+				warn("This prototype supports check-offs in published lists.");
+				return true;
+			}
 			try {
 				pos.doCopy();
 				setup();
@@ -334,25 +702,19 @@ public class MainActivity extends Activity {
 			}
 			return true;
 		} else if (it.equals("remove")) {
-			try {
-				finishEditing();
-				for (Item k : pos.copyBuffer())
-					pos.removeKid(k);
-				setup();
-			} catch (Warning w) {
-				warn(w.getMessage());
-			}
+			if (shared(pos.current())) return true;
+			removeLocalItems(pos.current(), new ArrayList<>(pos.copyBuffer()), false);
 			return true;
 		} else if (it.equals("check")) {
 			finishEditing();
 			for (Item k : pos.copyBuffer())
-				pos.setCompleted(k, false, AndroidDateFactory.now());
+				setItemCompleted(k, false);
 			setup();
 			return true;
 		} else if (it.equals("uncheck")) {
 			finishEditing();
 			for (Item k : pos.copyBuffer())
-				pos.setCompleted(k, true, AndroidDateFactory.now());
+				setItemCompleted(k, true);
 			setup();
 			return true;
 		}
@@ -362,6 +724,7 @@ public class MainActivity extends Activity {
 	private View setup_notes() {
 		notes = new EditText(this);
 		notes.setText(pos.current().note());
+		notes.setEnabled(!shared(pos.current()));
 		//notes.setInputType(InputType.TYPE_TEXT_FLAG_AUTO_CORRECT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
 		// XXX somehow calling setInputType turns OFF multiline input
 		notes.clearFocus();
@@ -455,6 +818,8 @@ public class MainActivity extends Activity {
 				set_due_date(d);
 			}
 		});
+		d.setEnabled(!shared(pos.current()));
+		clear_date.setEnabled(!shared(pos.current()));
 		return result;
 	}
 
@@ -478,6 +843,10 @@ public class MainActivity extends Activity {
 	}
 
 	protected void newKid(boolean one_shot) {
+		if (shared(pos.current())) {
+			warn("This prototype supports check-offs in published lists.");
+			return;
+		}
 		finishEditing();
 		Item it = pos.createKid();
 		if (one_shot) it.setRemoveOnFulfill(true);
@@ -493,7 +862,7 @@ public class MainActivity extends Activity {
 	}
 
 	private void finishEditing(Item viewedItem) {
-		viewedItem.setNote(notes.getText().toString());
+		if (!shared(viewedItem)) viewedItem.setNote(notes.getText().toString());
 		if (pos.isEditing()) {
 			pos.finishEditing(edit_text.getText().toString());
 			setup_row(pos.editItem(), edit_row);
@@ -571,9 +940,9 @@ public class MainActivity extends Activity {
 		Item k = items.get(v);
 		if (k == context_item)
 			return; // avoid duplicating items
-		c.add("edit");
+		if (!shared(k)) c.add("edit");
 		c.add("select");
-		c.add("remove");
+		if (!shared(pos.current())) c.add("remove");
 
 		context_item = k;
 	}
@@ -601,10 +970,23 @@ public class MainActivity extends Activity {
 	}
 
 	private void removeKid(Item k) {
+		removeLocalItems(pos.current(), Collections.singleton(k), false);
+	}
+
+	/** Remove local links or ask before discarding visible children or queued edits. */
+	private void removeLocalItems(Item parent, Collection<Item> children, boolean confirmed) {
+		if (pos.current() != parent) return;
 		finishEditing();
 		try {
-			pos.removeKid(k);
+			pos.removeKids(children, confirmed);
+			if (!saveModel()) warn("Could not save the removal on this device.");
+			schedulePendingSync();
 			setup();
+		} catch (SharedRemovalWarning e) {
+			new AlertDialog.Builder(this).setTitle("Remove shared checklist?")
+					.setMessage(e.getMessage()).setNegativeButton(android.R.string.cancel, null)
+					.setPositiveButton("Remove", (dialog, button) -> removeLocalItems(parent, children, true))
+					.show();
 		} catch (Warning w) {
 			warn(w.getMessage());
 		}
@@ -643,7 +1025,8 @@ public class MainActivity extends Activity {
 					return;					
 				}
 				Item viewedItem = pos.current();
-				boolean removed = pos.setCompleted(k, !cb.isChecked(), AndroidDateFactory.now());
+				boolean completed = (shared(k) && k.removeWhenComplete() && k.isComplete()) || !cb.isChecked();
+				boolean removed = setItemCompleted(k, completed);
 				if (removed || !pos.showCompleted()) {
 					finishEditing(viewedItem);
 					setup();
@@ -662,6 +1045,7 @@ public class MainActivity extends Activity {
 		finishEditing();
 		pos.moveDownTo(k);
 		setup();
+		refreshSharedView();
 	}
 
 	LayoutParams gridCoord(int r, int c) {
@@ -723,6 +1107,7 @@ public class MainActivity extends Activity {
 		Item cur = pos.current();
 		pos.moveUp();
 		setup();
+		refreshSharedView();
         scrollTo(cur);
 	}
     private void scrollTo(Item cur) {
@@ -756,6 +1141,9 @@ public class MainActivity extends Activity {
 		menu.add("select all");
 		menu.add("import...");
 		menu.add("export...");
+		menu.add("Publish checklist…");
+		menu.add("Open shared checklist…");
+		menu.add("Sync shared checklists");
 		return true;
 	}
 	
@@ -776,6 +1164,15 @@ public class MainActivity extends Activity {
 			import_items();
 		} else if (op.equals("export...")) {
 			export_items();
+		} else if (op.equals("Publish checklist…")) {
+			publishChecklist();
+			return true;
+		} else if (op.equals("Open shared checklist…")) {
+			openSharedChecklist();
+			return true;
+		} else if (op.equals("Sync shared checklists")) {
+			syncShared(true);
+			return true;
 		}
 		return super.onOptionsItemSelected(item);
 	}
@@ -806,6 +1203,10 @@ public class MainActivity extends Activity {
 
 	/// Start selecting a checklist or backup to import.
 	private void import_items() {
+		if (shared(pos.current())) {
+			warn("Open a private checklist to import a file.");
+			return;
+		}
 		finishEditing();
 		if (Build.VERSION.SDK_INT < 19) {
 			promptForFile(false);

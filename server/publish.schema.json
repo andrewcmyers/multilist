@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MultiLists publish request",
+  "description": "Canonical JSON request body for PUT /multilist/{root}, authorized with the publishing key. The server requires one acyclic graph whose items are all reachable from the root. Item IDs and link IDs are unique within their respective sets. The regular server allows 500 items, 3,000 links, and a 512 KiB request. Local debug mode allows 2,000 items, 12,000 links, and a 2 MiB request.",
+  "type": "object",
+  "required": ["root", "items"],
+  "additionalProperties": false,
+  "properties": {
+    "root": {
+      "$ref": "#/$defs/uuid",
+      "description": "UUID of the published root. It must match the UUID in the request URL and identify an item in items. The server requires the root to have zero incoming links."
+    },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2000,
+      "items": { "$ref": "#/$defs/item" },
+      "description": "One record per item, including the root and every descendant. Item records can appear in any order."
+    }
+  },
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "description": "Canonical lowercase UUID. Generate a fresh UUIDv4 for a new item or link."
+    },
+    "item": {
+      "type": "object",
+      "required": ["id", "name", "note", "completed", "version", "children"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/uuid",
+          "description": "Stable item UUID. Each item can be both a task and a checklist."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name. The server allows 500 UTF-16 code units, or 2,000 in local debug mode."
+        },
+        "note": {
+          "type": "string",
+          "description": "Note text, with an empty string for an item without a note. The server allows 10,000 UTF-16 code units, or 40,000 in local debug mode."
+        },
+        "due": {
+          "type": ["integer", "null"],
+          "default": null,
+          "description": "Due date in milliseconds since the Unix epoch. Omit it or use null to leave the due date unset."
+        },
+        "oneShot": {
+          "type": "boolean",
+          "default": false,
+          "description": "Immutable flag identifying a one-shot item."
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "Whether the item is currently complete."
+        },
+        "version": {
+          "$ref": "#/$defs/uuid",
+          "description": "Completion version. For a new publication, set it to this item's id."
+        },
+        "children": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/childLink" },
+          "description": "Outgoing links in display order. Each child can appear at most once here. Use an empty array for a leaf. The server derives parent pointers from these links."
+        }
+      }
+    },
+    "childLink": {
+      "type": "object",
+      "required": ["id", "itemId"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/uuid",
+          "description": "UUID of this attachment. Two parents sharing a child each use their own link ID."
+        },
+        "itemId": {
+          "$ref": "#/$defs/uuid",
+          "description": "UUID of the child item. It must identify a record in the top-level items array."
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "root": "c937c064-01ce-4f67-8860-cadcb8aca6e1",
+      "items": [
+        {
+          "id": "c937c064-01ce-4f67-8860-cadcb8aca6e1",
+          "name": "Camping",
+          "note": "",
+          "due": null,
+          "oneShot": false,
+          "completed": false,
+          "version": "c937c064-01ce-4f67-8860-cadcb8aca6e1",
+          "children": [
+            {
+              "id": "ecabf382-3373-4d12-a5d8-6602899a8b0f",
+              "itemId": "81c8d5b7-9c51-4b7c-9471-2e85e59189c6"
+            },
+            {
+              "id": "121b732e-9f6e-4483-98a5-6885d56ce663",
+              "itemId": "a2d359cb-26b3-44f3-9e02-4ea32fad5f73"
+            }
+          ]
+        },
+        {
+          "id": "81c8d5b7-9c51-4b7c-9471-2e85e59189c6",
+          "name": "Lighting",
+          "note": "",
+          "oneShot": true,
+          "completed": false,
+          "version": "81c8d5b7-9c51-4b7c-9471-2e85e59189c6",
+          "children": [
+            {
+              "id": "b8dc0522-2e96-4f1e-a6a2-58d8a33b877e",
+              "itemId": "a2d359cb-26b3-44f3-9e02-4ea32fad5f73"
+            }
+          ]
+        },
+        {
+          "id": "a2d359cb-26b3-44f3-9e02-4ea32fad5f73",
+          "name": "Pack batteries",
+          "note": "",
+          "completed": false,
+          "version": "a2d359cb-26b3-44f3-9e02-4ea32fad5f73",
+          "children": []
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MultiLists sync request",
+  "description": "Canonical JSON request body for POST /multilist/{root}/sync. The URL supplies the checklist capability. A sync request can carry up to 512 KiB of JSON.",
+  "type": "object",
+  "required": ["operations"],
+  "additionalProperties": false,
+  "properties": {
+    "operations": {
+      "type": "array",
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/operation" },
+      "description": "Operations in client order. An empty array requests the current snapshot. Each operation or atomic group has its own outcome."
+    }
+  },
+  "$defs": {
+    "uuid": { "$ref": "./publish.schema.json#/$defs/uuid" },
+    "operation": {
+      "type": "object",
+      "required": ["opId", "itemId", "beforeVersion"],
+      "additionalProperties": false,
+      "properties": {
+        "opId": {
+          "$ref": "#/$defs/uuid",
+          "description": "Client-generated operation UUID. Reuse this UUID and the original payload on retry."
+        },
+        "type": {
+          "enum": ["setCompleted", "removeItem"],
+          "default": "setCompleted",
+          "description": "Use setCompleted for a check-off or reopen. Use removeItem to request removal and a tombstone. The server treats an omitted type as setCompleted for older clients."
+        },
+        "itemId": {
+          "$ref": "#/$defs/uuid",
+          "description": "Target item in the published graph. Removing a reusable item requires a separate deletion credential."
+        },
+        "beforeVersion": {
+          "$ref": "#/$defs/uuid",
+          "description": "Observed completion version of the target item."
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "Desired completion state for setCompleted."
+        },
+        "then": {
+          "type": "array",
+          "maxItems": 500,
+          "items": { "$ref": "#/$defs/dependentRemoval" },
+          "description": "Ordered dependent removals in the same atomic group. Operation IDs and target item IDs must be unique within the group, including its first operation. A failed precondition or removal rolls back the group."
+        }
+      },
+      "if": {
+        "required": ["type"],
+        "properties": { "type": { "const": "removeItem" } }
+      },
+      "then": { "not": { "required": ["completed"] } },
+      "else": { "required": ["completed"] }
+    },
+    "dependentRemoval": {
+      "type": "object",
+      "required": ["type", "opId", "itemId", "requiresCompleted"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "removeItem" },
+        "opId": { "$ref": "#/$defs/uuid" },
+        "itemId": { "$ref": "#/$defs/uuid" },
+        "requiresCompleted": {
+          "const": true,
+          "description": "The target and its immediate children must be complete when this step runs. The server also checks that removal preserves child reachability."
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "operations": []
+    },
+    {
+      "operations": [
+        {
+          "type": "setCompleted",
+          "opId": "c661d835-9fba-493b-8a0b-f27387805722",
+          "itemId": "a2d359cb-26b3-44f3-9e02-4ea32fad5f73",
+          "beforeVersion": "a2d359cb-26b3-44f3-9e02-4ea32fad5f73",
+          "completed": true,
+          "then": [
+            {
+              "type": "removeItem",
+              "opId": "a933b824-1bd7-4ef1-86ed-8b3c8cc8d644",
+              "itemId": "81c8d5b7-9c51-4b7c-9471-2e85e59189c6",
+              "requiresCompleted": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "operations": [
+        {
+          "type": "removeItem",
+          "opId": "293a2e22-8898-4778-9b0e-5482837e082c",
+          "itemId": "1bc5273c-7b90-4992-9fb3-ce3b1bb2ac2c",
+          "beforeVersion": "1bc5273c-7b90-4992-9fb3-ce3b1bb2ac2c"
+        }
+      ]
+    }
+  ]
+}

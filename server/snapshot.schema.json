@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MultiLists server snapshot",
+  "description": "Successful GET or PUT response at /multilist/{root}, or the snapshot field of a sync response. A live snapshot contains the current published graph and completion versions. A tombstoned root has removed set to true and an empty items array.",
+  "type": "object",
+  "required": ["root", "items"],
+  "additionalProperties": false,
+  "properties": {
+    "root": {
+      "$ref": "./publish.schema.json#/$defs/uuid",
+      "description": "UUID of the publication, including after removal."
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 2000,
+      "items": { "$ref": "./publish.schema.json#/$defs/item" },
+      "description": "All items reachable from a live root. Child links refer to other records in this array."
+    },
+    "removed": { "const": true }
+  },
+  "if": { "required": ["removed"] },
+  "then": { "properties": { "items": { "maxItems": 0 } } },
+  "else": { "properties": { "items": { "minItems": 1 } } },
+  "examples": [
+    {
+      "root": "1bc5273c-7b90-4992-9fb3-ce3b1bb2ac2c",
+      "items": [
+        {
+          "id": "1bc5273c-7b90-4992-9fb3-ce3b1bb2ac2c",
+          "name": "Pack the tent",
+          "note": "",
+          "due": null,
+          "oneShot": true,
+          "completed": false,
+          "version": "1bc5273c-7b90-4992-9fb3-ce3b1bb2ac2c",
+          "children": []
+        }
+      ]
+    },
+    {
+      "root": "1bc5273c-7b90-4992-9fb3-ce3b1bb2ac2c",
+      "items": [],
+      "removed": true
+    }
+  ]
+}

@@ -2,6 +2,8 @@ package edu.cornell.cs.multilist.model;
 
 import java.text.DateFormat;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -64,6 +66,15 @@ public class Position extends Observable {
 				return;
 			}
 		}
+	}
+
+	/** Recover the current view and selection after the server removes links. */
+	public boolean reconcileSharedChanges() {
+		Item previous = current;
+		moveUpUntilOk();
+		Set<Item> reachable = model.root.reachableItems();
+		copy_buffer.retainAll(reachable);
+		return current != previous;
 	}
 
 	public void moveDownTo(Item k) {
@@ -271,6 +282,7 @@ public class Position extends Observable {
 		boolean r = it.setCompleted(b, now);
 		if (r) {
 			moveUpUntilOk();
+			model.sharing().pruneDetached(model.root);
 		}
 		notifyChanged();
 		return r;
@@ -286,11 +298,58 @@ public class Position extends Observable {
 		current.adoptKids(imported.root);
 		notifyChanged();
 	}
+	/** A shared removal would lose locally visible children or pending edits. */
+	public static final class SharedRemovalWarning extends Item.Warning {
+		private static final long serialVersionUID = 1L;
+
+		/** Explain what will be lost on this device if the removal proceeds. */
+		private SharedRemovalWarning(String message) {
+			super(message);
+		}
+	}
+
+	/** Remove one link with the usual child and pending-edit safeguards. */
 	public void removeKid(Item k) throws Item.Warning {
-		if (!current.hasKid(k))
-			throw new Item.Warning("Can't remove from another view");
-		current.removeKid(k);
-		notifyChanged();		
+		removeKids(Collections.singleton(k), false);
+	}
+
+	/** Remove local links together and retire subscriptions whose final attachment disappears. */
+	public void removeKids(Collection<Item> children, boolean confirmed) throws Item.Warning {
+		Set<Item> removed = new HashSet<>(children);
+		Sharing sharing = model.sharing();
+		boolean hasShared = false;
+		for (Item child : removed) {
+			if (!current.hasKid(child)) throw new Item.Warning("Can't remove from another view");
+			if (sharing.subscription(child) == null) current.checkRemoveKid(child);
+			else hasShared = true;
+		}
+		if (sharing.subscriptions().isEmpty()) {
+			for (Item child : removed) current.detachKid(child);
+		} else {
+			Set<Item> reachable = model.root.reachableWithoutChildren(current, removed);
+			if (!confirmed) {
+				boolean losesChildren = false;
+				if (hasShared) {
+					for (Item item : removed) {
+						if (sharing.subscription(item) == null) continue;
+						for (Item child : item) losesChildren |= !reachable.contains(child);
+					}
+				}
+				boolean losesEdits = sharing.losesPendingEdits(reachable);
+				if (losesChildren || losesEdits) {
+					String message = losesChildren ? "Item has children that will be lost from this device." : "";
+					if (losesEdits) {
+						if (losesChildren) message += "\n\n";
+						message += "Pending shared edits will be discarded.";
+					}
+					throw new SharedRemovalWarning(message);
+				}
+			}
+			for (Item child : removed) current.detachKid(child);
+			sharing.pruneDetached(reachable);
+			copy_buffer.retainAll(reachable);
+		}
+		notifyChanged();
 	}
 	public void sortKids(SortOrder dueDate) {
 		current.sortKids(dueDate);

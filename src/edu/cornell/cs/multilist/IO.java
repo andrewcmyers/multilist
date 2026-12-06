@@ -17,6 +17,7 @@ import java.io.ObjectOutputStream;
 import java.io.ObjectStreamClass;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -86,7 +87,8 @@ final class IO {
 			String name = descriptor.getName();
 			if (name.equals(Item.class.getName()) || name.equals(Model.class.getName())
 					|| name.equals(MilliDate.class.getName()) || name.equals(ArrayList.class.getName())
-					|| name.equals(HashSet.class.getName()) || name.equals("java.time.Ser")
+					|| name.equals(HashSet.class.getName()) || name.equals(HashMap.class.getName())
+					|| name.equals("java.time.Ser")
 					|| name.equals("edu.cornell.cs.multilist.model.LocalItemDate")) {
 				return super.resolveClass(descriptor);
 			}

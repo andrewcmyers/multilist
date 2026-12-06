@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
     printf 'Usage: %s VERSION_CODE VERSION_NAME\n' "${0##*/}"
-    printf 'Example: %s 4 1.0.3\n' "${0##*/}"
+    printf 'Example: %s 10 1.0.9\n' "${0##*/}"
 }
 
 fail() {
@@ -33,7 +33,7 @@ android_jar="$sdk_dir/platforms/$platform/android.jar"
 signing_dir=${MULTILIST_SIGNING_DIR:-"$HOME/.android/multilist-local-signing"}
 keystore="$signing_dir/multilist-local.p12"
 password_file="$signing_dir/password"
-output_path="build/Multilist-$version_name-$version_code.apk"
+output_path="build/MultiLists-$version_name-$version_code.apk"
 
 for command in javac jar zip; do
     command -v "$command" >/dev/null || fail "$command is required on PATH."
@@ -55,9 +55,7 @@ while IFS= read -r -d '' source; do
 done < <(find src -type f -name '*.java' -print0)
 
 "$build_tools/aapt2" compile --dir res -o "$stage/resources.zip"
-# Keep the installed sideloaded app's identity so Android can update it in place.
 "$build_tools/aapt2" link -I "$android_jar" --manifest AndroidManifest.xml \
-    --rename-manifest-package edu.cornell.cs.multilist.local \
     --replace-version --version-code "$version_code" --version-name "$version_name" \
     -o "$stage/unsigned.apk" "$stage/resources.zip"
 

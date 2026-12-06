@@ -2,17 +2,23 @@ package edu.cornell.cs.multilist.model;
 
 import java.io.Serializable;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 public class Item implements Iterable<Item>, Serializable {
 
 	private static final long serialVersionUID = -7216453968867906427L;
+	private String id;
+	private Map<String, String> linkIds;
 	private String name;
 	private Set<Item> parents = newItems();
 	private Set<Item> kids = newItems();
@@ -58,11 +64,7 @@ public class Item implements Iterable<Item>, Serializable {
 		assert parent != null && parent.invariant();
 		this.name = name;
 		assert !parent.kids.contains(this);
-		parents.add(parent);
-
-		parent.kids.add(this);
-		kid_ordering = new ArrayList<Item>();
-		parent.kid_ordering.add(this);
+		parent.addKid(this);
 		due_date = null; // default: no due date
 		assert invariant();
 	}
@@ -81,6 +83,61 @@ public class Item implements Iterable<Item>, Serializable {
 	/// and shared descendants.
 	public Item copyChecklist() {
 		return copyChecklist(new IdentityHashMap<Item, Item>(), newItems(), false);
+	}
+
+	/** Return the stable item ID, assigning one when reading a legacy item. */
+	public String id() {
+		if (id == null) id = UUID.randomUUID().toString();
+		return id;
+	}
+
+	/** Return the ID of an existing child link, assigning one for legacy data. */
+	public String linkId(Item child) {
+		if (linkIds == null) linkIds = new HashMap<>();
+		String childId = child.id();
+		String linkId = linkIds.get(childId);
+		if (linkId == null) {
+			linkId = UUID.randomUUID().toString();
+			linkIds.put(childId, linkId);
+		}
+		return linkId;
+	}
+
+	/** Assign IDs throughout a local graph and report whether migration was needed. */
+	boolean assignIdentifiers(Set<Item> seen) {
+		if (!seen.add(this)) return false;
+		boolean changed = id == null;
+		id();
+		for (Item child : kids) {
+			changed |= child.assignIdentifiers(seen);
+			changed |= linkIds == null || !linkIds.containsKey(child.id());
+			linkId(child);
+		}
+		return changed;
+	}
+
+	/** Attach a validated child with its existing link ID. */
+	public void addSharedKid(Item child, String linkId) {
+		addKid(child, linkId);
+	}
+
+	/** Make an unlinked item with an existing shared ID. */
+	public static Item sharedItem(String id) {
+		Item item = new Item();
+		item.id = id;
+		return item;
+	}
+
+	/** Set the shared completion state, including for a published root. */
+	public void applySharedCompleted(boolean completed) {
+		fulfilled = completed;
+		invalidateAncestors(newItems());
+	}
+
+	private void invalidateAncestors(Set<Item> seen) {
+		if (!seen.add(this)) return;
+		unfulfilledKids_computed = false;
+		for (Item parent : parents) parent.invalidateAncestors(seen);
 	}
 
 	/// Rebuild parent links from child links, dropping links back to ancestors in child order.
@@ -149,9 +206,22 @@ public class Item implements Iterable<Item>, Serializable {
 		return parents.size() == 0;
 	}
 	public boolean addKid(Item k) {
+		return addKid(k, null);
+	}
+
+	/** Attach a child and record the supplied link ID, or generate one for a new link. */
+	private boolean addKid(Item k, String existingLinkId) {
 		assert invariant();
 		boolean result = kids.add(k);
-		if (result) kid_ordering.add(k);
+		if (result) {
+			kid_ordering.add(k);
+			if (existingLinkId == null) {
+				linkId(k);
+			} else {
+				if (linkIds == null) linkIds = new HashMap<>();
+				linkIds.put(k.id(), existingLinkId);
+			}
+		}
 		k.parents.add(this);
 		unfulfilledKids_computed = false;
 		assert invariant();
@@ -166,21 +236,101 @@ public class Item implements Iterable<Item>, Serializable {
 		}
 		importedRoot.kids.clear();
 		importedRoot.kid_ordering.clear();
+		if (importedRoot.linkIds != null) importedRoot.linkIds.clear();
 		importedRoot.unfulfilledKids_computed = false;
 	}
 	public boolean removeKid(Item k) throws Warning {
 		assert invariant();
+		checkRemoveKid(k);
+		return detachKid(k);
+	}
+
+	/** Check the existing safeguard for removing a private child link. */
+	void checkRemoveKid(Item k) throws Warning {
 		if (k.numParents() < 2 && k.numKids() > 0) {
 			throw new Warning("Item has children that will be lost.");
 		}
+	}
+
+	/** Remove an existing child link after its reachability requirements have been checked. */
+	public boolean detachKid(Item k) {
 		boolean result = kids.remove(k);
 		assert result;
 
 		kid_ordering.remove(k);
 		k.parents.remove(this);
-		unfulfilledKids_computed = false;
+		if (linkIds != null) linkIds.remove(k.id());
+		invalidateAncestors(newItems());
 		assert invariant();
 		return result;
+	}
+
+	/** Remove completed one-shot links, keeping one if needed to preserve child reachability. */
+	public List<Item> detachCompletedLinks(Item root, Set<Item> candidates) {
+		Item keep = null;
+		if (!kids.isEmpty() && !candidates.isEmpty()) {
+			Set<Item> remaining = root.reachableWithout(this, candidates);
+			if (!remaining.containsAll(kids)) {
+				for (Item parent : candidates) {
+					if (remaining.contains(parent)
+							&& (keep == null || parent.linkId(this).compareTo(keep.linkId(this)) < 0)) {
+						keep = parent;
+					}
+				}
+			}
+		}
+		List<Item> removed = new ArrayList<>();
+		for (Item parent : candidates) {
+			if (parent != keep && parent.detachKid(this)) removed.add(parent);
+		}
+		return removed;
+	}
+
+	/** Return items reachable without the given incoming links. */
+	private Set<Item> reachableWithout(Item target, Set<Item> excludedParents) {
+		Set<Item> reachable = newItems();
+		ArrayDeque<Item> remaining = new ArrayDeque<>();
+		remaining.add(this);
+		while (!remaining.isEmpty()) {
+			Item parent = remaining.remove();
+			if (!reachable.add(parent)) continue;
+			for (Item child : parent.kids) {
+				if (child != target || !excludedParents.contains(parent)) remaining.add(child);
+			}
+		}
+		return reachable;
+	}
+
+	/** Return the items reachable from this item, including this item. */
+	public Set<Item> reachableItems() {
+		return reachableWithout(null, java.util.Collections.emptySet());
+	}
+
+	/** Return items reachable when the excluded items and their links are removed. */
+	public Set<Item> reachableExcluding(Set<Item> excluded) {
+		Set<Item> reachable = newItems();
+		ArrayDeque<Item> remaining = new ArrayDeque<>();
+		remaining.add(this);
+		while (!remaining.isEmpty()) {
+			Item item = remaining.remove();
+			if (!excluded.contains(item) && reachable.add(item)) remaining.addAll(item.kids);
+		}
+		return reachable;
+	}
+
+	/** Return the locally reachable items if the specified links from a parent are removed. */
+	Set<Item> reachableWithoutChildren(Item parent, Set<Item> children) {
+		Set<Item> reachable = newItems();
+		ArrayDeque<Item> remaining = new ArrayDeque<>();
+		remaining.add(this);
+		while (!remaining.isEmpty()) {
+			Item item = remaining.remove();
+			if (!reachable.add(item)) continue;
+			for (Item child : item.kids) {
+				if (item != parent || !children.contains(child)) remaining.add(child);
+			}
+		}
+		return reachable;
 	}
 
 	private int numParents() {
@@ -313,6 +463,14 @@ public class Item implements Iterable<Item>, Serializable {
 
 	public boolean isComplete() {
 		return fulfilled;
+	}
+
+	/** Return whether every immediate child is complete. */
+	public boolean childrenComplete() {
+		for (Item child : kids) {
+			if (!child.fulfilled) return false;
+		}
+		return true;
 	}
 	
 	transient boolean unfulfilledKids;

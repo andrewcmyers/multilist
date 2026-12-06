@@ -6,9 +6,21 @@ import java.io.Serializable;
 public class Model implements Serializable {
 	private static final long serialVersionUID = 8560376537976534311L;
 	public final Item root;
+	private Sharing sharing;
 	
 	public Model(Item r) {
 		root = r;
+	}
+
+	/** Return this device's shared subscriptions and durable upload queue. */
+	public Sharing sharing() {
+		if (sharing == null) sharing = new Sharing();
+		return sharing;
+	}
+
+	/** Assign missing UUIDs in a model saved before sharing was available. */
+	public boolean assignIdentifiers() {
+		return root.assignIdentifiers(root.newItems());
 	}
 	
 	/** Make the empty model into the example model. */
