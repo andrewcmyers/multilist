@@ -3,9 +3,10 @@ package edu.cornell.cs.multilist.sharing;
 import edu.cornell.cs.multilist.model.Item;
 import edu.cornell.cs.multilist.model.Sharing;
 import edu.cornell.cs.multilist.model.Sharing.Checkoff;
-import edu.cornell.cs.multilist.model.Sharing.Removal;
 import edu.cornell.cs.multilist.model.Sharing.Snapshot;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -17,22 +18,59 @@ public final class WireTest {
 	public static void main(String[] args) throws Exception {
 		rebuildParentsFromOrderedLinks();
 		rejectInvalidGraphs();
-		roundTripRemovalCommands();
+		rejectUnsupportedActions();
+		roundTripCompletionActions();
 	}
 
-	/** Preserve explicit removal commands and their IDs in an atomic group. */
-	private static void roundTripRemovalCommands() throws JSONException {
+	/** Retain observed IDs on reopen and all active IDs in snapshots. */
+	private static void roundTripCompletionActions() throws Exception {
+		Item root = new Item();
+		Item child = new Item("Child", root);
+		String completion = UUID.randomUUID().toString();
+		Checkoff complete = Checkoff.complete(completion, child.id());
+		JSONObject command = Wire.operation(complete);
+		assert command.getString("type").equals("completeItem") && command.length() == 3;
+		assert Wire.checkoff(command).opId.equals(completion);
+		Checkoff reopen = Checkoff.openItem(UUID.randomUUID().toString(), child.id(),
+				Collections.singleton(completion));
+		JSONObject open = Wire.operation(reopen);
+		assert open.getString("type").equals("openItem") && open.length() == 4;
+		assert Wire.checkoff(open).observedCompletionIds().equals(Collections.singletonList(completion));
+
+		Snapshot snapshot = new Sharing().preparePublish(root).snapshot;
+		Set<String> active = new HashSet<>(reopen.observedCompletionIds());
+		active.add(child.id());
+		snapshot.items.get(child.id()).applyCompletionIds(active);
+		JSONObject encoded = Wire.snapshot(snapshot);
+		Snapshot decoded = Wire.snapshot(encoded);
+		assert decoded.items.get(child.id()).completionIds(child.id()).equals(active);
+		row(encoded, child).put("completed", false);
+		expectInvalid(encoded);
+	}
+
+	/** Reject obsolete operation types and extra fields on completion actions. */
+	private static void rejectUnsupportedActions() throws JSONException {
 		String opId = UUID.randomUUID().toString();
 		String itemId = UUID.randomUUID().toString();
-		Removal next = new Removal(UUID.randomUUID().toString(), UUID.randomUUID().toString());
-		Checkoff command = new Checkoff(opId, itemId, itemId, true, true, Collections.singletonList(next));
-		JSONObject json = Wire.operation(command);
-		assert json.getString("type").equals("removeItem");
-		assert json.getJSONArray("then").getJSONObject(0).getBoolean("requiresCompleted");
-		Checkoff decoded = Wire.checkoff(json);
-		assert decoded.removeItem && decoded.opId.equals(opId) && decoded.itemId.equals(itemId);
-		assert decoded.removals().get(0).opId.equals(next.opId);
-		assert decoded.removals().get(0).itemId.equals(next.itemId);
+		JSONObject base = new JSONObject().put("opId", opId).put("itemId", itemId);
+		expectInvalidAction(base);
+		expectInvalidAction(base.put("type", "removeItem").put("beforeVersion", itemId));
+		expectInvalidAction(base.put("type", "setCompleted").put("completed", true));
+		JSONObject complete = Wire.operation(Checkoff.complete(opId, itemId));
+		expectInvalidAction(complete.put("then", new JSONArray()));
+		JSONObject open = new JSONObject().put("opId", opId).put("itemId", itemId).put("type", "openItem");
+		expectInvalidAction(open);
+		expectInvalidAction(open.put("type", "reopenItem").put("observedCompletionIds", new JSONArray()));
+	}
+
+	/** Verify that an unsupported completion action fails decoding. */
+	private static void expectInvalidAction(JSONObject action) {
+		try {
+			Wire.checkoff(action);
+		} catch (JSONException expected) {
+			return;
+		}
+		throw new AssertionError("Expected an invalid completion action");
 	}
 
 	/** Preserve both parents of a shared child and ignore parent data on the wire. */

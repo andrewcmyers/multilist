@@ -1,6 +1,6 @@
 package edu.cornell.cs.multilist.sharing;
 
-import edu.cornell.cs.multilist.model.Sharing.Checkoff;
+import edu.cornell.cs.multilist.model.Sharing.Action;
 import edu.cornell.cs.multilist.model.Sharing.Snapshot;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -93,15 +93,27 @@ public final class SharingClient {
 		return Wire.snapshot(request(link, "PUT", Wire.snapshot(graph), credential));
 	}
 
+	/** Give an already-shared item its own published URL without sending its graph. */
+	public static Snapshot publishExisting(String link, String credential) throws IOException, JSONException {
+		return Wire.snapshot(request(link, "PUT", new JSONObject(), credential));
+	}
+
 	/** Fetch one published graph using its share URL. */
 	public static Snapshot fetch(String link) throws IOException, JSONException {
 		return Wire.snapshot(request(link, "GET", null, null));
 	}
 
-	/** Upload check-offs and fetch the resulting snapshot and operation outcomes. */
-	public static JSONObject sync(String link, List<Checkoff> operations) throws IOException, JSONException {
-		return request(link + "/sync", "POST",
-				new JSONObject().put("operations", Wire.checkoffs(operations)), null);
+	/** Submit ordered actions and fetch the confirmed snapshot and outcomes. */
+	public static JSONObject sync(String link, List<? extends Action> operations, String storageKey)
+			throws IOException, JSONException {
+		return sync(link, operations, storageKey, null);
+	}
+
+	/** Submit actions and request a download since the last confirmed cursor. */
+	public static JSONObject sync(String link, List<? extends Action> operations, String storageKey, String cursor)
+			throws IOException, JSONException {
+		JSONObject body = new JSONObject().put("operations", Wire.actions(operations)).put("cursor", cursor);
+		return request(link + "/sync", "POST", body, storageKey);
 	}
 
 	private static JSONObject request(String address, String method, JSONObject payload, String credential)

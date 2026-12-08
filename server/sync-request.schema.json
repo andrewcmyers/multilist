@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "MultiLists sync request",
-  "description": "Canonical JSON request body for POST /multilist/{root}/sync. The URL supplies the checklist capability. A sync request can carry up to 512 KiB of JSON.",
+  "description": "Canonical JSON request body for POST /multilist/{root}/sync. The URL supplies the checklist capability. Creating items, adding links, and growing text also require the publishing key as a bearer token. A sync request can carry up to 512 KiB of JSON.",
   "type": "object",
   "required": ["operations"],
   "additionalProperties": false,
@@ -9,64 +9,118 @@
     "operations": {
       "type": "array",
       "maxItems": 64,
-      "items": { "$ref": "#/$defs/operation" },
-      "description": "Operations in client order. An empty array requests the current snapshot. Each operation or atomic group has its own outcome."
+      "items": {
+        "oneOf": [
+          { "$ref": "#/$defs/completionAction" },
+          { "$ref": "#/$defs/createItem" },
+          { "$ref": "#/$defs/addLink" },
+          { "$ref": "#/$defs/removeLink" },
+          { "$ref": "#/$defs/editContent" },
+          { "$ref": "#/$defs/setDueDate" }
+        ]
+      },
+      "description": "Operations in client order. The server plays each action against the current graph, including the effects of earlier actions in the batch. An empty array requests a download without applying any actions."
+    },
+    "cursor": {
+      "$ref": "./publish.schema.json#/$defs/uuid",
+      "description": "Opaque cursor returned for the state already confirmed through this root. Omit it to request a full snapshot."
     }
   },
   "$defs": {
     "uuid": { "$ref": "./publish.schema.json#/$defs/uuid" },
-    "operation": {
+    "completionAction": {
       "type": "object",
-      "required": ["opId", "itemId", "beforeVersion"],
+      "required": ["type", "opId", "itemId"],
       "additionalProperties": false,
       "properties": {
+        "type": { "enum": ["completeItem", "openItem"] },
         "opId": {
           "$ref": "#/$defs/uuid",
-          "description": "Client-generated operation UUID. Reuse this UUID and the original payload on retry."
+          "description": "Client-generated action UUID, also the completion ID for completeItem. Reuse the original UUID and payload on retry."
         },
-        "type": {
-          "enum": ["setCompleted", "removeItem"],
-          "default": "setCompleted",
-          "description": "Use setCompleted for a check-off or reopen. Use removeItem to request removal and a tombstone. The server treats an omitted type as setCompleted for older clients."
-        },
-        "itemId": {
-          "$ref": "#/$defs/uuid",
-          "description": "Target item in the published graph. Removing a reusable item requires a separate deletion credential."
-        },
-        "beforeVersion": {
-          "$ref": "#/$defs/uuid",
-          "description": "Observed completion version of the target item."
-        },
-        "completed": {
-          "type": "boolean",
-          "description": "Desired completion state for setCompleted."
-        },
-        "then": {
+        "itemId": { "$ref": "#/$defs/uuid" },
+        "observedCompletionIds": {
           "type": "array",
-          "maxItems": 500,
-          "items": { "$ref": "#/$defs/dependentRemoval" },
-          "description": "Ordered dependent removals in the same atomic group. Operation IDs and target item IDs must be unique within the group, including its first operation. A failed precondition or removal rolls back the group."
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/uuid" },
+          "description": "IDs the client saw when issuing openItem. The server clears only these IDs."
         }
       },
-      "if": {
-        "required": ["type"],
-        "properties": { "type": { "const": "removeItem" } }
-      },
-      "then": { "not": { "required": ["completed"] } },
-      "else": { "required": ["completed"] }
+      "if": { "properties": { "type": { "const": "openItem" } } },
+      "then": { "required": ["observedCompletionIds"] },
+      "else": { "not": { "required": ["observedCompletionIds"] } }
     },
-    "dependentRemoval": {
+    "due": { "type": ["integer", "null"], "description": "Milliseconds since the Unix epoch, or null." },
+    "initialItem": {
       "type": "object",
-      "required": ["type", "opId", "itemId", "requiresCompleted"],
+      "required": ["name", "note", "due", "oneShot"],
       "additionalProperties": false,
       "properties": {
-        "type": { "const": "removeItem" },
+        "name": { "type": "string" },
+        "note": { "type": "string" },
+        "due": { "$ref": "#/$defs/due" },
+        "oneShot": { "type": "boolean" }
+      }
+    },
+    "createItem": {
+      "type": "object",
+      "required": ["type", "opId", "itemId", "parentId", "linkId", "initialValues"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "createItem" },
         "opId": { "$ref": "#/$defs/uuid" },
         "itemId": { "$ref": "#/$defs/uuid" },
-        "requiresCompleted": {
-          "const": true,
-          "description": "The target and its immediate children must be complete when this step runs. The server also checks that removal preserves child reachability."
-        }
+        "parentId": { "$ref": "#/$defs/uuid" },
+        "linkId": { "$ref": "#/$defs/uuid" },
+        "initialValues": { "$ref": "#/$defs/initialItem" }
+      }
+    },
+    "addLink": {
+      "type": "object",
+      "required": ["type", "opId", "parentId", "childId", "linkId"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "addLink" },
+        "opId": { "$ref": "#/$defs/uuid" },
+        "parentId": { "$ref": "#/$defs/uuid" },
+        "childId": { "$ref": "#/$defs/uuid" },
+        "linkId": { "$ref": "#/$defs/uuid" }
+      }
+    },
+    "removeLink": {
+      "type": "object",
+      "required": ["type", "opId", "parentId", "linkId"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "removeLink" },
+        "opId": { "$ref": "#/$defs/uuid" },
+        "parentId": { "$ref": "#/$defs/uuid" },
+        "linkId": { "$ref": "#/$defs/uuid" }
+      }
+    },
+    "editContent": {
+      "type": "object",
+      "required": ["type", "opId", "itemId", "field", "before", "after"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "editContent" },
+        "opId": { "$ref": "#/$defs/uuid" },
+        "itemId": { "$ref": "#/$defs/uuid" },
+        "field": { "enum": ["name", "note"] },
+        "before": { "type": "string" },
+        "after": { "type": "string" }
+      }
+    },
+    "setDueDate": {
+      "type": "object",
+      "required": ["type", "opId", "itemId", "before", "after"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "setDueDate" },
+        "opId": { "$ref": "#/$defs/uuid" },
+        "itemId": { "$ref": "#/$defs/uuid" },
+        "before": { "$ref": "#/$defs/due" },
+        "after": { "$ref": "#/$defs/due" }
       }
     }
   },
@@ -77,29 +131,15 @@
     {
       "operations": [
         {
-          "type": "setCompleted",
+          "type": "completeItem",
           "opId": "c661d835-9fba-493b-8a0b-f27387805722",
-          "itemId": "a2d359cb-26b3-44f3-9e02-4ea32fad5f73",
-          "beforeVersion": "a2d359cb-26b3-44f3-9e02-4ea32fad5f73",
-          "completed": true,
-          "then": [
-            {
-              "type": "removeItem",
-              "opId": "a933b824-1bd7-4ef1-86ed-8b3c8cc8d644",
-              "itemId": "81c8d5b7-9c51-4b7c-9471-2e85e59189c6",
-              "requiresCompleted": true
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "operations": [
+          "itemId": "a2d359cb-26b3-44f3-9e02-4ea32fad5f73"
+        },
         {
-          "type": "removeItem",
-          "opId": "293a2e22-8898-4778-9b0e-5482837e082c",
-          "itemId": "1bc5273c-7b90-4992-9fb3-ce3b1bb2ac2c",
-          "beforeVersion": "1bc5273c-7b90-4992-9fb3-ce3b1bb2ac2c"
+          "type": "openItem",
+          "opId": "a933b824-1bd7-4ef1-86ed-8b3c8cc8d644",
+          "itemId": "a2d359cb-26b3-44f3-9e02-4ea32fad5f73",
+          "observedCompletionIds": ["c661d835-9fba-493b-8a0b-f27387805722"]
         }
       ]
     }

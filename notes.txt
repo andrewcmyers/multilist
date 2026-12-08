@@ -60,15 +60,19 @@ reattachment of the same child. Derive incoming links from the edges visible in
 the relevant graph. The server can maintain a reverse index for published edges.
 A phone can also derive incoming links from its own private lists.
 
-Publishing an item submits its reachable descendants and the child links between
-them, then makes the root available at its canonical URL. Existing private
-attachments keep referring to their items, including any descendant that also
-appears under another private list. The app can copy the root URL to the system
-clipboard. A recipient opens that URL and attaches the live item under any of
-their private lists. Moving or removing that private attachment is a local edit.
-In the prototype, open the published root to copy its share link.
-If two published roots reach the same item, the server stores the item once and
-makes its accepted changes visible through both roots.
+Publishing a new checklist submits its items and outgoing child links, then
+makes the root available at its canonical URL. Publishing an item already
+stored through a published parent registers its existing UUID as another
+published root and returns that item's canonical URL. The request needs only
+the existing item UUID. Retrying the registration returns the same URL. Both
+roots see updates to the same item and share its history. The new URL grants
+access to the item and its descendants through outgoing links.
+
+The app copies the selected root's URL to the clipboard. A recipient opens
+that URL and attaches the live item under any of their private lists. Moving
+or removing that private attachment is a local edit. Use Publish checklist…
+on a shared child to register its own URL. Both URLs refer to the same
+local item instance when opened on one device.
 
 The client saves the item UUID before sending the first publish request.
 A confirmed publication or subscription establishes the home server. If
@@ -76,22 +80,85 @@ the publish response is lost, retrying the same UUID at the original
 address can recover the publication. The public hostname can stay fixed
 if the service moves to a different machine.
 
+Current server API
+------------------
+
+  publish(rootId: UUID, graph: PublishRequest, publishingKey: string) -> Snapshot
+      PUT /multilist/{rootId}, with the graph as JSON and the key as a bearer token.
+  publishExisting(itemId: UUID, publishingKey: string) -> Snapshot
+      PUT /multilist/{itemId}, with {} as the JSON body and the same bearer token.
+      Registers the existing item as a root. The request can be retried at the same URL.
+  fetch(rootId: UUID) -> Snapshot
+      GET /multilist/{rootId}
+  sync(rootId: UUID, operations: Action[], storageKey?: string, cursor?: Cursor) -> SyncReply
+      POST /multilist/{rootId}/sync with operations and an optional cursor in the JSON body.
+
+  Action = completeItem(opId: UUID, itemId: UUID)
+         | openItem(opId: UUID, itemId: UUID, observedCompletionIds: UUID[])
+         | createItem(opId: UUID, itemId: UUID, parentId: UUID, linkId: UUID, initialValues: InitialItem)
+         | addLink(opId: UUID, parentId: UUID, childId: UUID, linkId: UUID)
+         | removeLink(opId: UUID, parentId: UUID, linkId: UUID)
+         | editContent(opId: UUID, itemId: UUID, field: "name" | "note", before: string, after: string)
+         | setDueDate(opId: UUID, itemId: UUID, before: DueDate, after: DueDate)
+  InitialItem = {name: string, note: string, due: DueDate, oneShot: boolean}
+  DueDate = integer | null
+  Outcome = {opId: UUID, status: accepted | conflict | removed | forbidden, effects?: Effect[]}
+  Snapshot = {root: UUID, items: Item[], removed?: true, retiredItems?: UUID[]}
+  Cursor = opaque string
+  SyncReply = {cursor: Cursor, outcomes: Outcome[], snapshot: Snapshot}
+            | {cursor: Cursor, outcomes: Outcome[], delta: ItemRecords}
+  ItemRecords = {root: UUID, items: Item[], removed?: true, retiredItems?: UUID[]}
+
+Action names are the JSON type values. All other action arguments are JSON
+fields. For completeItem, opId is also the new completion ID. An openItem
+action clears only the completion IDs in observedCompletionIds. Reuse the
+original opId and payload on retry. Effects report completion ID changes
+and automatic one-shot cleanup.
+
+The root UUID in the URL authorizes fetch and sync. Creating items, adding
+links, and growing text also require the publishing key as a bearer token.
+Each sync accepts up to 64 actions and returns a download plus one outcome
+per submitted action, in request order. An empty batch refreshes the state.
+The JSON schemas are in server/.
+Overlapping roots of the same publication share the stored graph and action
+receipts. A reply exposes only the requested subtree and its effects. The
+client keeps its action order when sending edits through overlapping URLs.
+
+Editing actions
+---------------
+
+createItem creates an open item and attaches it to parentId in one commit.
+The client supplies fresh item and link UUIDs and reuses them with the same
+opId on retry.
+
+addLink attaches an existing item using a fresh linkId. The server checks
+for a cycle before committing the link. removeLink unlinks the specific
+attachment identified by linkId. The item stays visible if its published
+root can still reach it. The prototype retains detached records for later
+attachment within the same publication.
+
+editContent changes one text field at a time so name and note edits can
+sync independently. For setDueDate, use milliseconds since the Unix epoch,
+as in a snapshot. A null before value means the client saw no due date.
+A null after value clears the due date.
+
 Operations
 ----------
 
-Generate a UUID for each operation when it is durably queued. Keep the UUID and
-the original payload on retries. This also lets a server recognize the same
-pending operation if a device backup is restored onto another phone. Both phones
-generate fresh UUIDs for edits they make after the restore.
+Queue user actions durably. Give each action a UUID and reuse both the UUID
+and the original payload on retries. The same action can be recognized if
+a device backup is restored onto another phone. Both phones generate fresh
+UUIDs for edits they make after the restore.
 
-The targets of operations carry structured UUIDs. A field edit carries an item
-ID and a field name. A link edit carries the parent ID and attachment ID, plus
-the child ID when adding a link.
+The targets of operations carry structured UUIDs. A content edit carries an
+item ID and a field name. A due-date edit carries the item ID. A link edit
+carries the parent ID and attachment ID, plus the child ID when adding a link.
 
-  createItem(itemId, initialValues)
-      Create the item without links. Its previous value is absent. The
-      initial values include the immutable oneShot attribute. A new item can
-      start unchecked and carry its first occurrence ID.
+  createItem(itemId, parentId, linkId, initialValues)
+      Create the item and its first link under the specified parent. Both
+      records start absent, and the server commits them together. The initial
+      values include the immutable oneShot attribute. The item starts with
+      an empty set of active completion IDs.
 
   addLink(parentId, childId, linkId)
       Add a child to the parent's outgoing links. The before value is no
@@ -100,31 +167,32 @@ the child ID when adding a link.
       can display one row for the pair.
 
   removeLink(parentId, linkId)
-      Remove that specific attachment. The before value is the observed
-      attachment and the after value is absent. The child and its other links
-      remain. When removing a row that represents several attachments, remove
-      the link UUIDs visible to the client at the time of the edit.
+      Remove that specific attachment. This is the ordinary action for
+      removing an item from a checklist. The before value is the observed
+      attachment and the after value is absent. Other links and explicit
+      publications stay in place. When removing a row that represents several
+      attachments, remove the link UUIDs visible to the client at the time
+      of the edit. Garbage collection handles any items that lose their last
+      path from a published root.
 
-  removeItem(itemId)
-      Retire the item and remove all of its published links in one commit,
-      including incoming links from parents the client cannot see. The before
-      value is a live item and the after value is a tombstone. Reject the
-      removal if any child would become unreachable from the remaining
-      published roots. Check reachability in the same transaction as removal.
+  editContent(itemId, field, before, after)
+      Edit the item's name or note using the old and new text.
 
-  editField(itemId, field, before, after)
-      Edit a name, note, or due date. A null due date explicitly clears it.
+  setDueDate(itemId, before, after)
+      Set or clear the item's due date using the old and new values.
 
-  setCompleted(itemId, occurrenceId, beforeVersion, before, after)
-      Set the displayed checked state to an explicit boolean using the
-      completion version the client saw. The occurrence ID keeps a delayed
-      check-off from completing the next occurrence of a recurring item.
+  completeItem(itemId, completionId)
+      Add a fresh completion ID. The action UUID can serve as completionId.
+      Independent check-offs add separate IDs even if the item already looks
+      complete on the server. The item is complete while any ID is active.
 
-To send a new graph, create the items first, then link them with addLink. To add
-a subtree to an existing published list, build its internal links first and link
-its root into the existing list last. For a new publication, publish(rootId) is
-the final step. If an attachment is rejected, the creator can retain the new
-items and choose another placement.
+  openItem(itemId, observedCompletionIds)
+      Clear the completion IDs the user saw when reopening the item. The
+      action carries those exact IDs, so the server can leave concurrent
+      completions active. An item is open when its active set is empty.
+
+Use addLink for a subsequent attachment. Publishing a new checklist
+supplies its graph. Publishing a stored item registers it by UUID.
 
 Operation ordering
 ------------------
@@ -132,7 +200,7 @@ Operation ordering
 Aim for concurrent operations to commute. Swapping independent operations
 should leave the same state and preserve equivalent outcomes for callers.
 Keep causal order where an operation depends on an earlier effect, such as
-creating an item before linking it.
+creating a parent before creating an item under it.
 
 - Creating items with distinct UUIDs commutes. A repeat of the same creation
   can be acknowledged as already satisfied.
@@ -142,10 +210,10 @@ creating an item before linking it.
   link in either legal order. To make shared display order commute as well,
   carry a position with each insertion and use a stable tie-breaker for
   equal positions.
-- Two check-offs of the same occurrence have the effect of one. A possible
-  reopen rule starts a new occurrence so a delayed check-off of the previous
-  occurrence leaves the new one open. The rule for concurrent reopens still
-  needs to be defined.
+- Completion IDs follow the same observed-remove rule as link IDs. Two
+  completions add both IDs in either order. Two reopens clear the union of
+  the IDs they observed. A concurrent completion survives a reopen that
+  did not observe it.
 - Edits to different item fields commute. Competing edits to the same field
   need a merge or conflict rule. Keep before/after values for comparison and
   use the before value as the base for a three-way note merge.
@@ -154,28 +222,48 @@ The server checks graph invariants at commit time. Adding A -> B and B -> A
 can pass independently and form a cycle together. Two removals can each
 leave another path to a child and together remove its last path. The server
 validates each edit against the graph produced by earlier committed edits.
+Completion IDs can commute while a derived graph effect, such as retiring
+a one-shot parent, depends on server commit order.
 
 Test each claimed commutation by replaying both orders, including retries,
 and comparing the final state and the outcomes clients act on. Specify which
 effect a dependent edit needs for pairs where order matters.
 
+Completion and reopening races
+------------------------------
+
+Suppose completion C1 is active. One phone has seen C1 and queues a reopen
+that clears C1. Another phone has an offline view where the item is open
+and queues completion C2. If the server applies C2 first, the reopen
+clears only C1. If it applies the reopen first, C2 subsequently makes
+the item complete. In both orders C2 is the only active completion. C1
+remains cleared on retry.
+
+This gives reopening the meaning "clear the completions I saw." An optional
+occurrence ID would let reopening supersede every check-off made for an
+earlier round. Each round would have its own set of completion IDs, and the
+rule for concurrent reopens would need to select the next round.
+
 Sync and conflicts
 ------------------
 
-The client stores the last confirmed server state and its ordered pending log
-durably. It shows the confirmed state with local pending edits applied on top.
-An edit can appear immediately while the phone is offline.
+The client stores the last confirmed server state and its ordered queue of
+pending user actions durably. It previews those actions on its current local
+view so an edit can appear immediately while the phone is offline.
 
-A sync request carries the previous download cursor and ordered pending
-operations. The server applies each operation directly to its current state
-and returns its outcome and the effects that actually committed. A later
-operation can require a specific effect, such as a tombstone for a removal
-the client expected to succeed. Use committed outcomes for dependencies
-on what happened and the current graph for conditions on what is true now.
-If the requirement is unmet, leave the dependent edit pending for resolution
-and continue with independent edits. The server stores each outcome and its
-effects in the same transaction as the corresponding state changes. After a
-lost response, it returns existing outcomes and evaluates new operations.
+A sync request carries ordered pending actions. The server plays out each
+action on its current shared graph. It checks authorization and relevant
+preconditions, computes parent completion and any allowed graph effects, and
+records the resulting changes and action receipt in one transaction. The
+pending queue records what the user did. The server change log records what
+actually happened. After a lost reply, the action UUID lets the server return
+the recorded outcome without playing out the action again.
+
+A later action can require a specific effect, such as the tombstone for a
+removal the client expected to succeed. Use committed outcomes for
+dependencies on what happened and the current graph for conditions on what
+is true now. If the requirement is unmet, leave that action pending for
+resolution and continue with independent actions.
 
 For a field edit, apply after if the current value equals before. If the
 current value already equals after, acknowledge that the edit is satisfied.
@@ -185,38 +273,77 @@ competing scalar values, preserve the current server value and return the
 proposed value as a conflict the client can resolve.
 
 For addLink(P, C, linkId), check whether C already reaches P, then commit
-the edge atomically with that check. A client can submit dependent changes
-as one atomic group with preconditions. If any precondition or operation in
-the group fails, the group leaves the server state unchanged. The phone handles
-effects on its private ancestors locally.
+the edge atomically with that check. The server applies the effects of an
+accepted action together. Each phone plays out the relevant effects on its
+private ancestors locally.
 
-Example: the phone last synced at revision 40. Another client edits A's note at
+Suppose the phone last synced at revision 40. Another client edits A's note at
 41 and adds A -> B at 42. While offline, this phone edits the same part of A's
 note, renames B, and adds B -> A. Sync returns a conflict for the note, commits
 the independent rename at 43, and rejects B -> A because it would form the
-cycle B -> A -> B. The response includes revisions 41 through 43 and the
-outcomes of all three submitted operations.
+cycle B -> A -> B. The response includes the current records for A and B and
+the outcomes of all three submitted operations.
 
-The server returns a coherent snapshot or ordered changes since the download
-cursor, along with the outcomes and a new cursor. The cursor can be opaque and
-the request needs only one. Field edits retain their original before/after
-values across sync attempts. Committed changes record what the server actually
-changed. The client saves confirmed state, cursor, and queue updates together,
-retains conflict drafts, and reapplies edits still pending. A first prototype
-can return full snapshots on every sync and add incremental downloads later.
-Operation receipts can be retained separately from the change log. Completion
-operations have bounded retention and can use the occurrence ID and completion
-version to handle retries after their receipts expire.
+Field edits retain their original before/after values across sync attempts.
+Action receipts can be retained separately from the change log. Completion
+IDs and their removal records protect check-offs and reopens after individual
+receipts expire.
+
+Incremental sync with current item records
+------------------------------------------
+
+The client sends the opaque cursor for the last confirmed state of the requested
+root along with its pending actions. The server applies the actions, then
+returns their outcomes, the current records for a conservative set of items,
+and a cursor. All records come from one committed state. First syncs and cursors
+outside the retained history get a full snapshot. The prototype retains the
+last 128 commits that changed records or retired items per stored graph.
+
+For each commit, the server journals changed item UUIDs and newly added child
+links, including changes caused by inferred completions and one-shot cleanup.
+An outgoing link change marks the parent record as changed. To build a reply,
+the server examines all commits to the shared graph since the cursor, including
+actions submitted through other roots. It sends the current record of each
+changed item still reachable from the requested root. For every added link
+that is still present and whose parent is currently reachable, it also sends
+the child and all items reachable from that child. Every path to a newly
+reachable item contains a link added since the cursor, so this covers even
+branches whose own records have never changed. Some of those records may
+already be cached. If the root's view is unchanged, an empty record list is
+sufficient. Include retirement notices visible through the requested root,
+including when the root itself was removed.
+
+On the client, stage the returned records by UUID against the confirmed view
+for that root, so links can resolve to both cached and newly received items.
+Each record replaces the item's fields and entire outgoing child-link list.
+If a link is missing from that list, remove it and rebuild the affected parent
+pointers. Recompute reachability from the root. An item that loses its last
+path from this root leaves this view and remains available through any other
+root or private attachment that still reaches it. An explicit retirement is
+handled according to the one-shot rules.
+
+For example, P loses its link to X and gains a link to an existing branch Y.
+The server sends P's current record and the records under Y. The client
+installs Y and its descendants, replaces P's child links, and drops X from
+this view if no remaining path reaches it.
+
+Save the updated confirmed state, cursor, and queue changes together. Keep
+conflict drafts and replay only the local actions still pending. Each subscribed
+root advances its own cursor, so changes outside one root's view are picked up
+when the other root refreshes, even with an empty action queue.
+If a reply is lost after the server commits, the client resends the original
+action IDs and cursor. The server returns the outcomes for recognized actions
+and builds the download from the latest committed state.
 
 An offline batch with dependent effects
 --------------------------------------
 
 Pack batteries is a child of both Lighting, a one-shot checklist, and
-Supplies. On the phone, the user checks off Pack batteries. The app requests
-removal of Lighting because its last child is complete and Supplies still
-provides a path to it. The offline batch contains three actions.
+Supplies. On the phone, the user checks off Pack batteries. The preview
+completes Lighting and removes it because Supplies still provides a path
+to Pack batteries. The offline batch contains three actions.
 
-  1. Check off Pack batteries and request conditional removal of Lighting.
+  1. Complete Pack batteries with a fresh completion ID.
   2. Attach a staged replacement checklist, provided Lighting was retired.
   3. Rename Water to Drinking water.
 
@@ -237,7 +364,7 @@ JSON file, flushes it, and atomically replaces the state file. The server
 then installs the new state in memory and replies.
 
 A deployed server can keep the same sync protocol and update only the
-affected database rows. Commit item and link changes, completion versions,
+affected database rows. Commit item and link changes, completion IDs,
 and retry receipts in one transaction. For finer-grained locking, acquire
 item locks in UUID order, including parents affected by cascading check-offs.
 If the set of affected items grows, retry with the expanded set and
@@ -247,13 +374,12 @@ checks so concurrent link edits cannot invalidate those checks.
 Security and storage limits
 ---------------------------
 
-Anyone holding a checklist URL can read and check off its reachable items,
-reopen reusable items, and call removeItem on a reachable one-shot item as
-part of check-off. These actions require no storage grant. Removing a
-reusable item requires separate deletion permission. The server checks the
-target's reachability and immutable oneShot attribute when authorizing a
-removal. Treat capability URLs as secrets and redact them from access logs
-and diagnostics.
+Anyone holding a checklist URL can read and check off its reachable items
+and reopen reusable items. Check-off permission includes safe one-shot
+removals that follow from the action. These actions require no storage
+grant. The server checks reachability and the immutable oneShot
+attribute before applying one-shot cleanup. Treat capability URLs as secrets
+and redact them from access logs and diagnostics.
 
 The server maintains a storage allowlist keyed by user UUID. Authenticate a
 user with a separate credential before looking up their UUID. Publishing,
@@ -271,66 +397,172 @@ for each operation, so failed batches cannot fill storage.
 Compacting completion logs
 --------------------------
 
-The server keeps the current checked state and version of each active
-occurrence, with a bounded window of completion changes and retry receipts.
-Clients whose download cursors predate the retained changes get a snapshot.
-Completion versions and download cursors serve separate purposes.
+The server keeps the active completion IDs and a bounded window of changes
+and action receipts. Clients whose download cursors predate the retained
+changes get a snapshot that includes the active IDs they can later reopen.
+Keep cleared IDs as tombstones, or retain equivalent causal information,
+for as long as an old check-off can be replayed. This keeps C1 cleared even
+after its individual action receipt expires.
 
-For example, unchecked at version 7, checked at version 8, and unchecked at
-version 9 can be compacted to unchecked at version 9. A client that saw version 8
-still needs the final unchecked state. If reopening starts a new occurrence,
-the snapshot carries that occurrence's ID. A retry for the original check-off
-then leaves the current occurrence open even if its receipt has expired.
-Use the occurrence ID and completion version to distinguish edits that end
-at the same boolean value.
-
-Before upload, the phone can also telescope unsent changes to a checkbox down
-to the original before value and final after value, or drop a run that returns
-to its starting value. Do this only for changes with no side effects or
-dependent operations. Compaction on the server preserves any effects already
-committed, including removeItem tombstones and changes to recurring occurrences.
-Keep tombstones when pruning retry receipts so a late retry or stale edit
-still gets a removal outcome.
+Before upload, the phone can drop an unsent completion and its matching
+reopen only if the reopen clears exactly that completion, neither action is
+a dependency, and neither has other observable effects, such as completing
+a parent or retiring a one-shot item. Server compaction preserves the
+effects already committed, including item tombstones.
 
 Shared one-shot items
 ---------------------
 
 The oneShot attribute is set at creation and stays fixed for the lifetime of
-the item. The client decides when its check-off rules call for removeItem.
-In the proposed replay design, a valid check-off commits as the primary
-effect. The client requests one or more conditional removals for one-shot
-items that it expects to complete. The server evaluates those removals
-against the current completion state and graph and returns each effect's
-outcome. If a removal would strand a child, the item stays attached in its
-completed state. Other safe removals can still commit. The current prototype
-uses an atomic check-off and removal group with a client retry when a
-removal is blocked.
+the item. A completeItem action adds its completion ID. The server then
+updates affected parents and applies the one-shot rule to items that become
+complete, using the current shared child links. It records the completion
+IDs added or cleared by those parent updates. A parent that stays complete
+needs no new ID for an inferred completion.
 
-The server records the item's UUID and removal revision in the tombstone,
-along with the removing operation's UUID. A retry returns the same removal
-outcome, and a stale edit to the item returns "item removed." The UUID stays
-retired. Each collaborator receives the link changes visible through the
-published items they can access. An offline client can show the check-off as
-pending and reconcile it on reply. Each phone updates its own private
-attachments and parent completion locally.
+The server removes a newly completed one-shot when every child remains
+reachable. If removal would strand a child, the item stays attached in its
+completed state. The check-off and any safe removals commit together. The
+receipt reports the removals that happened and the ones that were blocked.
+
+The server records the retired item UUID and the UUID of the action that
+caused the retirement. A retry returns the recorded effects while its receipt
+is retained. After compaction it can acknowledge the action without replaying
+its effects. A stale edit to the item returns "item removed."
+The UUID stays retired. Each collaborator receives the link changes visible
+through the published items they can access. An offline client can show the
+check-off as pending and reconcile it on reply. Each phone updates its own
+private attachments and parent completion locally.
 
 Garbage collection
 ------------------
 
 Each explicit publication registers its item as a garbage-collection root.
-Keep those roots and every item reachable from any of them. Publishing a
-checklist makes its descendants visible, and a descendant needs its own
-explicit publication to stay live after the last path from a published
-root is removed. Saving a URL or attaching an item under a private list
-leaves the server's root set unchanged. Items being assembled for a
-publication or attachment get a temporary staging hold.
+Keep those roots and every item reachable from any of them. If A links to B
+and both are published, unlinking B from A removes it from A's checklist.
+B stays live at its own URL. An unpublished item becomes eligible for
+collection when it loses its last path from a published root. Saving a URL
+or attaching an item under a private list leaves the server's root set
+unchanged. Items being assembled for a publication or attachment get a
+temporary staging hold.
 
 Before retiring an item, the server rechecks reachability and staging
 in the same transaction, so a concurrent attachment can protect it.
 The server can then reclaim the item content and keep a tombstone with the
-item UUID and retirement revision. An explicit removeItem creates its
-tombstone at commit time. A late sync can report that the item was retired
-and let the phone preserve any pending edit as a draft.
+item UUID and retirement revision. A late sync can report that the item was
+retired and let the phone preserve any pending edit as a draft.
+
+Concurrent sync test scenarios
+------------------------------
+
+Use two clients, A and B, and one server. Each row shows state after the
+named event. Clients retain their own view until they receive a sync reply
+or refresh. Offline edits appear locally as pending. Letters stand for fixed
+UUIDs in a fixture. Use a distinct opId per action and the same opId on retry.
+Check receipts as well as state. Run ./server/test.sh to exercise all five
+cases in both delivery orders against a local server and two client models.
+The seeded convergence tests run histories with one published root and with
+two distinct published roots that reach the same DAG. The common subgraph
+includes items with several parents and links with separate attachment UUIDs.
+Tests mix offline edits, interleave small batches, and reload a client after
+losing a committed reply. Once both queues drain, each client must match its
+server view and both must agree on the shared subgraph. A second empty sync
+must leave that state unchanged. Private attachments, rejected drafts, and
+display preferences are local. Use ./server/test.sh --histories COUNT to
+choose the number of sampled histories per topology. The default is 24.
+
+1. Open an item while another client checks it off
+
+   Start with a reusable leaf T. Both clients fetch it open. A completes it
+   with ID C1 and syncs while B is offline. A then queues
+   openItem(O1, T, [C1]). B independently queues completeItem(C2, T).
+   Sets below contain active completion IDs. An empty set displays as open.
+
+   Event                   | Client A       | Client B       | Server
+   A syncs complete C1     | {C1}           | {}             | {C1}
+   Both edit offline       | {} pending     | {C2} pending   | {C1}
+   B syncs C2              | {} pending     | {C1,C2}        | {C1,C2}
+   A syncs O1              | {C2}           | {C1,C2} cached | {C2}
+   B refreshes             | {C2}           | {C2}           | {C2}
+
+   Reverse delivery. A's open first leaves {}, then B's check-off leaves
+   {C2}. Both receipts are accepted in either order. Retry C1 after pruning
+   its receipt. It stays cleared and the server still has exactly {C2}.
+
+2. Unlink an attachment while another client replaces it
+
+   R reaches both P and Q. P links to T via L1 and Q links to T via LQ.
+   A queues removeLink(A1, P, L1). B independently queues
+   removeLink(B1, P, L1) then addLink(B2, P, T, L2), using a fresh L2.
+   Only the P-to-T link is shown below.
+
+   Event                   | Client A       | Client B       | Server
+   Both fetch              | L1             | L1             | L1
+   Both edit offline       | None pending   | L2 pending     | L1
+   B syncs remove and add  | None pending   | L2             | L2
+   A syncs remove of L1    | L2             | L2             | L2
+
+   Reverse delivery. A removes L1 first. B's removal of L1 is already
+   satisfied and B's add installs L2. Either way, LQ and T's UUID survive.
+   Retrying B's add leaves exactly one L2. Retrying A's remove leaves L2.
+
+3. Two valid previews would form a cycle together
+
+   R initially links to P and Q, with no path from either to the other.
+   A queues addLink(A1, P, Q, LPQ). B queues addLink(B1, Q, P, LQP).
+   Both have permission to add links. The table omits the original root links.
+
+   Event                   | Client A       | Client B       | Server
+   Both fetch              | No extra links | No extra links | No extra links
+   Both add offline        | P -> Q pending | Q -> P pending | No extra links
+   A syncs                 | P -> Q         | Q -> P pending | P -> Q
+   B syncs                 | P -> Q         | P -> Q         | P -> Q
+
+   A is accepted. B receives a cycle conflict and drops Q -> P from its
+   shared preview. Reverse delivery and Q -> P wins, with A in conflict.
+   Assert both root links survive and the committed graph stays acyclic.
+
+4. Two due-date edits compete while a rename can still commit
+
+   T starts as "Water" with no due date. D1 and D2 are distinct fixture
+   timestamps. A queues setDueDate(A1, T, null, D1). B queues
+   setDueDate(B1, T, null, D2) then
+   editContent(B2, T, "name", "Water", "Drinking water").
+
+   Event                  | Client A            | Client B            | Server
+   Both fetch             | Water / none        | Water / none        | Water / none
+   Both edit offline      | Water / D1          | Drinking water / D2 | Water / none
+   A syncs                | Water / D1          | Drinking water / D2 | Water / D1
+   B syncs                | Water / D1          | Drinking water / D1 | Drinking water / D1
+   A refreshes            | Drinking water / D1 | Drinking water / D1 | Drinking water / D1
+
+   B1 conflicts and B2 is accepted. B can keep D2 as a conflict draft
+   while displaying the confirmed date D1. Reverse delivery and D2 wins
+   while the rename still commits. As a variant, use D1 in both actions.
+   The second date edit is already satisfied and both are accepted.
+
+5. Create a child while another client unlinks its parent
+
+   R is the only published root. Its link L to P is P's only path from R.
+   A queues createItem(A1, X, P, LX, {name: "Batteries", note: "",
+   due: null, oneShot: false}). B queues removeLink(B1, R, L).
+   Hold garbage collection while asserting the sync outcomes. The prototype
+   currently retains detached records.
+
+   Event                  | Client A       | Client B       | Server
+   Both fetch             | R -> P         | R -> P         | R -> P
+   Both edit offline      | R -> P -> X    | P absent       | R -> P
+   B syncs unlink         | R -> P -> X    | P absent       | P absent
+   A syncs create         | P absent       | P absent       | P absent
+
+   Here "absent" means outside R's snapshot. When B wins, the server
+   rejects A's create because P is no longer reachable through R. Assert
+   that it wrote neither X nor LX. A can retain "Batteries" as a draft.
+   Reverse delivery and A creates X and LX together. After B unlinks P,
+   both P and X leave the shared snapshot and become eligible for collection.
+   Drop A's successful reply in the reverse-order test and retry A1 with
+   the same IDs while the receipt is retained. The recorded success must
+   leave the graph as it is, including after B's unlink.
 
 First end-to-end test
 ---------------------
@@ -344,15 +576,18 @@ concurrent link additions and conflicting note example above.
 
 Add a shared one-shot item under two published parents. Check it off from a
 phone that can see only one parent and verify that a collaborator sees the
-item disappear from the other parent too. Retry removeItem after a lost
-response and verify that a stale edit reports the tombstone. Try removal
-with and without another path to each child. Verify that a checklist link
-allows removal of the one-shot and that removing a reusable item requires
-deletion permission.
+item disappear from the other parent too. Retry the check-off action after a
+lost response and verify that it returns the original effects. Verify that a
+stale edit reports the tombstone. Try the check-off with and without another
+path to each child. A checklist link authorizes the check-off and the
+one-shot cleanup it triggers.
 
 Replay the offline batch above with and without the alternate attachment.
 Verify that the replacement is attached only when Lighting is retired and
 that the rename commits in both cases.
+
+Run the C1, C2, and reopen example with both delivery orders. Verify that C2
+survives in each case and that retrying C1 leaves it cleared.
 
 
 Related applications
@@ -377,10 +612,41 @@ https://infoqubeim.com/drupal5/index.php/node/115
 https://infoqubeim.com/drupal5/index.php/node/4874
 
 Backward compatibility
-------
+----------------------
 
-It should be possible to recover from legacy application state, which
-I think means adding missing UUIDs for items and links. It should also be
+It should be possible to recover from legacy application state, which I think
+means adding missing UUIDs for items and other mutable state. It should also be
 possible to import legacy application exports.
 
+Sync frequency
+--------------
+I want to avoid unnecessary network traffic and sync latency. Some thoughts about when to sync automatically:
+
+- If the shown checklist is not shared and does not have shared descendants,
+  the app should not be syncing with the server since the effect of the sync
+  is invisible.
+- syncing more often than every 5 seconds is overkill.
+- If the user has not done any actions on the app for time T, there is no need to
+  sync more often than some time proportional to T. Let's say T itself. However,
+  when the user switches to the app, this counts as an action.
+
+The app schedules automatic sync only in the foreground and only for
+publications with items at or under the current view. After an attempt it
+uses the idle time at the attempt as its interval, with a five-second
+minimum and a five-minute maximum.
+An interaction or resume brings the interval back to five seconds.
+Manual sync can refresh all subscriptions immediately.
+
+Persistence to a database
+-------
+Dumping state to JSON is expensive for the server and limits concurrency.
+Instead, the backing store should be a database that supports serializable
+transactions. I'm thinking MySQL with commits run as transactions in
+SERIALIZABLE isolation level. However, running against the database is going to
+be somewhat expensive too, since to achieve application-level serializability,
+the commit thread needs to populate its local view on every commit, so that all
+reads are seen by the concurrency control mechanism.
+
 # vim: textwidth=0 linebreak
+
+

@@ -24,8 +24,8 @@ public final class SharingTest {
 		keepPrivateParentsAndPendingCheckoffsLocal();
 		toggleAReusableParent();
 		reconcileOneShotLinks();
-		retryCheckoffWithoutBlockedRemoval();
-		retryStillSafeParentRemoval();
+		keepConcurrentCompletion();
+		reopenAPreviewedParent();
 		removeAlreadyCompletedOneShot();
 		rollBackPrivateCompletionOnConflict();
 		keepOneLinkForUniqueChildren();
@@ -48,10 +48,11 @@ public final class SharingTest {
 		assert !localParent.isComplete() && localChild.isComplete();
 		assert sharing.checkOff(localParent, true);
 		assert localParent.isComplete() && localChild.isComplete();
-		Checkoff reopen = subscription.pending().get(0);
-		Checkoff complete = subscription.pending().get(1);
+		Checkoff reopen = (Checkoff) subscription.pending().get(0);
+		Checkoff complete = (Checkoff) subscription.pending().get(1);
 		assert reopen.itemId.equals(parent.id()) && !reopen.completed;
-		assert complete.itemId.equals(parent.id()) && complete.completed && complete.beforeVersion.equals(reopen.opId);
+		assert reopen.observedCompletionIds().equals(Collections.singletonList(parent.id()));
+		assert complete.itemId.equals(parent.id()) && complete.completed;
 		assert sharing.checkOff(localChild, false);
 		assert !localParent.isComplete() && !sharing.checkOff(localParent, true);
 	}
@@ -179,9 +180,8 @@ public final class SharingTest {
 		assert sharing.checkOff(localChild, true);
 		assert localOnce.isComplete() && privateList.hasKid(localOnce) && nav.current() == localOnce;
 		Sharing.Subscription subscription = sharing.subscription(localChild);
-		Checkoff pending = subscription.pending().get(0);
-		assert !pending.removeItem && pending.removals().size() == 1;
-		assert pending.removals().get(0).itemId.equals(once.id());
+		Checkoff pending = (Checkoff) subscription.pending().get(0);
+		assert pending.completed && pending.itemId.equals(child.id());
 		Item done = confirmed.items.remove(once.id());
 		done.applySharedCompleted(true);
 		Set<Item> parents = new HashSet<>();
@@ -190,7 +190,9 @@ public final class SharingTest {
 		confirmed.items.get(child.id()).applySharedCompleted(true);
 		confirmed.versions.put(child.id(), pending.opId);
 		confirmed.versions.remove(once.id());
-		assert sharing.acceptSync(client.root, subscription, confirmed, Collections.singletonList(pending.opId));
+		Snapshot withRetirement = new Snapshot(confirmed.root, confirmed.items, confirmed.versions,
+				Collections.singleton(once.id()));
+		assert sharing.acceptSync(client.root, subscription, withRetirement, Collections.singletonList(pending.opId));
 
 		assert nav.reconcileSharedChanges() && nav.current() == initial.items.get(left.id());
 		assert !initial.items.get(left.id()).hasKid(localOnce) && !initial.items.get(right.id()).hasKid(localOnce);
@@ -199,68 +201,57 @@ public final class SharingTest {
 		assert subscription.pending().isEmpty();
 	}
 
-	/** A blocked removal preserves the check-off intent as a new, plain operation. */
-	private static void retryCheckoffWithoutBlockedRemoval() throws Exception {
+	/** Keep an unobserved check-off when replaying a saved offline reopen. */
+	private static void keepConcurrentCompletion() throws Exception {
 		Item root = new Item();
-		Item once = new Item("One-shot", root);
-		once.setRemoveOnFulfill(true);
-		Item child = new Item("Child", once);
-		root.addKid(child);
-		child.applySharedCompleted(false);
-		once.applySharedCompleted(false);
+		Item child = new Item("Child", root);
 		Snapshot initial = new Sharing().preparePublish(root).snapshot;
-		Snapshot unchanged = new Sharing().preparePublish(root).snapshot;
+		Snapshot concurrent = new Sharing().preparePublish(root).snapshot;
 		Model client = new Model(new Item());
 		Sharing sharing = client.sharing();
 		Item shared = sharing.open("https://example.com/multilist/" + root.id(), initial);
 		sharing.attach(client.root, shared);
 		Item localChild = initial.items.get(child.id());
-		assert sharing.checkOff(localChild, true);
+		assert sharing.checkOff(localChild, false);
+		assert !localChild.isComplete();
+
+		Model restored = restart(client);
+		sharing = restored.sharing();
+		localChild = restored.root.iterator().next().iterator().next();
 		Sharing.Subscription subscription = sharing.subscription(localChild);
-		Checkoff blocked = subscription.pending().get(0);
-		assert blocked.removals().size() == 1;
-		assert sharing.acceptSync(client.root, subscription, unchanged, Collections.singletonList(blocked.opId),
-				Collections.singletonMap(blocked.opId, once.id()));
-		Checkoff retry = subscription.pending().get(0);
-		assert !retry.opId.equals(blocked.opId) && retry.beforeVersion.equals(blocked.beforeVersion);
-		assert retry.completed && !retry.removeItem && retry.removals().isEmpty() && localChild.isComplete();
+		Checkoff pending = (Checkoff) subscription.pending().get(0);
+		assert pending.observedCompletionIds().equals(Collections.singletonList(child.id()));
+		String other = UUID.randomUUID().toString();
+		Set<String> both = new HashSet<>(pending.observedCompletionIds());
+		both.add(other);
+		concurrent.items.get(child.id()).applyCompletionIds(both);
+		concurrent.versions.put(child.id(), other);
+
+		assert sharing.acceptSync(restored.root, subscription, concurrent, Collections.emptyList());
+		assert subscription.pending().get(0) == pending;
+		assert localChild.isComplete();
+		assert localChild.completionIds(child.id()).equals(Collections.singleton(other));
 	}
 
-	/** Keep a parent's removal when the completed item's own removal is blocked. */
-	private static void retryStillSafeParentRemoval() throws Exception {
+	/** An offline reopen can name the ID of a parent completion the device inferred. */
+	private static void reopenAPreviewedParent() throws Exception {
 		Item root = new Item();
 		Item parent = new Item("Parent", root);
-		Item once = new Item("One-shot", root);
-		Item alternate = new Item("Alternate", root);
-		Item child = new Item("Child", once);
-		parent.addKid(once);
-		alternate.addKid(child);
-		parent.setRemoveOnFulfill(true);
-		once.setRemoveOnFulfill(true);
-		alternate.setRemoveOnFulfill(true);
+		Item child = new Item("Child", parent);
+		child.applySharedCompleted(false);
 		parent.applySharedCompleted(false);
-		once.applySharedCompleted(false);
 		Snapshot initial = new Sharing().preparePublish(root).snapshot;
-		Snapshot raced = new Sharing().preparePublish(root).snapshot;
-		Item removed = raced.items.remove(alternate.id());
-		raced.items.get(root.id()).detachKid(removed);
-		removed.detachKid(raced.items.get(child.id()));
-		raced.versions.remove(alternate.id());
-		Model client = new Model(new Item());
-		Sharing sharing = client.sharing();
-		Item shared = sharing.open("https://example.com/multilist/" + root.id(), initial);
-		sharing.attach(client.root, shared);
-		Item localOnce = initial.items.get(once.id());
-		assert sharing.checkOff(localOnce, true);
-		Sharing.Subscription subscription = sharing.subscription(localOnce);
-		Checkoff blocked = subscription.pending().get(0);
-		assert blocked.removeItem && blocked.removals().size() == 1;
-		assert sharing.acceptSync(client.root, subscription, raced, Collections.singletonList(blocked.opId),
-				Collections.singletonMap(blocked.opId, once.id()));
-		Checkoff retry = subscription.pending().get(0);
-		assert !retry.removeItem && retry.removals().size() == 1;
-		assert retry.removals().get(0).itemId.equals(parent.id());
-		assert !retry.removals().get(0).opId.equals(blocked.removals().get(0).opId);
+		Sharing sharing = new Sharing();
+		sharing.open("https://example.com/multilist/" + root.id(), initial);
+		Item localParent = initial.items.get(parent.id());
+		Item localChild = initial.items.get(child.id());
+		assert sharing.checkOff(localChild, true) && localParent.isComplete();
+		assert sharing.checkOff(localParent, false) && !localParent.isComplete();
+		Sharing.Subscription subscription = sharing.subscription(localChild);
+		Checkoff childCompletion = (Checkoff) subscription.pending().get(0);
+		Checkoff parentReopen = (Checkoff) subscription.pending().get(1);
+		String inferred = Sharing.inferredCompletionId(childCompletion.opId, parent.id());
+		assert parentReopen.observedCompletionIds().equals(Collections.singletonList(inferred));
 	}
 
 	/** Allow a completed reachable one-shot to request its own removal once. */
@@ -275,7 +266,8 @@ public final class SharingTest {
 		assert local.isComplete() && sharing.checkOff(local, true);
 		assert !sharing.checkOff(local, true);
 		assert sharing.subscription(local).pending().size() == 1;
-		assert sharing.subscription(local).pending().get(0).removeItem;
+		Checkoff retry = (Checkoff) sharing.subscription(local).pending().get(0);
+		assert retry.completed;
 	}
 
 	/** Preserve a deterministic link when there is no other path to a one-shot's child. */
@@ -312,7 +304,7 @@ public final class SharingTest {
 		assert !parent.isComplete();
 		assert sharing.checkOff(shared, true) && parent.isComplete();
 		Sharing.Subscription subscription = sharing.subscription(shared);
-		Checkoff edit = subscription.pending().get(0);
+		Checkoff edit = (Checkoff) subscription.pending().get(0);
 		assert sharing.acceptSync(reader.root, subscription, unchanged, Collections.singletonList(edit.opId));
 		assert !shared.isComplete() && !parent.isComplete();
 		assert parent.hasKid(shared) && subscription.pending().isEmpty();
@@ -372,13 +364,13 @@ public final class SharingTest {
 		assert child.id().equals(batteries.id()) && shared.linkId(child).equals(camping.linkId(batteries));
 		reader.sharing().checkOff(child, true);
 		assert child.isComplete() && shared.isComplete() && trips.isComplete();
-		Checkoff pending = reader.sharing().subscription(child).pending().get(0);
+		Checkoff pending = (Checkoff) reader.sharing().subscription(child).pending().get(0);
 		Model restored = restart(reader);
 		Item restoredChild = restored.root.iterator().next().iterator().next().iterator().next();
 		assert restoredChild.isComplete();
-		Checkoff restoredPending = restored.sharing().subscription(restoredChild).pending().get(0);
+		Checkoff restoredPending = (Checkoff) restored.sharing().subscription(restoredChild).pending().get(0);
 		assert restoredPending.opId.equals(pending.opId);
-		assert restoredPending.beforeVersion.equals(batteries.id());
+		assert restoredPending.completed;
 	}
 
 	/** Round-trip the device state as the Android activity does. */

@@ -110,6 +110,18 @@ public class Position extends Observable {
 	public Iterable<Item> items() {
 		return current.orderedKids();
 	}
+
+	/** Choose the published root through which the user reached this item. */
+	public Sharing.Subscription sharingView(Item item) {
+		Sharing sharing = model.sharing();
+		for (Item ancestor : path) {
+			Sharing.Subscription root = sharing.publishedRoot(ancestor);
+			if (root != null && root.reaches(item)) return root;
+		}
+		Sharing.Subscription root = sharing.publishedRoot(current);
+		return root != null && root.reaches(item) ? root : sharing.subscription(item);
+	}
+
 	public Item createKid() {
 		Item result = new Item("", current);
 		current.addKid(result);

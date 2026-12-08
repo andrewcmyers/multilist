@@ -4,6 +4,8 @@ import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -12,6 +14,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 
 public class Item implements Iterable<Item>, Serializable {
@@ -19,6 +22,7 @@ public class Item implements Iterable<Item>, Serializable {
 	private static final long serialVersionUID = -7216453968867906427L;
 	private String id;
 	private Map<String, String> linkIds;
+	private Map<String, List<String>> additionalLinkIds;
 	private String name;
 	private Set<Item> parents = newItems();
 	private Set<Item> kids = newItems();
@@ -30,6 +34,7 @@ public class Item implements Iterable<Item>, Serializable {
 	private ItemDate due_date; // may be null if no due date
 	int quantity = 1;
 	private boolean fulfilled = true; // fulfilled = complete
+	private Set<String> completionIds;
 	private String note = "";
 	/** whether to show fulfilled kids. XXX In a multiuser system, this should be user-specific. */
 	boolean showFulfilled = true;
@@ -118,7 +123,39 @@ public class Item implements Iterable<Item>, Serializable {
 
 	/** Attach a validated child with its existing link ID. */
 	public void addSharedKid(Item child, String linkId) {
-		addKid(child, linkId);
+		if (addKid(child, linkId) || linkIds(child).contains(linkId)) return;
+		if (additionalLinkIds == null) additionalLinkIds = new HashMap<>();
+		List<String> extra = additionalLinkIds.get(child.id());
+		if (extra == null) {
+			extra = new ArrayList<>();
+			additionalLinkIds.put(child.id(), extra);
+		}
+		extra.add(linkId);
+	}
+
+	/** Return every attachment ID represented by the child row. */
+	public List<String> linkIds(Item child) {
+		List<String> extra = additionalLinkIds == null ? null : additionalLinkIds.get(child.id());
+		if (extra == null) return Collections.singletonList(linkId(child));
+		List<String> result = new ArrayList<>();
+		result.add(linkId(child));
+		result.addAll(extra);
+		return result;
+	}
+
+	/** Remove one identified attachment, detaching the child when it loses its last ID. */
+	public void removeSharedLink(Item child, String id) {
+		List<String> extra = additionalLinkIds == null ? null : additionalLinkIds.get(child.id());
+		if (linkId(child).equals(id)) {
+			if (extra == null) {
+				detachKid(child);
+				return;
+			}
+			linkIds.put(child.id(), extra.remove(0));
+		} else if (extra != null) {
+			extra.remove(id);
+		}
+		if (extra != null && extra.isEmpty()) additionalLinkIds.remove(child.id());
 	}
 
 	/** Make an unlinked item with an existing shared ID. */
@@ -130,8 +167,25 @@ public class Item implements Iterable<Item>, Serializable {
 
 	/** Set the shared completion state, including for a published root. */
 	public void applySharedCompleted(boolean completed) {
+		completionIds = null;
 		fulfilled = completed;
 		invalidateAncestors(newItems());
+	}
+
+	/** Return the active completion IDs, using the saved version for a legacy completed item. */
+	public Set<String> completionIds(String legacyVersion) {
+		if (completionIds != null) return Collections.unmodifiableSet(completionIds);
+		return fulfilled ? Collections.singleton(legacyVersion) : Collections.emptySet();
+	}
+
+	/** Replace the active completion IDs and update the displayed completion state. */
+	public void applyCompletionIds(Collection<String> ids) {
+		completionIds = new TreeSet<>(ids);
+		boolean completed = !ids.isEmpty();
+		if (fulfilled != completed) {
+			fulfilled = completed;
+			invalidateAncestors(newItems());
+		}
 	}
 
 	private void invalidateAncestors(Set<Item> seen) {
@@ -223,7 +277,7 @@ public class Item implements Iterable<Item>, Serializable {
 			}
 		}
 		k.parents.add(this);
-		unfulfilledKids_computed = false;
+		if (result) invalidateAncestors(newItems());
 		assert invariant();
 		return result;
 	}
@@ -237,6 +291,7 @@ public class Item implements Iterable<Item>, Serializable {
 		importedRoot.kids.clear();
 		importedRoot.kid_ordering.clear();
 		if (importedRoot.linkIds != null) importedRoot.linkIds.clear();
+		if (importedRoot.additionalLinkIds != null) importedRoot.additionalLinkIds.clear();
 		importedRoot.unfulfilledKids_computed = false;
 	}
 	public boolean removeKid(Item k) throws Warning {
@@ -260,6 +315,7 @@ public class Item implements Iterable<Item>, Serializable {
 		kid_ordering.remove(k);
 		k.parents.remove(this);
 		if (linkIds != null) linkIds.remove(k.id());
+		if (additionalLinkIds != null) additionalLinkIds.remove(k.id());
 		invalidateAncestors(newItems());
 		assert invariant();
 		return result;
@@ -377,6 +433,7 @@ public class Item implements Iterable<Item>, Serializable {
 			if (!bumped) due_date = now.plusDays(1);
 		}
 		fulfilled = f;
+		completionIds = null;
 		boolean remove = removeWhenComplete() && fulfilled;
 		// Removing this item from a parent also removes that parent from parents.
 		Iterable<Item> currentParents = remove ? new ArrayList<Item>(parents) : parents;

@@ -3,18 +3,71 @@
   "title": "MultiLists sync response",
   "description": "Successful JSON response for POST /multilist/{root}/sync.",
   "type": "object",
-  "required": ["snapshot", "outcomes"],
+  "required": ["cursor", "outcomes"],
+  "oneOf": [{ "required": ["snapshot"] }, { "required": ["delta"] }],
   "additionalProperties": false,
   "properties": {
     "snapshot": { "$ref": "./snapshot.schema.json" },
+    "cursor": {
+      "$ref": "./publish.schema.json#/$defs/uuid",
+      "description": "Opaque cursor for this root that identifies the committed state in the download."
+    },
+    "delta": {
+      "type": "object",
+      "required": ["root", "items"],
+      "additionalProperties": false,
+      "properties": {
+        "root": { "$ref": "./publish.schema.json#/$defs/uuid" },
+        "items": {
+          "type": "array",
+          "maxItems": 2000,
+          "items": { "$ref": "./publish.schema.json#/$defs/item" },
+          "description": "Current item records that replace their cached records in full. Child links can refer to returned or cached records under this root."
+        },
+        "removed": { "const": true },
+        "retiredItems": { "$ref": "#/$defs/itemIds" }
+      },
+      "if": { "required": ["removed"] },
+      "then": { "properties": { "items": { "maxItems": 0 } } }
+    },
     "outcomes": {
       "type": "array",
       "maxItems": 64,
       "items": { "$ref": "#/$defs/outcome" },
-      "description": "One outcome per top-level operation, in the request order. Dependent removals share their group's outcome. An empty request produces an empty outcomes array."
+      "description": "One outcome per action, in the request order. An empty request produces an empty outcomes array."
     }
   },
   "$defs": {
+    "itemIds": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "./publish.schema.json#/$defs/uuid" }
+    },
+    "effect": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type", "itemId", "addedCompletionIds", "clearedCompletionIds"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "completionChanged" },
+            "itemId": { "$ref": "./publish.schema.json#/$defs/uuid" },
+            "addedCompletionIds": { "$ref": "#/$defs/itemIds" },
+            "clearedCompletionIds": { "$ref": "#/$defs/itemIds" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "itemId", "status"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "oneShotRemoval" },
+            "itemId": { "$ref": "./publish.schema.json#/$defs/uuid" },
+            "status": { "enum": ["accepted", "wouldOrphan"] }
+          }
+        }
+      ]
+    },
     "outcome": {
       "type": "object",
       "required": ["opId", "status"],
@@ -27,26 +80,27 @@
         "status": {
           "oneOf": [
             { "const": "accepted", "description": "The operation committed or the server recognized a committed retry." },
-            { "const": "conflict", "description": "An observed version or another precondition failed." },
+            { "const": "conflict", "description": "An action precondition failed or an action UUID was reused with a different payload." },
             { "const": "removed", "description": "The target item has already been tombstoned." },
-            { "const": "forbidden", "description": "The supplied capability or credential does not authorize the change." },
-            { "const": "wouldOrphan", "description": "A requested removal would make a child unreachable." }
+            { "const": "forbidden", "description": "The action requires a storage grant, would exceed a storage limit, or attempts to reopen a one-shot." }
           ]
         },
-        "blockedItem": {
-          "$ref": "./publish.schema.json#/$defs/uuid",
-          "description": "For wouldOrphan, the UUID of the item whose removal was blocked, if supplied. Older receipts can omit it."
+        "effects": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/effect" },
+          "description": "The completion and one-shot effects of an accepted user action. The server can return a compacted retry without its former effects."
         }
       },
       "dependentSchemas": {
-        "blockedItem": {
-          "properties": { "status": { "const": "wouldOrphan" } }
+        "effects": {
+          "properties": { "status": { "const": "accepted" } }
         }
       }
     }
   },
   "examples": [
     {
+      "cursor": "237596d1-e8bc-3ddd-adb8-28bd332b9e19",
       "snapshot": {
         "root": "1bc5273c-7b90-4992-9fb3-ce3b1bb2ac2c",
         "items": [],
@@ -55,9 +109,21 @@
       "outcomes": [
         {
           "opId": "293a2e22-8898-4778-9b0e-5482837e082c",
-          "status": "accepted"
+          "status": "accepted",
+          "effects": [
+            {
+              "type": "oneShotRemoval",
+              "itemId": "1bc5273c-7b90-4992-9fb3-ce3b1bb2ac2c",
+              "status": "accepted"
+            }
+          ]
         }
       ]
+    },
+    {
+      "cursor": "237596d1-e8bc-3ddd-adb8-28bd332b9e19",
+      "delta": { "root": "1bc5273c-7b90-4992-9fb3-ce3b1bb2ac2c", "items": [] },
+      "outcomes": []
     }
   ]
 }

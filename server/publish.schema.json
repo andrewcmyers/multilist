@@ -1,9 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "MultiLists publish request",
-  "description": "Canonical JSON request body for PUT /multilist/{root}, authorized with the publishing key. The server requires one acyclic graph whose items are all reachable from the root. Item IDs and link IDs are unique within their respective sets. The regular server allows 500 items, 3,000 links, and a 512 KiB request. Local debug mode allows 2,000 items, 12,000 links, and a 2 MiB request.",
+  "description": "Canonical JSON request body for PUT /multilist/{root}, authorized with the publishing key. An empty object registers an already-shared item as a root. A new publication supplies one acyclic graph whose items are all reachable from the root. Item IDs and link IDs are unique within their respective sets. The regular server allows 500 items, 3,000 links, and a 512 KiB request. Local debug mode allows 2,000 items, 12,000 links, and a 2 MiB request.",
   "type": "object",
-  "required": ["root", "items"],
+  "oneOf": [
+    { "maxProperties": 0 },
+    { "required": ["root", "items"] }
+  ],
   "additionalProperties": false,
   "properties": {
     "root": {
@@ -54,18 +57,27 @@
         },
         "completed": {
           "type": "boolean",
-          "description": "Whether the item is currently complete."
+          "description": "True when the item has at least one active completion ID."
+        },
+        "completionIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/uuid" },
+          "description": "Active completion IDs. For legacy records that omit this field, a completed item starts with its version as its only active ID."
         },
         "version": {
           "$ref": "#/$defs/uuid",
-          "description": "Completion version. For a new publication, set it to this item's id."
+          "description": "Changes when the server edits this item, its child links, or its completion. For a new publication, set it to this item's id."
         },
         "children": {
           "type": "array",
           "items": { "$ref": "#/$defs/childLink" },
-          "description": "Outgoing links in display order. Each child can appear at most once here. Use an empty array for a leaf. The server derives parent pointers from these links."
+          "description": "Outgoing links in display order. Distinct attachments to the same child use different IDs. Use an empty array for a leaf. The server derives parent pointers from these links."
         }
-      }
+      },
+      "if": { "properties": { "completed": { "const": true } } },
+      "then": { "properties": { "completionIds": { "minItems": 1 } } },
+      "else": { "properties": { "completionIds": { "maxItems": 0 } } }
     },
     "childLink": {
       "type": "object",
@@ -78,12 +90,13 @@
         },
         "itemId": {
           "$ref": "#/$defs/uuid",
-          "description": "UUID of the child item. It must identify a record in the top-level items array."
+          "description": "UUID of the child item. In a full graph it must identify a record in the top-level items array."
         }
       }
     }
   },
   "examples": [
+    {},
     {
       "root": "c937c064-01ce-4f67-8860-cadcb8aca6e1",
       "items": [

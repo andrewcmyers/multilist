@@ -3,12 +3,14 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: ./server/run.sh [--local-debug | --print-publishing-key]
-       ./server/run.sh PORT STATE_FILE JSON_JAR
+Usage: ./server/run.sh [--local-debug] [--in-memory]
+       ./server/run.sh --print-publishing-key
+       ./server/run.sh PORT (STATE_FILE | --in-memory) JSON_JAR
 
 With no arguments, run locally on port 8765 and connect a USB Android phone
 automatically. Set MULTILIST_SERVER_DIR to choose where local data is stored.
 Use --local-debug for a temporary two-digit hex publishing key.
+Use --in-memory to start empty and discard checklist data when the server exits.
 EOF
 }
 
@@ -34,7 +36,7 @@ find_adb() {
 
 connect_phone() {
     local adb=$1 endpoint="tcp:$port" serial linked_serial="" notice=""
-    unset MULTILIST_PUBLISH_TOKEN MULTILIST_DELETE_TOKEN
+    unset MULTILIST_PUBLISH_TOKEN
     printf 'Connect one Android phone over USB and approve USB debugging on the phone.\n'
     while :; do
         serial=$("$adb" -d get-serialno 2>/dev/null) || serial=""
@@ -78,17 +80,23 @@ json_version=20250517
 json_hash=3ea61b2a06e31edf1c91134fe9106b0ebb16628be169f3db75bc7a2b06b45796
 local_setup=false
 local_debug=false
+in_memory=false
 
-if [[ $# -eq 1 && ${1:-} == --local-debug ]]; then
-    local_debug=true
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --local-debug) local_debug=true ;;
+        --in-memory) in_memory=true ;;
+        *) break ;;
+    esac
     shift
-fi
+done
 
 case $# in
     0)
         local_setup=true
         port=8765
         state_file="$data_dir/state.json"
+        if $in_memory; then state_file=--in-memory; fi
         json_jar="$data_dir/json-$json_version.jar"
         ;;
     1)
@@ -103,6 +111,7 @@ case $# in
         esac
         ;;
     3)
+        if $local_debug || $in_memory; then usage >&2; exit 2; fi
         port=$1
         state_file=$2
         json_jar=$3
@@ -151,7 +160,11 @@ if $local_setup; then
     if [[ "$dependency" != "$json_jar" ]]; then
         mv "$dependency" "$json_jar"
     fi
-    printf 'Server data: %s\n' "$data_dir"
+    if $in_memory; then
+        printf 'Server data: in memory (discarded when the server exits).\n'
+    else
+        printf 'Server data: %s\n' "$data_dir"
+    fi
 fi
 
 classes="$stage/classes"
@@ -159,7 +172,7 @@ mkdir "$classes"
 javac --release 17 -cp "$json_jar" -d "$classes" \
     "$repo"/src/edu/cornell/cs/multilist/model/*.java \
     "$repo"/src/edu/cornell/cs/multilist/sharing/Wire.java \
-    "$repo"/server/src/edu/cornell/cs/multilist/server/SharingServer.java
+    "$repo"/server/src/edu/cornell/cs/multilist/server/*.java
 if ! $local_setup; then
     java -cp "$classes:$json_jar" edu.cornell.cs.multilist.server.SharingServer "$port" "$state_file"
     exit

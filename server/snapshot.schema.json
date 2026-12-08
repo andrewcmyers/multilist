@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "MultiLists server snapshot",
-  "description": "Successful GET or PUT response at /multilist/{root}, or the snapshot field of a sync response. A live snapshot contains the current published graph and completion versions. A tombstoned root has removed set to true and an empty items array.",
+  "description": "Successful GET or PUT response at /multilist/{root}, or the snapshot field of a sync response. A live snapshot contains the current published graph and item versions. A tombstoned root has removed set to true and an empty items array.",
   "type": "object",
   "required": ["root", "items"],
   "additionalProperties": false,
@@ -16,7 +16,13 @@
       "items": { "$ref": "./publish.schema.json#/$defs/item" },
       "description": "All items reachable from a live root. Child links refer to other records in this array."
     },
-    "removed": { "const": true }
+    "removed": { "const": true },
+    "retiredItems": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "./publish.schema.json#/$defs/uuid" },
+      "description": "Item IDs retired by one-shot cleanup. An ordinary unlink does not retire the item."
+    }
   },
   "if": { "required": ["removed"] },
   "then": { "properties": { "items": { "maxItems": 0 } } },

@@ -76,6 +76,9 @@ trusted HTTPS reverse proxy can provide access over Wi-Fi. Keep share
 URLs private, since anyone who has one can read the checklist and check
 off its tasks.
 
+Open `/multilist/` in a browser to check that requests reach the sharing
+server. It replies with “MultiLists sharing server is running.”
+
 On the first device, open a checklist and pick **Publish
 checklist…**. Enter the server address and publishing key. On the second
 device, open the private checklist where the shared checklist should appear,
@@ -88,26 +91,46 @@ The HTTP API has JSON Schemas for the
 [sync response](server/sync-response.schema.json), and
 [checklist snapshot](server/snapshot.schema.json).
 
-Check-offs are saved locally and sent when the app can reach the server.
-The app refreshes when it resumes, when you enter a shared checklist after
-a cooldown, or when you select **Sync shared checklists**. It retries in
-the foreground while edits are pending. Parents update from their children.
-The app requests removal
-when a one-shot completes. The server removes its links and records a
-tombstone in one commit, provided every child stays reachable. When a child
-needs the one-shot's path, the app can check it off and keep the attachment.
-For an offline check-off, parent links stay in place until confirmation.
-Update the server and both apps together for one-shot sharing.
+Shared edits are saved locally and sent when the app can reach the server.
+Automatic sync runs in the foreground for shared items at or below the
+current view, at least five seconds apart. It backs off during inactivity
+up to a five-minute interval.
+Choose **Sync shared checklists** to sync all subscriptions immediately.
+Each check-off has its own ID.
+Reopening clears the completion IDs the device observed, so an unseen
+check-off survives. The server applies the action to its current graph,
+updates parent completion, and retires completed one-shots whose children
+stay reachable. A blocked removal leaves the one-shot complete and attached.
+Parent links stay in place on an offline device until confirmation. Retrying
+the same action cannot repeat its cleanup. The prototype keeps cleared
+completion IDs so that retries remain safe after receipt compaction.
+Update the server and both apps together to use the new actions.
 
-Copy the share link from the published root to share exactly that checklist.
+Choose **Publish checklist…** on an already-shared child to give it a link
+of its own. Its URL uses its existing UUID and exposes the child and its
+descendants. Edits sync through both URLs, and the child's own URL still
+works after its link under the parent is removed.
 Removing the last local attachment stops sync and discards pending edits
 after confirmation when children or edits would be lost. A server response
 that the checklist is unavailable also stops sync and keeps the cached
 checklist as a local copy.
 
-A checklist URL authorizes removal of its reachable one-shot items. For
-operator API calls that remove reusable items, configure a separate random
-`MULTILIST_DELETE_TOKEN` and send it as the authorization bearer token.
+Use **+1** or **+∞** inside a shared checklist to add an item. Long-press a
+row to edit its name or remove its attachment. Select an item and paste it
+elsewhere in the same shared checklist to add another attachment. Open the
+item to edit its note or due date. Creating items, adding links, and growing
+text require the publishing key, which you can enter under **Shared editing
+key…**. **Review shared edits…** shows rejected edits saved on the device.
 
-The prototype uses one server. Shared names, notes, due dates, and manual
-child-link edits are still read-only.
+The prototype uses one server and retains detached items for possible
+reattachment. Run `./server/test.sh` to exercise the concurrent sync
+scenarios with two client models against a temporary local server.
+Use `./server/test.sh --histories 100` to sample 100 histories per topology.
+The suite tests clients using the same published root and clients using
+different roots of an overlapping DAG. It defaults to 24 histories each.
+Randomized histories use the real HTTP server with in-memory storage. The
+fixed scenarios use a temporary state file to test restart and recovery.
+
+Run `./server/run.sh --in-memory` to start a local server with an empty
+checklist store that is discarded when the server exits. The launcher still
+uses its usual publishing key and Java dependency.
