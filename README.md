@@ -128,9 +128,41 @@ scenarios with two client models against a temporary local server.
 Use `./server/test.sh --histories 100` to sample 100 histories per topology.
 The suite tests clients using the same published root and clients using
 different roots of an overlapping DAG. It defaults to 24 histories each.
-Randomized histories use the real HTTP server with in-memory storage. The
-fixed scenarios use a temporary state file to test restart and recovery.
+By default, randomized histories use the real HTTP server with in-memory
+storage, and the fixed scenarios use a temporary state file for restart and
+recovery.
 
 Run `./server/run.sh --in-memory` to start a local server with an empty
 checklist store that is discarded when the server exits. The launcher still
 uses its usual publishing key and Java dependency.
+
+### MySQL storage
+
+Create a database and apply the [InnoDB schema](server/mysql-schema.sql) as a
+database administrator.
+
+```sh
+mysql --user=admin --password multilist < server/mysql-schema.sql
+```
+
+Give the server's database user `SELECT`, `INSERT`, `UPDATE`, and `DELETE`
+access to that database. Set `MULTILIST_MYSQL_PASSWORD` in your environment
+and point the launcher to the MySQL Connector/J JAR.
+
+```sh
+export MULTILIST_MYSQL_URL='jdbc:mysql://127.0.0.1:3306/multilist'
+export MULTILIST_MYSQL_USER=multilist
+export MULTILIST_MYSQL_JAR=/path/to/mysql-connector-j.jar
+./server/run.sh --mysql
+```
+
+The local launcher uses its usual publishing key. For an explicit port and
+the existing environment-based publishing key, use
+`./server/run.sh PORT --mysql JSON_JAR`. A new database starts empty.
+Existing publications in `state.json` remain accessible in file mode.
+
+To verify a database setup, point the same MySQL environment variables to a
+dedicated empty test database with the schema applied and run
+`./server/test.sh --mysql`. This runs the fixed HTTP, restart, and randomized
+convergence scenarios through MySQL. The runner removes its fixtures between
+batches so the normal publication limit applies to each batch.

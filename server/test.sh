@@ -3,14 +3,20 @@ set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 usage() {
-    printf 'Usage: ./server/test.sh [--histories COUNT] [PATH_TO_ORG_JSON_JAR]\n'
+    printf 'Usage: ./server/test.sh [--mysql] [--histories COUNT] [PATH_TO_ORG_JSON_JAR]\n'
     printf 'Run COUNT seeded convergence histories per topology (default: 24).\n'
+    printf 'Use --mysql to run the HTTP, restart, and convergence scenarios in an empty MySQL test database.\n'
 }
 
 history_arg=
 jar_arg=
+mysql=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --mysql)
+            mysql=true
+            shift
+            ;;
         --histories)
             if [[ ! ${2:-} =~ ^[1-9][0-9]*$ ]] || [[ -n "$history_arg" ]]; then
                 usage >&2
@@ -55,11 +61,20 @@ done < <(find src/edu/cornell/cs/multilist/model src/edu/cornell/cs/multilist/sh
 
 javac --release 17 -cp "$json_jar" -d "$stage/classes" "${sources[@]}"
 classpath="$stage/classes:$json_jar"
+if $mysql; then
+    if [[ ! -f ${MULTILIST_MYSQL_JAR:-} ]]; then
+        printf 'Set MULTILIST_MYSQL_JAR to the MySQL Connector/J JAR.\n' >&2
+        exit 2
+    fi
+    classpath+=":$MULTILIST_MYSQL_JAR"
+fi
 for test_class in IOTest model.CompletionTest model.SharingTest sharing.WireTest; do
     java -ea -cp "$classpath" "edu.cornell.cs.multilist.$test_class"
 done
-if [[ -n "$history_arg" ]]; then
-    java -ea -cp "$classpath" edu.cornell.cs.multilist.sharing.ConcurrentSyncTest "$stage/state.json" "$history_arg"
-else
-    java -ea -cp "$classpath" edu.cornell.cs.multilist.sharing.ConcurrentSyncTest "$stage/state.json"
+args=("$stage/state.json")
+if $mysql; then
+    args+=("${history_arg:-24}" --mysql)
+elif [[ -n "$history_arg" ]]; then
+    args+=("$history_arg")
 fi
+java -ea -cp "$classpath" edu.cornell.cs.multilist.sharing.ConcurrentSyncTest "${args[@]}"

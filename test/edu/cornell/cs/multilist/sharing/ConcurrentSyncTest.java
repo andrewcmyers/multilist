@@ -25,6 +25,11 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -34,24 +39,33 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 /** Exercise two independent client models against the real HTTP server. Run with -ea. */
-public final class ConcurrentSyncTest {
+public final class ConcurrentSyncTest implements AutoCloseable {
 	private static final int DEFAULT_CONVERGENCE_HISTORIES = 24;
 	// Each pair can register up to four roots. Keep below the 64-root limit per server.
 	private static final int CONVERGENCE_BATCH_SIZE = 12;
 	private final Path state;
+	private final boolean mysql;
 	private final String key = id();
 	private final List<CompletionRetry> retries = new ArrayList<>();
+	private final List<String> mysqlFixtures = new ArrayList<>();
 	private String separatelyPublished, separatelyPublishedTask;
 	private String origin;
 
-	private ConcurrentSyncTest(Path state) { this.state = state; }
+	private ConcurrentSyncTest(Path state, boolean mysql) {
+		this.state = state;
+		this.mysql = mysql;
+	}
 
 	/** Run the fixed scenarios and the requested number of convergence histories per topology. */
 	public static void main(String[] args) throws Exception {
@@ -66,21 +80,27 @@ public final class ConcurrentSyncTest {
 			return;
 		}
 		checkCadence();
-		new ConcurrentSyncTest(state).run();
-		runConvergence(histories);
+		boolean mysql = args.length > 2 && args[2].equals("--mysql");
+		if (mysql) checkMySqlSchema();
+		try (ConcurrentSyncTest suite = new ConcurrentSyncTest(state, mysql)) {
+			suite.run();
+		}
+		runConvergence(histories, mysql);
 	}
 
 	/** Give large convergence runs fresh isolated servers before publication quotas are reached. */
-	private static void runConvergence(int histories) throws Exception {
-		System.out.println("Running " + histories + " seeded convergence histories per topology with in-memory storage.");
+	private static void runConvergence(int histories, boolean mysql) throws Exception {
+		String storage = mysql ? "MySQL" : "in-memory storage";
+		System.out.println("Running " + histories + " seeded convergence histories per topology with " + storage + ".");
 		for (int start = 0; start < histories;) {
 			int end = start + Math.min(CONVERGENCE_BATCH_SIZE, histories - start);
-			ConcurrentSyncTest batch = new ConcurrentSyncTest(null);
-			Process server = batch.startServer();
-			try {
-				PublishedStateConvergenceTest.run(batch, start, end);
-			} finally {
-				stopServer(server);
+			try (ConcurrentSyncTest batch = new ConcurrentSyncTest(null, mysql)) {
+				Process server = batch.startServer();
+				try {
+					PublishedStateConvergenceTest.run(batch, start, end);
+				} finally {
+					stopServer(server);
+				}
 			}
 			if (end < histories) {
 				System.out.println("Completed " + end + " of " + histories + " histories per topology.");
@@ -132,6 +152,7 @@ public final class ConcurrentSyncTest {
 			publishSharedChild();
 			keepChildShareAfterOneShotCleanup();
 			PublishedStateConvergenceTest.branchMovesAndLostReply(this);
+			if (mysql) concurrentAliasWrites();
 			interrupted = checkExpiredCursor();
 		} finally {
 			stopServer(server);
@@ -310,9 +331,10 @@ public final class ConcurrentSyncTest {
 	}
 
 	private Process startServer() throws Exception {
+		String storage = mysql ? "--mysql" : state == null ? "--in-memory" : state.toString();
 		ProcessBuilder builder = new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
 				"-cp", System.getProperty("java.class.path"),
-				"edu.cornell.cs.multilist.server.SharingServer", "0", state == null ? "--in-memory" : state.toString());
+				"edu.cornell.cs.multilist.server.SharingServer", "0", storage);
 		builder.environment().put("MULTILIST_PUBLISH_TOKEN", key);
 		builder.redirectError(ProcessBuilder.Redirect.INHERIT);
 		Process process = builder.start();
@@ -395,7 +417,11 @@ public final class ConcurrentSyncTest {
 		assert f.a.sync().records.isEmpty();
 		SyncEdit interrupted = SyncEdit.content(id(), root.id(), "note", lost.after, "Saved before server restart");
 		f.a.edit(interrupted);
-		f.a.send(f.a.subscription.pending()).status(interrupted, "accepted");
+		dropReply(f.a.subscription, f.a.subscription.pending()).status(interrupted, "accepted");
+		f.b.sync();
+		SyncEdit changedBack = SyncEdit.content(id(), root.id(), "note", interrupted.after, interrupted.before);
+		f.b.edit(changedBack);
+		f.b.sync().status(changedBack, "accepted");
 		return f.a.reload();
 	}
 
@@ -412,6 +438,7 @@ public final class ConcurrentSyncTest {
 			this.root = root.id();
 			link = SharingClient.link(origin, this.root);
 			SharingClient.publish(link, key, new Sharing().preparePublish(root).snapshot);
+			if (mysql) mysqlFixtures.add(this.root);
 			a = openAt(rootA);
 			b = openAt(rootB);
 		}
@@ -682,12 +709,58 @@ public final class ConcurrentSyncTest {
 		f.a.sync().status(create, aFirst ? "accepted" : "conflict");
 		assert !f.a.root.iterator().hasNext() && !f.b.root.iterator().hasNext();
 		assert f.server().items.keySet().equals(Set.of(root.id()));
-		JSONObject entry = new JSONObject(Files.readString(state)).getJSONObject(root.id());
-		Snapshot stored = Wire.storedGraph(entry.getJSONObject("graph"));
-		assert stored.items.containsKey(create.itemId) == aFirst;
-		assert SyncEdit.hasLink(stored, create.linkId) == aFirst;
+		assertDetachedCreation(root.id(), create, aFirst);
 		assert f.a.subscription.drafts().size() == (aFirst ? 0 : 1);
 		f.assertConverged("create under an unlinked parent");
+	}
+
+	/** Check detached records directly in the selected test store. */
+	private void assertDetachedCreation(String source, SyncEdit create, boolean expected) throws Exception {
+		if (mysql) {
+			try (Connection db = mysqlConnection(); PreparedStatement check = db.prepareStatement(
+					"SELECT EXISTS(SELECT 1 FROM items WHERE source_id = ? AND item_id = ?), "
+					+ "EXISTS(SELECT 1 FROM child_links WHERE source_id = ? AND link_id = ?)")) {
+				check.setString(1, source);
+				check.setString(2, create.itemId);
+				check.setString(3, source);
+				check.setString(4, create.linkId);
+				try (ResultSet rows = check.executeQuery()) {
+					assert rows.next() && rows.getBoolean(1) == expected && rows.getBoolean(2) == expected;
+				}
+			}
+		} else {
+			JSONObject entry = new JSONObject(Files.readString(state)).getJSONObject(source);
+			Snapshot stored = Wire.storedGraph(entry.getJSONObject("graph"));
+			assert stored.items.containsKey(create.itemId) == expected;
+			assert SyncEdit.hasLink(stored, create.linkId) == expected;
+		}
+	}
+
+	/** Submit writes through overlapping URLs on separate HTTP worker threads. */
+	private void concurrentAliasWrites() throws Exception {
+		Item root = new Item(), child = openChild("Shared", root);
+		Fixture f = new Fixture(root, root, child);
+		f.a.sync();
+		f.b.sync();
+		SyncEdit rename = SyncEdit.content(id(), child.id(), "name", "Shared", "Renamed");
+		SyncEdit note = SyncEdit.content(id(), child.id(), "note", "", "A concurrent note");
+		f.a.edit(rename);
+		f.b.edit(note);
+		ExecutorService senders = Executors.newFixedThreadPool(2);
+		try {
+			List<Callable<Reply>> requests = List.of(f.a::sync, f.b::sync);
+			List<Future<Reply>> replies = senders.invokeAll(requests, 10, TimeUnit.SECONDS);
+			replies.get(0).get().status(rename, "accepted");
+			replies.get(1).get().status(note, "accepted");
+		} finally {
+			senders.shutdownNow();
+		}
+		f.a.sync();
+		f.b.sync();
+		for (Client client : List.of(f.a, f.b)) {
+			assert client.get(child).name().equals(rename.after) && client.get(child).note().equals(note.after);
+		}
+		System.out.println("Concurrent MySQL writes through overlapping URLs both survived.");
 	}
 
 	/** No storage grant is needed to remove a link; distinct attachments remain independent. */
@@ -753,20 +826,22 @@ public final class ConcurrentSyncTest {
 
 	/** Receipts and incremental cursors survive a process restart, as do compacted completion effects. */
 	private void retryAfterRestart(Client interrupted) throws Exception {
-		JSONObject publications = new JSONObject(Files.readString(state));
-		for (CompletionRetry retry : retries) publications.getJSONObject(retry.root).put("receipts", new JSONArray());
-		Files.writeString(state, publications.toString());
+		pruneCompletionReceipts();
 		Process server = startServer();
 		try {
 			Subscription subscription = interrupted.subscription;
-			Action pending = subscription.pending().get(0);
+			SyncEdit pending = (SyncEdit) subscription.pending().get(0);
 			String resumedUrl = SharingClient.link(origin, interrupted.root.id());
+			Reply current = new Reply(SharingClient.sync(resumedUrl, List.of(), key, subscription.cursor()), subscription.confirmed());
+			assert current.incremental && current.records.equals(Set.of(interrupted.root.id()));
 			Reply replyAfterRestart = new Reply(SharingClient.sync(resumedUrl, List.of(pending), key, subscription.cursor()),
 					subscription.confirmed());
 			replyAfterRestart.status(pending, "accepted");
 			assert replyAfterRestart.incremental && replyAfterRestart.records.equals(Set.of(interrupted.root.id()));
+			assert replyAfterRestart.cursor.equals(current.cursor) : "Retry changed the committed revision";
 			interrupted.apply(replyAfterRestart);
-			assert subscription.pending().isEmpty() && interrupted.root.note().equals("Saved before server restart");
+			assert subscription.pending().isEmpty() && interrupted.root.note().equals(pending.before)
+					: "Retry replayed the committed edit over a later update";
 			for (CompletionRetry retry : retries) {
 				String url = SharingClient.link(origin, retry.root);
 				Reply reply = new Reply(SharingClient.sync(url, List.of(retry.action), null));
@@ -779,7 +854,87 @@ public final class ConcurrentSyncTest {
 		} finally {
 			stopServer(server);
 		}
-		System.out.println("On-disk restart recovered the sync cursor, action receipts, and compacted completions.");
+		System.out.println((mysql ? "MySQL" : "On-disk")
+				+ " restart recovered the sync cursor, lost-reply receipts, and compacted completions.");
+	}
+
+	/** Remove selected test receipts to exercise durable completion tombstones. */
+	private void pruneCompletionReceipts() throws Exception {
+		if (mysql) {
+			try (Connection db = mysqlConnection(); PreparedStatement delete = db.prepareStatement(
+					"DELETE FROM action_receipts WHERE source_id = ? AND op_id = ?")) {
+				for (CompletionRetry retry : retries) {
+					delete.setString(1, retry.root);
+					delete.setString(2, retry.action.opId());
+					assert delete.executeUpdate() == 1;
+				}
+			}
+		} else {
+			JSONObject publications = new JSONObject(Files.readString(state));
+			for (CompletionRetry retry : retries) publications.getJSONObject(retry.root).put("receipts", new JSONArray());
+			Files.writeString(state, publications.toString());
+		}
+	}
+
+	/** Require a dedicated empty database and check the installed link indexes. */
+	private static void checkMySqlSchema() throws SQLException {
+		try (Connection db = mysqlConnection(); PreparedStatement count = db.prepareStatement("SELECT COUNT(*) FROM graphs");
+				ResultSet rows = count.executeQuery()) {
+			rows.next();
+			if (rows.getInt(1) != 0) throw new AssertionError("Use an empty MySQL test database.");
+			Map<String, List<String>> indexes = new LinkedHashMap<>();
+			try (ResultSet info = db.getMetaData().getIndexInfo(db.getCatalog(), null, "child_links", false, false)) {
+				while (info.next()) {
+					if (info.getString("COLUMN_NAME") != null) indexes.computeIfAbsent(info.getString("INDEX_NAME"),
+							name -> new ArrayList<>()).add(info.getString("COLUMN_NAME"));
+				}
+			}
+			assert indexes.get("links_by_parent").equals(List.of("source_id", "parent_id", "position_no")) : indexes;
+			assert indexes.get("links_by_child").equals(List.of("source_id", "child_id")) : indexes;
+			System.out.println("MySQL has both child-link traversal indexes.");
+		}
+	}
+
+	private static Connection mysqlConnection() throws SQLException {
+		return DriverManager.getConnection(System.getenv("MULTILIST_MYSQL_URL"), System.getenv("MULTILIST_MYSQL_USER"),
+				System.getenv("MULTILIST_MYSQL_PASSWORD"));
+	}
+
+	/** Remove this suite's MySQL fixtures after the server stops, in foreign-key order. */
+	@Override public void close() throws SQLException {
+		if (mysqlFixtures.isEmpty()) return;
+		List<String> deletes = List.of(
+				"DELETE FROM retirement_visibility WHERE item_id IN (SELECT item_id FROM items WHERE source_id = ?)",
+				"DELETE FROM completion_ids WHERE item_id IN (SELECT item_id FROM items WHERE source_id = ?)",
+				"DELETE FROM action_receipts WHERE source_id = ?",
+				"DELETE FROM sync_changes WHERE source_id = ?",
+				"DELETE FROM retired_links WHERE source_id = ?",
+				"DELETE FROM child_links WHERE source_id = ?",
+				"DELETE FROM published_roots WHERE source_id = ?",
+				"DELETE FROM items WHERE source_id = ?",
+				"DELETE FROM graphs WHERE source_id = ?");
+		try (Connection db = mysqlConnection()) {
+			db.setAutoCommit(false);
+			try {
+				for (String sql : deletes) {
+					try (PreparedStatement delete = db.prepareStatement(sql)) {
+						for (String source : mysqlFixtures) {
+							delete.setString(1, source);
+							delete.addBatch();
+						}
+						delete.executeBatch();
+					}
+				}
+				db.commit();
+			} catch (SQLException failure) {
+				try {
+					db.rollback();
+				} catch (SQLException rollbackFailure) {
+					failure.addSuppressed(rollbackFailure);
+				}
+				throw failure;
+			}
+		}
 	}
 
 	private static Set<String> completions(Snapshot snapshot, Item item) {

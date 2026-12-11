@@ -638,14 +638,79 @@ An interaction or resume brings the interval back to five seconds.
 Manual sync can refresh all subscriptions immediately.
 
 Persistence to a database
--------
-Dumping state to JSON is expensive for the server and limits concurrency.
-Instead, the backing store should be a database that supports serializable
-transactions. I'm thinking MySQL with commits run as transactions in
-SERIALIZABLE isolation level. However, running against the database is going to
-be somewhat expensive too, since to achieve application-level serializability,
-the commit thread needs to populate its local view on every commit, so that all
-reads are seen by the concurrency control mechanism.
+-------------------------
+
+Use MySQL with InnoDB for shared server state. Store the live graph in rows
+and update only the rows affected by a commit. The original published item's
+UUID serves as source_id, the storage and locking scope for the graph. An
+additional published root uses its own existing item UUID and points to the
+same source_id. Both roots share the graph and its history. Private items
+and private attachments stay on the phone.
+
+Logical schema
+
+  graphs                       Primary key source_id. Stores the head sync
+                               revision and provides the row locked by writers.
+                               The graph can outlive its original root item.
+  published_roots              Primary key root_id. Maps each share URL's item
+                               UUID to source_id. Index source_id to find all
+                               published roots of a graph.
+  items                        Primary key item_id. Stores source_id, name,
+                               note, optional due time in milliseconds,
+                               immutable one_shot flag, and item version.
+                               A retired item keeps its UUID and the IDs of
+                               the action and target that caused retirement.
+  child_links                  Primary key (source_id, link_id). Stores parent
+                               UUID, child UUID, and display position. Both
+                               items belong to the same graph. Index by parent
+                               and display position for child traversal and
+                               by child to find its parents.
+  retired_links                Primary key (source_id, link_id). Remembers
+                               removed attachments for retry handling.
+  completion_ids               Primary key (item_id, completion_id). Each ID
+                               is active or cleared. An item is complete
+                               while it has at least one active ID.
+  retirement_visibility        Primary key (item_id, root_id). Records which
+                               published roots may see an item's retirement.
+  action_receipts              Primary key (source_id, op_id). Stores the
+                               submitted root, receipt order, and outcome. Index
+                               by source_id and receipt order for pruning. The
+                               action and its effects are JSON payloads.
+  sync_changes                 Primary key (source_id, commit_order). One row
+                               per graph-changing commit. Records the preceding
+                               revision. A JSON payload lists changed item UUIDs,
+                               added links, and retirements.
+
+Keep the latest 256 action receipts and 128 graph-changing commits per graph.
+Retain tombstones for retired items, removed links, and cleared completions
+independently of those windows. When a client's cursor is outside the retained
+change history, return a full snapshot. The cursor remains opaque and scoped to
+the requested published root.
+
+Transaction design
+
+1. Start a SERIALIZABLE transaction with autocommit disabled. Resolve the
+   requested published root to its graph, then lock the graphs row with
+   SELECT ... FOR UPDATE before loading the graph for a write. Two URLs into
+   the same graph acquire the same lock. Separate graphs have separate locks.
+2. Rebuild the affected graph's working view from rows read inside the
+   transaction. Read the published roots, links, completion IDs, receipts,
+   and any other state needed to validate or answer the request in that same
+   transaction. Check global item UUID uniqueness and publication quotas in
+   the transaction when the request can change them.
+3. Apply the action batch in order. Check reachability and cycles against
+   the working graph and compute inferred completions and one-shot effects
+   there. Write the changed rows, action receipts, and any new change-history
+   row together. Advance the graph's sync revision when its state changes.
+4. Build the response from that transaction's view and send it after the
+   commit succeeds. If a deadlock or serialization failure aborts the
+   transaction, retry from fresh reads. If the HTTP reply is lost after
+   commit, the client can resend the original action IDs and cursor to
+   recover any retained outcomes and reconcile with current state.
+
+Read-only requests also read from one coherent database transaction. Project
+item records, retirement notices, and action effects through the requested
+root, using the same access rules as the current sync protocol.
 
 # vim: textwidth=0 linebreak
 

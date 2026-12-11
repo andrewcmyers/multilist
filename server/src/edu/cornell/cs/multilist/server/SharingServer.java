@@ -2,6 +2,7 @@ package edu.cornell.cs.multilist.server;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import edu.cornell.cs.multilist.server.PublicationStore.View;
 import edu.cornell.cs.multilist.model.Item;
 import edu.cornell.cs.multilist.model.Sharing;
 import edu.cornell.cs.multilist.model.Sharing.Action;
@@ -11,17 +12,12 @@ import edu.cornell.cs.multilist.model.Sharing.Snapshot;
 import edu.cornell.cs.multilist.sharing.Wire;
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -43,19 +39,16 @@ public final class SharingServer {
 	private static final int MAX_BATCH = 64;
 	private static final int MAX_RECEIPTS = 256;
 	private static final int MAX_OPERATIONS_PER_MINUTE = 240;
-	private final Path file;
+	private final PublicationStore store;
 	private final byte[] credential;
 	private final boolean localDebug;
 	private final PublicationLimits publicationLimits;
-	private JSONObject publications;
-	private final Map<String, Integer> usedOperations = new HashMap<>();
-	private long rateMinute;
 
 	/** Start the server on loopback behind an optional HTTPS reverse proxy. */
-	public static void main(String[] args) throws IOException {
+	public static void main(String[] args) throws IOException, SQLException {
 		boolean localDebug = args.length == 3 && args[2].equals("--local-debug");
 		if (args.length != 2 && !localDebug) {
-			throw new IllegalArgumentException("Usage: SharingServer PORT (STATE_FILE | --in-memory) [--local-debug]");
+			throw new IllegalArgumentException("Usage: SharingServer PORT (STATE_FILE | --in-memory | --mysql) [--local-debug]");
 		}
 		String token = System.getenv("MULTILIST_PUBLISH_TOKEN");
 		if (localDebug) {
@@ -65,8 +58,12 @@ public final class SharingServer {
 		} else if (token == null || token.length() < 32) {
 			throw new IllegalArgumentException("Set MULTILIST_PUBLISH_TOKEN to at least 32 random characters.");
 		}
-		Path file = args[1].equals("--in-memory") ? null : Path.of(args[1]);
-		SharingServer state = new SharingServer(file, token, localDebug);
+		PublicationStore store = switch (args[1]) {
+			case "--mysql" -> MySqlPublicationStore.fromEnvironment();
+			case "--in-memory" -> new LocalPublicationStore(null);
+			default -> new LocalPublicationStore(Path.of(args[1]));
+		};
+		SharingServer state = new SharingServer(store, token, localDebug);
 		System.setProperty("sun.net.httpserver.maxReqTime", "10");
 		HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", Integer.parseInt(args[0])), 16);
 		server.createContext("/", state::handle);
@@ -78,21 +75,12 @@ public final class SharingServer {
 	/** Request and storage limits for a published checklist. */
 	private record PublicationLimits(int bytes, int items, int links, int nameLength, int noteLength) {}
 
-	/** Open existing state from a file, or start with an empty in-memory store. */
-	private SharingServer(Path file, String token, boolean localDebug) throws IOException {
-		this.file = file == null ? null : file.toAbsolutePath();
+	/** Serve publications using the selected transaction store. */
+	private SharingServer(PublicationStore store, String token, boolean localDebug) {
+		this.store = store;
 		credential = ("Bearer " + token).getBytes(StandardCharsets.UTF_8);
 		this.localDebug = localDebug;
 		publicationLimits = localDebug ? DEBUG_LIMITS : STANDARD_LIMITS;
-		publications = new JSONObject();
-		if (this.file != null) {
-			Files.createDirectories(this.file.getParent());
-			if (Files.exists(this.file)) publications = new JSONObject(Files.readString(this.file));
-		}
-		for (String id : publications.keySet()) {
-			JSONObject entry = publications.getJSONObject(id);
-			if (!entry.has("source")) SyncJournal.initialize(entry);
-		}
 	}
 
 	private void handle(HttpExchange exchange) throws IOException {
@@ -115,15 +103,18 @@ public final class SharingServer {
 					if (!authorized(credential, auth)) {
 						send(exchange, 403, new JSONObject());
 					} else {
-						send(exchange, 200, publish(id, read(exchange, publicationLimits.bytes)));
+						JSONObject payload = read(exchange, publicationLimits.bytes);
+						send(exchange, 200, store.transact(true, view -> publish(view, id, payload)));
 					}
 				} else if (path.length == 1 && method.equals("GET")) {
-					send(exchange, 200, fetch(id));
+					send(exchange, 200, store.transact(false, view -> fetch(view, id)));
 				} else if (path.length == 2 && path[1].equals("sync") && method.equals("POST")) {
 					JSONObject body = read(exchange, MAX_BODY);
 					String cursor = body.has("cursor") ? Wire.id(body.getString("cursor")) : null;
 					if (body.length() != (cursor == null ? 1 : 2)) throw new RequestFailure(400);
-					send(exchange, 200, sync(id, body.getJSONArray("operations"), cursor, authorized(credential, auth)));
+					JSONArray batch = body.getJSONArray("operations");
+					send(exchange, 200, store.transact(!batch.isEmpty(),
+							view -> sync(view, id, batch, cursor, authorized(credential, auth))));
 				} else {
 					send(exchange, 404, new JSONObject());
 				}
@@ -133,6 +124,9 @@ public final class SharingServer {
 				send(exchange, e.status, new JSONObject().put("message", detail));
 			} catch (JSONException e) {
 				send(exchange, 400, new JSONObject());
+			} catch (SQLException e) {
+				System.err.println("MySQL request failed (" + e.getSQLState() + "/" + e.getErrorCode() + ")");
+				send(exchange, 503, new JSONObject().put("message", "Sharing storage is temporarily unavailable."));
 			}
 		}
 	}
@@ -178,10 +172,10 @@ public final class SharingServer {
 		exchange.getResponseBody().write(bytes);
 	}
 
-	private synchronized JSONObject publish(String id, JSONObject payload) throws IOException, RequestFailure {
-		if (publications.has(id)) return fetch(id);
-		if (publications.length() >= MAX_LISTS) throw new RequestFailure(429);
-		if (payload.isEmpty()) return publishExisting(id);
+	private JSONObject publish(View view, String id, JSONObject payload) throws SQLException, RequestFailure {
+		if (view.sourceOf(id) != null) return fetch(view, id);
+		if (view.rootCount() >= MAX_LISTS) throw new RequestFailure(429);
+		if (payload.isEmpty()) return publishExisting(view, id);
 		int count = payload.getJSONArray("items").length();
 		if (count > publicationLimits.items) {
 			throw new RequestFailure(413, "This checklist contains " + count + " items. The server allows "
@@ -190,56 +184,36 @@ public final class SharingServer {
 		Snapshot graph = Wire.snapshot(payload);
 		if (!id.equals(graph.root) || graph.items.isEmpty()) throw new RequestFailure(400);
 		validatePublication(graph);
-		for (String existing : publications.keySet()) {
-			JSONObject prior = publications.getJSONObject(existing);
-			if (prior.has("source")) continue;
-			JSONObject retired = prior.optJSONObject("retired");
-			if (!Collections.disjoint(stored(prior).items.keySet(), graph.items.keySet())
-					|| (retired != null && !Collections.disjoint(retired.keySet(), graph.items.keySet()))) {
-				throw new RequestFailure(409);
-			}
-		}
+		if (!view.itemOwners(graph.items.keySet()).isEmpty()) throw new RequestFailure(409);
 		JSONObject stored = Wire.snapshot(graph);
 		JSONObject entry = new JSONObject().put("snapshot", stored).put("receipts", new JSONArray());
 		SyncJournal.initialize(entry);
-		commit(id, entry);
+		view.create(id, entry);
 		return stored;
 	}
 
 	/** Register a new root for an item already visible through a publication. */
-	private JSONObject publishExisting(String id) throws IOException, RequestFailure {
-		for (String source : publications.keySet()) {
-			JSONObject entry = publications.getJSONObject(source);
-			if (entry.has("source")) continue;
-			Snapshot graph = stored(entry);
-			Item item = graph.items.get(id);
-			if (item == null || !reachable(graph, rootsFor(source), null).contains(item)) continue;
-			commit(id, new JSONObject().put("source", source));
-			return snapshot(graph, id, entry.optJSONObject("retired"));
-		}
-		throw new RequestFailure(404);
+	private JSONObject publishExisting(View view, String id) throws SQLException, RequestFailure {
+		String source = view.itemOwners(Set.of(id)).get(id);
+		if (source == null) throw new RequestFailure(404);
+		JSONObject entry = view.load(source);
+		Snapshot graph = stored(entry);
+		Item item = graph.items.get(id);
+		if (item == null || !reachable(graph, view.rootsOf(source), null).contains(item)) throw new RequestFailure(404);
+		view.registerRoot(id, source);
+		return snapshot(graph, id, entry.optJSONObject("retired"));
 	}
 
 	/** Return the one stored graph backing this published root. */
-	private String sourceFor(String root) throws RequestFailure {
-		JSONObject entry = publications.optJSONObject(root);
-		if (entry == null) throw new RequestFailure(404);
-		return entry.optString("source", root);
+	private static String sourceFor(View view, String root) throws SQLException, RequestFailure {
+		String source = view.sourceOf(root);
+		if (source == null) throw new RequestFailure(404);
+		return source;
 	}
 
-	/** Return all published roots of one stored graph, including retired roots. */
-	private Set<String> rootsFor(String source) {
-		Set<String> roots = new TreeSet<>();
-		roots.add(source);
-		for (String id : publications.keySet()) {
-			if (source.equals(publications.getJSONObject(id).optString("source"))) roots.add(id);
-		}
-		return roots;
-	}
-
-	private synchronized JSONObject fetch(String root) throws RequestFailure {
-		String source = sourceFor(root);
-		JSONObject entry = publications.getJSONObject(source);
+	private JSONObject fetch(View view, String root) throws SQLException, RequestFailure {
+		String source = sourceFor(view, root);
+		JSONObject entry = view.load(source);
 		return snapshot(stored(entry), root, entry.optJSONObject("retired"));
 	}
 
@@ -270,22 +244,10 @@ public final class SharingServer {
 		return full == null ? Wire.snapshot(entry.getJSONObject("snapshot")) : Wire.storedGraph(full);
 	}
 
-	/** Check the global item namespace, including detached and retired UUIDs. */
-	private boolean knownOutside(String itemId, String root) {
-		for (String key : publications.keySet()) {
-			if (key.equals(root)) continue;
-			JSONObject entry = publications.getJSONObject(key);
-			if (entry.has("source")) continue;
-			JSONObject retired = entry.optJSONObject("retired");
-			if ((retired != null && retired.has(itemId)) || stored(entry).items.containsKey(itemId)) return true;
-		}
-		return false;
-	}
-
-	private synchronized JSONObject sync(String root, JSONArray batch, String cursor, boolean storageGrant)
-			throws IOException, RequestFailure {
-		String source = sourceFor(root);
-		JSONObject entry = publications.getJSONObject(source);
+	private JSONObject sync(View view, String root, JSONArray batch, String cursor, boolean storageGrant)
+			throws SQLException, RequestFailure {
+		String source = sourceFor(view, root);
+		JSONObject entry = view.load(source);
 		Snapshot graph = stored(entry);
 		JSONObject storedRetirements = entry.optJSONObject("retired");
 		if (batch.length() > MAX_BATCH) {
@@ -296,7 +258,7 @@ public final class SharingServer {
 		}
 		Map<String, JSONObject> receipts = new LinkedHashMap<>();
 		Snapshot scope = new Snapshot(root, graph.items, graph.versions);
-		Set<String> roots = rootsFor(source);
+		Set<String> roots = view.rootsOf(source);
 		Set<String> retiredLinks = new HashSet<>();
 		JSONArray links = entry.optJSONArray("retiredLinks");
 		if (links != null) for (int i = 0; i < links.length(); i++) retiredLinks.add(links.getString(i));
@@ -313,11 +275,7 @@ public final class SharingServer {
 		int newOperations = 0;
 		for (Action operation : operations) if (!receipts.containsKey(operation.opId())) newOperations++;
 		long minute = System.currentTimeMillis() / 60000;
-		if (minute != rateMinute) {
-			rateMinute = minute;
-			usedOperations.clear();
-		}
-		int used = usedOperations.getOrDefault(source, 0);
+		int used = minute == entry.optLong("rateMinute", -1) ? entry.optInt("usedOperations") : 0;
 		if (used + newOperations > MAX_OPERATIONS_PER_MINUTE) throw new RequestFailure(429);
 
 		JSONArray outcomes = new JSONArray();
@@ -344,7 +302,7 @@ public final class SharingServer {
 			} else {
 				Outcome outcome = operation instanceof Checkoff
 						? play(graph, scope, roots, retired, cleared, retiredLinks, (Checkoff) operation)
-						: edit(graph, scope, roots, retired, cleared, retiredLinks, (SyncEdit) operation, storageGrant);
+						: edit(view, graph, scope, roots, retired, cleared, retiredLinks, (SyncEdit) operation, storageGrant);
 				status = outcome.status;
 				effects = scopeEffects(outcome.effects, scope, visible, source, retired);
 				receipts.put(operation.opId(), new JSONObject().put("opId", operation.opId()).put("root", root)
@@ -358,16 +316,16 @@ public final class SharingServer {
 			JSONObject storedSnapshot = snapshot(graph, source, retired);
 			JSONObject saved = new JSONObject().put("snapshot", storedSnapshot)
 					.put("receipts", new JSONArray(receipts.values())).put("retired", retired)
-					.put("completionClears", cleared).put("retiredLinks", new JSONArray(new TreeSet<>(retiredLinks)));
+					.put("completionClears", cleared).put("retiredLinks", new JSONArray(new TreeSet<>(retiredLinks)))
+					.put("rateMinute", minute).put("usedOperations", used + newOperations);
 			JSONObject current = storedSnapshot;
 			if (storedSnapshot.getJSONArray("items").length() != graph.items.size()) {
 				current = Wire.storedGraph(graph);
 				saved.put("graph", current);
 			}
 			SyncJournal.advance(entry, saved, current, retired);
-			commit(source, saved);
+			view.update(source, entry, saved);
 			entry = saved;
-			usedOperations.put(source, used + newOperations);
 		}
 		return syncReply(graph, root, entry, cursor, retired, outcomes);
 	}
@@ -405,8 +363,8 @@ public final class SharingServer {
 	}
 
 	/** Apply an edit after checking publication scope and the storage grant. */
-	private Outcome edit(Snapshot graph, Snapshot scope, Set<String> roots, JSONObject retired,
-			JSONObject cleared, Set<String> retiredLinks, SyncEdit action, boolean storageGrant) {
+	private Outcome edit(View view, Snapshot graph, Snapshot scope, Set<String> roots, JSONObject retired,
+			JSONObject cleared, Set<String> retiredLinks, SyncEdit action, boolean storageGrant) throws SQLException {
 		Item target = action.visibleTarget(scope);
 		if (target == null) {
 			return new Outcome(visibleRetirement(graph.root, scope.root, action.target(), retired)
@@ -425,7 +383,9 @@ public final class SharingServer {
 			}
 		}
 		if (action.kind == SyncEdit.Kind.CREATE && !graph.items.containsKey(action.itemId)) {
-			if (retired.has(action.itemId) || knownOutside(action.itemId, graph.root)) return new Outcome("conflict");
+			if (retired.has(action.itemId) || view.itemOwners(Set.of(action.itemId)).containsKey(action.itemId)) {
+				return new Outcome("conflict");
+			}
 			if (graph.items.size() >= publicationLimits.items || action.name.length() > publicationLimits.nameLength
 					|| action.note.length() > publicationLimits.noteLength) return new Outcome("forbidden");
 			growth += 512 + Wire.textBytes(action.name) + Wire.textBytes(action.note);
@@ -639,28 +599,7 @@ public final class SharingServer {
 		}
 	}
 
-	/** Install a publication under the server lock, after an atomic save when using a file. */
-	private void commit(String id, JSONObject entry) throws IOException {
-		if (file == null) {
-			publications.put(id, entry);
-			return;
-		}
-		JSONObject next = new JSONObject(publications.toString()).put(id, entry);
-		Path temporary = Files.createTempFile(file.getParent(), "multilist-", ".tmp");
-		try {
-			try (FileChannel out = FileChannel.open(temporary, StandardOpenOption.WRITE)) {
-				ByteBuffer bytes = ByteBuffer.wrap(next.toString().getBytes(StandardCharsets.UTF_8));
-				while (bytes.hasRemaining()) out.write(bytes);
-				out.force(true);
-			}
-			Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-			publications = next;
-		} finally {
-			Files.deleteIfExists(temporary);
-		}
-	}
-
-	private static final class RequestFailure extends Exception {
+	static final class RequestFailure extends Exception {
 		final int status;
 		RequestFailure(int status) { this.status = status; }
 		RequestFailure(int status, String message) {

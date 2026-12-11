@@ -3,14 +3,16 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: ./server/run.sh [--local-debug] [--in-memory]
+Usage: ./server/run.sh [--local-debug] [--in-memory | --mysql]
        ./server/run.sh --print-publishing-key
-       ./server/run.sh PORT (STATE_FILE | --in-memory) JSON_JAR
+       ./server/run.sh PORT (STATE_FILE | --in-memory | --mysql) JSON_JAR
 
 With no arguments, run locally on port 8765 and connect a USB Android phone
 automatically. Set MULTILIST_SERVER_DIR to choose where local data is stored.
 Use --local-debug for a temporary two-digit hex publishing key.
 Use --in-memory to start empty and discard checklist data when the server exits.
+Use --mysql for a database configured with MULTILIST_MYSQL_URL, MULTILIST_MYSQL_USER,
+MULTILIST_MYSQL_PASSWORD, and MULTILIST_MYSQL_JAR.
 EOF
 }
 
@@ -36,7 +38,7 @@ find_adb() {
 
 connect_phone() {
     local adb=$1 endpoint="tcp:$port" serial linked_serial="" notice=""
-    unset MULTILIST_PUBLISH_TOKEN
+    unset MULTILIST_PUBLISH_TOKEN MULTILIST_MYSQL_PASSWORD
     printf 'Connect one Android phone over USB and approve USB debugging on the phone.\n'
     while :; do
         serial=$("$adb" -d get-serialno 2>/dev/null) || serial=""
@@ -80,12 +82,15 @@ json_version=20250517
 json_hash=3ea61b2a06e31edf1c91134fe9106b0ebb16628be169f3db75bc7a2b06b45796
 local_setup=false
 local_debug=false
-in_memory=false
+storage_mode=
 
 while [[ $# -gt 0 ]]; do
     case $1 in
         --local-debug) local_debug=true ;;
-        --in-memory) in_memory=true ;;
+        --in-memory|--mysql)
+            if [[ -n "$storage_mode" && "$storage_mode" != "$1" ]]; then usage >&2; exit 2; fi
+            storage_mode=$1
+            ;;
         *) break ;;
     esac
     shift
@@ -95,8 +100,7 @@ case $# in
     0)
         local_setup=true
         port=8765
-        state_file="$data_dir/state.json"
-        if $in_memory; then state_file=--in-memory; fi
+        state_file=${storage_mode:-"$data_dir/state.json"}
         json_jar="$data_dir/json-$json_version.jar"
         ;;
     1)
@@ -111,7 +115,7 @@ case $# in
         esac
         ;;
     3)
-        if $local_debug || $in_memory; then usage >&2; exit 2; fi
+        if $local_debug || [[ -n "$storage_mode" ]]; then usage >&2; exit 2; fi
         port=$1
         state_file=$2
         json_jar=$3
@@ -120,6 +124,9 @@ case $# in
 esac
 
 command -v javac >/dev/null && command -v java >/dev/null || fail "Install JDK 17 or newer."
+if [[ "$state_file" == --mysql && ! -f ${MULTILIST_MYSQL_JAR:-} ]]; then
+    fail "Set MULTILIST_MYSQL_JAR to the MySQL Connector/J JAR."
+fi
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 umask 077
 if $local_setup; then
@@ -160,8 +167,10 @@ if $local_setup; then
     if [[ "$dependency" != "$json_jar" ]]; then
         mv "$dependency" "$json_jar"
     fi
-    if $in_memory; then
+    if [[ "$state_file" == --in-memory ]]; then
         printf 'Server data: in memory (discarded when the server exits).\n'
+    elif [[ "$state_file" == --mysql ]]; then
+        printf 'Server data: MySQL.\n'
     else
         printf 'Server data: %s\n' "$data_dir"
     fi
@@ -173,8 +182,10 @@ javac --release 17 -cp "$json_jar" -d "$classes" \
     "$repo"/src/edu/cornell/cs/multilist/model/*.java \
     "$repo"/src/edu/cornell/cs/multilist/sharing/Wire.java \
     "$repo"/server/src/edu/cornell/cs/multilist/server/*.java
+classpath="$classes:$json_jar"
+if [[ "$state_file" == --mysql ]]; then classpath+=":$MULTILIST_MYSQL_JAR"; fi
 if ! $local_setup; then
-    java -cp "$classes:$json_jar" edu.cornell.cs.multilist.server.SharingServer "$port" "$state_file"
+    java -cp "$classpath" edu.cornell.cs.multilist.server.SharingServer "$port" "$state_file"
     exit
 fi
 
@@ -183,7 +194,7 @@ if $local_debug; then
     server_args+=(--local-debug)
 fi
 MULTILIST_PUBLISH_TOKEN="$publishing_token" \
-    java -cp "$classes:$json_jar" edu.cornell.cs.multilist.server.SharingServer "${server_args[@]}" &
+    java -cp "$classpath" edu.cornell.cs.multilist.server.SharingServer "${server_args[@]}" &
 server_pid=$!
 
 if adb=$(find_adb); then
