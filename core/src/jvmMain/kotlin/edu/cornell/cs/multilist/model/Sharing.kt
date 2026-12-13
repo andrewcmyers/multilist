@@ -598,12 +598,15 @@ class Sharing : Serializable {
         }
     }
 
-    /** Rebase a pending edit on the current view without changing confirmed versions. */
+    /**
+     * Rebase a pending edit on the current view without changing confirmed versions. A CREATE
+     * installs [draft], the local instance of the new item, if given.
+     */
     private fun previewEdit(subscription: Subscription, edit: SyncEdit, retiredLinks: MutableSet<String>, draft: Item?): Boolean {
         val versions = LinkedHashMap(subscription.versions)
         versions.remove(edit.target())
         val view = Snapshot(subscription.rootId(), subscription.items, versions)
-        if (edit.apply(view, retiredLinks) != "accepted") return false
+        if (edit.apply(view, retiredLinks, draft) != "accepted") return false
         if (edit.parentId != null && edit.opId == versions[edit.parentId]) {
             previewParent(subscription.items[edit.parentId]!!, edit.opId)
         }

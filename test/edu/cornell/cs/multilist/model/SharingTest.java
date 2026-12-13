@@ -3,6 +3,8 @@ package edu.cornell.cs.multilist.model;
 import edu.cornell.cs.multilist.model.Sharing.Checkoff;
 import edu.cornell.cs.multilist.model.Sharing.Publication;
 import edu.cornell.cs.multilist.model.Sharing.Snapshot;
+import edu.cornell.cs.multilist.model.Sharing.Subscription;
+import edu.cornell.cs.multilist.sharing.Wire;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
@@ -12,6 +14,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
+import org.json.JSONObject;
 
 /** Standalone sharing regression tests. Run with Java assertions enabled (-ea). */
 public final class SharingTest {
@@ -29,6 +32,61 @@ public final class SharingTest {
 		removeAlreadyCompletedOneShot();
 		rollBackPrivateCompletionOnConflict();
 		keepOneLinkForUniqueChildren();
+		keepAPendingItemAcrossASync();
+		keepAPendingItemAcrossAnOverlappingSync();
+	}
+
+	/** A sync reply without a pending new item keeps the item's local instance and its private links. */
+	private static void keepAPendingItemAcrossASync() throws Exception {
+		Item list = new Item("Shared list", new Item());
+		Snapshot published = new Sharing().preparePublish(list).snapshot;
+		JSONObject server = Wire.snapshot(published);
+		Item localRoot = new Item();
+		Item errands = new Item("Errands", localRoot);
+		Sharing sharing = new Sharing();
+		Item shared = sharing.open(localRoot, url(list), published);
+		sharing.attach(localRoot, shared);
+		Subscription subscription = sharing.subscription(shared);
+		String itemId = UUID.randomUUID().toString();
+		Item draft = sharing.queueEdit(subscription, SyncEdit.create(UUID.randomUUID().toString(), itemId,
+				list.id(), UUID.randomUUID().toString(), "Buy stamps", "", null, false));
+		errands.addKid(draft);
+
+		assert sharing.acceptSync(localRoot, subscription, Wire.snapshot(server), Collections.emptyMap(),
+				UUID.randomUUID().toString());
+		assert shared.hasKid(draft) && errands.hasKid(draft) && subscription.knows(draft);
+		for (Item child : shared) assert !child.id().equals(itemId) || child == draft;
+	}
+
+	/** A sync through an overlapping share keeps a new item queued through another share attached. */
+	private static void keepAPendingItemAcrossAnOverlappingSync() throws Exception {
+		Item trip = new Item("Trip", new Item());
+		Item packing = new Item("Packing", trip);
+		new Item("Tent", packing);
+		Snapshot tripSnapshot = new Sharing().preparePublish(trip).snapshot;
+		Snapshot packingSnapshot = new Sharing().preparePublish(packing).snapshot;
+		JSONObject packingServer = Wire.snapshot(packingSnapshot);
+		Item localRoot = new Item();
+		Sharing sharing = new Sharing();
+		Item localTrip = sharing.open(localRoot, url(trip), tripSnapshot);
+		sharing.attach(localRoot, localTrip);
+		Item localPacking = sharing.open(localRoot, url(packing), packingSnapshot);
+		assert localPacking == tripSnapshot.items.get(packing.id());
+		Subscription tripShare = sharing.publishedRoot(localTrip);
+		Subscription packingShare = sharing.publishedRoot(localPacking);
+		String itemId = UUID.randomUUID().toString();
+		Item draft = sharing.queueEdit(tripShare, SyncEdit.create(UUID.randomUUID().toString(), itemId,
+				packing.id(), UUID.randomUUID().toString(), "Stove", "", null, false));
+		assert localPacking.hasKid(draft);
+
+		assert sharing.acceptSync(localRoot, packingShare, Wire.snapshot(packingServer), Collections.emptyMap(),
+				UUID.randomUUID().toString());
+		assert localPacking.hasKid(draft) && tripShare.knows(draft) && localPacking.numKids() == 2;
+	}
+
+	/** Return the publication URL of an item. */
+	private static String url(Item root) {
+		return "https://example.com/multilist/" + root.id();
 	}
 
 	/** Reopen and complete a shared parent while its child stays complete. */
