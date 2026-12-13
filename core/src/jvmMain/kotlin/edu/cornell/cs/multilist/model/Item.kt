@@ -142,12 +142,12 @@ class Item : Iterable<Item>, Serializable {
 
     /**
      * Return the active completion IDs. A completed item without recorded completion IDs, such as
-     * one saved before they existed, has [legacyVersion], its saved version, as its only ID. That
-     * version is null for an item the server has not confirmed.
+     * one saved before they existed, has [legacyVersion], its saved version, as its only ID; that
+     * version must then be non-null. It is null for an item the server has not confirmed.
      */
-    fun completionIds(legacyVersion: String?): Set<String?> {
+    fun completionIds(legacyVersion: String?): Set<String> {
         completionIds?.let { return Collections.unmodifiableSet(it) }
-        return if (fulfilled) Collections.singleton(legacyVersion) else Collections.emptySet()
+        return if (fulfilled) Collections.singleton(legacyVersion!!) else Collections.emptySet()
     }
 
     /** Replace the active completion IDs with [ids] and update the completion state to match. */
@@ -514,8 +514,5 @@ class Item : Iterable<Item>, Serializable {
             item.id = id
             return item
         }
-
-        /** Return whether a field that deserialization should have set is null. */
-        private fun missing(value: Any?): Boolean = value == null
     }
 }

@@ -1,0 +1,719 @@
+package edu.cornell.cs.multilist.model
+
+import java.io.IOException
+import java.io.ObjectInputStream
+import java.io.Serializable
+import java.net.URI
+import java.util.Collections
+import java.util.TreeSet
+import java.util.UUID
+
+/** Device-local subscriptions and pending actions for published checklists. */
+class Sharing : Serializable {
+    private val subscriptions: MutableMap<String, Subscription> = LinkedHashMap()
+
+    /** The operation IDs of pending actions in the order the user made them. Null in data saved before it existed. */
+    private var outboxOrder: MutableList<String>? = ArrayList()
+    private var confirmedHome: String? = null
+
+    /** The complete visible graph of one publication. */
+    class Snapshot @JvmOverloads constructor(
+        /** The ID of the published root. */
+        @JvmField val root: String,
+        /** The items, by ID. */
+        @JvmField val items: MutableMap<String, Item>,
+        /** The completion version of each item, by ID. */
+        @JvmField val versions: MutableMap<String, String>,
+        /** The IDs of one-shot items known to have been retired. */
+        @JvmField val retiredItems: Set<String> = Collections.emptySet(),
+    ) : Serializable {
+        private companion object {
+            private const val serialVersionUID = 1L
+        }
+    }
+
+    /** One action in an ordered sync batch. */
+    interface Action : Serializable {
+        /** Return the stable identity used for receipts and retries. */
+        fun opId(): String
+    }
+
+    /** A pending action paired with the subscription through which the user made it. */
+    private class QueuedAction(val subscription: Subscription, val action: Action)
+
+    /** One sync request and the subscription it was queued for. */
+    class SyncBatch internal constructor(
+        /** The subscription to sync. */
+        @JvmField val subscription: Subscription,
+    ) {
+        /** The cursor of the subscription's confirmed snapshot, or null if it has none. */
+        @JvmField val cursor: String? = subscription.cursor
+
+        /** The subscription's confirmed snapshot, or null if it has none. */
+        @JvmField val baseline: Snapshot? = subscription.confirmed
+        internal val actions: MutableList<Action> = ArrayList()
+
+        /** Return the actions in the order the user made them. */
+        fun actions(): List<Action> = Collections.unmodifiableList(actions)
+    }
+
+    /** A durable check-off or reopen with a stable operation ID. */
+    class Checkoff private constructor(
+        @JvmField val opId: String,
+        /** The ID of the item checked off or reopened. */
+        @JvmField val itemId: String,
+        /** Whether the action completes the item, rather than reopening it. */
+        @JvmField val completed: Boolean,
+        /** The completion IDs a reopen observed. Null in data saved before they were recorded. */
+        internal val observedCompletionIds: List<String>,
+    ) : Action {
+        override fun opId(): String = opId
+
+        /** Return the completion IDs a reopen observed when it was queued. */
+        fun observedCompletionIds(): List<String> = Collections.unmodifiableList(observedCompletionIds)
+
+        /** Return the completion IDs that result from applying this action to [active]. */
+        fun applyTo(active: Set<String>): Set<String> {
+            val result = TreeSet(active)
+            if (completed) result.add(opId) else result.removeAll(observedCompletionIds)
+            return result
+        }
+
+        companion object {
+            private const val serialVersionUID = 1L
+
+            /** Make a completion action, whose operation ID [opId] is also its completion ID. */
+            @JvmStatic
+            fun complete(opId: String, itemId: String): Checkoff = Checkoff(opId, itemId, true, Collections.emptyList())
+
+            /** Make a reopen action that clears the completion IDs [observed] that the user saw. */
+            @JvmStatic
+            fun openItem(opId: String, itemId: String, observed: Collection<String>): Checkoff =
+                Checkoff(opId, itemId, false, ArrayList(observed))
+        }
+    }
+
+    /** A publication snapshot and the local item instances to retain when the server accepts it. */
+    class Publication internal constructor(
+        /** The graph to publish. */
+        @JvmField val snapshot: Snapshot,
+        internal val items: MutableMap<String, Item>,
+    )
+
+    /** One subscribed root and its local views of the published items. */
+    class Subscription internal constructor(
+        /** The canonical URL of the published root. */
+        @JvmField val url: String,
+        internal val items: MutableMap<String, Item>,
+    ) : Serializable {
+        internal val versions: MutableMap<String, String> = LinkedHashMap()
+        internal val pending: MutableList<Action> = ArrayList()
+        internal var drafts: MutableList<SyncEdit> = ArrayList()
+        internal var refreshRequired = false
+        internal var cursor: String? = null
+        internal var confirmed: Snapshot? = null
+
+        /** Restore supported edits and refresh any preview of an obsolete operation. */
+        @Throws(IOException::class, ClassNotFoundException::class)
+        private fun readObject(input: ObjectInputStream) {
+            input.defaultReadObject()
+            if (missing(drafts)) drafts = ArrayList()
+            val actions = pending.iterator()
+            while (actions.hasNext()) {
+                val action = actions.next()
+                if (action is Checkoff && missing(action.observedCompletionIds)) {
+                    actions.remove()
+                    refreshRequired = true
+                }
+            }
+        }
+
+        /** Return the queued operations in their original order. */
+        fun pending(): List<Action> = ArrayList(pending)
+
+        /** Return the cursor of the confirmed snapshot, or null if none has been installed. */
+        fun cursor(): String? = cursor
+
+        /** Return the detached confirmed graph, which callers must leave unchanged, or null if there is none. */
+        fun confirmed(): Snapshot? = confirmed
+
+        /** Return edits retained for review after a rejection. */
+        fun drafts(): List<SyncEdit> = ArrayList(drafts)
+
+        /** Clear the reviewed conflict drafts. */
+        fun clearDrafts() {
+            drafts.clear()
+        }
+
+        /** Return the items visible through the current local preview of this publication. */
+        internal fun visible(): Set<Item> = items[rootId()]?.reachableItems() ?: Collections.emptySet()
+
+        /** Return whether this instance is known to this publication, including after an unlink. */
+        fun knows(item: Item): Boolean = items[item.id()] === item
+
+        /** Return whether edits to [item] can be sent through this URL. */
+        fun reaches(item: Item): Boolean = knows(item) && visible().contains(item)
+
+        /** Return whether [item] is the exact root named by this share link. */
+        fun publishes(item: Item): Boolean = rootId() == item.id()
+
+        /** Return the ID of the published root, which ends its URL. */
+        internal fun rootId(): String = url.substring(url.lastIndexOf('/') + 1)
+
+        private companion object {
+            private const val serialVersionUID = 1L
+        }
+    }
+
+    /** Return the subscriptions that can be refreshed. */
+    fun subscriptions(): Collection<Subscription> = ArrayList(subscriptions.values)
+
+    /** Return pending actions in device order, including actions made through overlapping shares. */
+    private fun orderedActions(): List<QueuedAction> {
+        val byId = LinkedHashMap<String, QueuedAction>()
+        for (view in subscriptions.values) {
+            for (action in view.pending) byId[action.opId()] = QueuedAction(view, action)
+        }
+        val order = outboxOrder ?: ArrayList(byId.keys).also { outboxOrder = it }
+        val result = ArrayList<QueuedAction>()
+        for (id in order) byId.remove(id)?.let { result.add(it) }
+        result.addAll(byId.values)
+        return result
+    }
+
+    /**
+     * Plan sync requests: up to [limit] pending actions of the [eligible] subscriptions in outbox
+     * order, followed by refreshes of the other eligible subscriptions with nothing pending.
+     */
+    fun syncPlan(eligible: Collection<Subscription>, limit: Int): List<SyncBatch> {
+        val result = ArrayList<SyncBatch>()
+        val refresh = LinkedHashSet(eligible)
+        var batch: SyncBatch? = null
+        var remaining = limit
+        for (queued in orderedActions()) {
+            if (remaining == 0) break
+            if (!eligible.contains(queued.subscription)) continue
+            if (batch == null || batch.subscription !== queued.subscription) {
+                batch = SyncBatch(queued.subscription)
+                result.add(batch)
+            }
+            batch.actions.add(queued.action)
+            refresh.remove(queued.subscription)
+            remaining--
+        }
+        for (view in refresh) {
+            if (view.pending.isEmpty()) result.add(SyncBatch(view))
+        }
+        return result
+    }
+
+    /** Queue an action with its durable position in the device's outbox. */
+    private fun enqueue(subscription: Subscription, action: Action) {
+        if (outboxOrder == null) orderedActions()
+        subscription.pending.add(action)
+        outboxOrder!!.add(action.opId())
+    }
+
+    /** Return the subscriptions with shared items at or under [current]. */
+    fun subscriptionsInView(current: Item): Collection<Subscription> {
+        val result = ArrayList<Subscription>()
+        if (subscriptions.isEmpty()) return result
+        val reachable = current.reachableItems()
+        for (subscription in subscriptions.values) {
+            if (!Collections.disjoint(reachable, subscription.visible())) result.add(subscription)
+        }
+        return result
+    }
+
+    /** Return the server established by a confirmed publication or subscription, or null if there is none. */
+    fun home(): String? {
+        confirmedHome?.let { return it }
+        if (subscriptions.isEmpty()) return null
+        return originOf(subscriptions.values.first().url)
+    }
+
+    /** Throw Warning unless [origin] is the server of the device's confirmed subscriptions, if any. */
+    @Throws(Item.Warning::class)
+    fun checkServer(origin: String) {
+        val home = home()
+        if (home != null && home != origin) throw Item.Warning("This prototype connects to one checklist server.")
+    }
+
+    /** Return the publication backing [item], including through private attachments, or null if there is none. */
+    fun subscription(item: Item): Subscription? = subscriptions.values.firstOrNull { it.reaches(item) }
+
+    /** Return the subscription whose URL names exactly [item], or null if there is none. */
+    fun publishedRoot(item: Item): Subscription? =
+        subscriptions.values.firstOrNull { it.publishes(item) && it.knows(item) }
+
+    /** Return the local instance of a server item already known through any subscription, or null. */
+    private fun knownItem(id: String): Item? {
+        for (subscription in subscriptions.values) subscription.items[id]?.let { return it }
+        return null
+    }
+
+    /** Share newly visible instances with every root that now reaches them. */
+    private fun rememberVisibleItems() {
+        for (subscription in subscriptions.values) {
+            for (item in subscription.visible()) subscription.items[item.id()] = item
+        }
+    }
+
+    /** Return whether [subscription] is still registered, for example after an in-flight request. */
+    fun isSubscribed(subscription: Subscription): Boolean = subscriptions[subscription.url] === subscription
+
+    /** Stop syncing this publication and discard its pending queue. Return whether it was registered. */
+    fun forget(subscription: Subscription): Boolean {
+        if (!isSubscribed(subscription)) return false
+        confirmedHome = home()
+        subscriptions.remove(subscription.url)
+        outboxOrder?.let { order -> for (action in subscription.pending) order.remove(action.opId()) }
+        subscription.pending.clear()
+        return true
+    }
+
+    /** Stop syncing publications that have no item reachable from [localRoot]. Return whether any were dropped. */
+    fun pruneDetached(localRoot: Item): Boolean {
+        if (subscriptions.isEmpty()) return false
+        return pruneDetached(localRoot.reachableItems())
+    }
+
+    /** Stop syncing publications that have no item in [reachable]. Return whether any were dropped. */
+    internal fun pruneDetached(reachable: Set<Item>): Boolean {
+        var changed = false
+        for (subscription in subscriptions()) {
+            if (Collections.disjoint(subscription.visible(), reachable)) changed = changed or forget(subscription)
+        }
+        return changed
+    }
+
+    /** Return whether keeping only the items in [reachable] would discard pending edits. */
+    internal fun losesPendingEdits(reachable: Set<Item>): Boolean = subscriptions.values.any {
+        !it.pending.isEmpty() && Collections.disjoint(it.visible(), reachable)
+    }
+
+    /** Return whether any registered publication has operations waiting to be sent. */
+    fun hasPending(): Boolean = subscriptions.values.any { it.refreshRequired || !it.pending.isEmpty() }
+
+    /**
+     * Prepare to publish [root] and its descendants, capturing only their outgoing links.
+     * Throws Warning if any of them is already shared.
+     */
+    @Throws(Item.Warning::class)
+    fun preparePublish(root: Item): Publication {
+        val items = LinkedHashMap<String, Item>()
+        collect(root, items)
+        val detached = LinkedHashMap<String, Item>()
+        val versions = LinkedHashMap<String, String>()
+        for (item in items.values) {
+            val copy = Item.sharedItem(item.id())
+            copyFields(item, copy)
+            copy.setRemoveOnFulfill(item.removeWhenComplete())
+            detached[copy.id()] = copy
+            versions[copy.id()] = copy.id()
+        }
+        for (item in items.values) {
+            val copy = detached[item.id()]!!
+            for (child in item.orderedKids()) {
+                for (id in item.linkIds(child)) copy.addSharedKid(detached[child.id()]!!, id)
+            }
+        }
+        return Publication(Snapshot(root.id(), detached, versions), items)
+    }
+
+    /** Collect the publishable items reachable through child links. */
+    private fun collect(item: Item, items: MutableMap<String, Item>) {
+        if (items.containsKey(item.id())) return
+        if (subscription(item) != null) throw Item.Warning("This checklist contains items that are already shared.")
+        items[item.id()] = item
+        for (child in item.orderedKids()) collect(child, items)
+    }
+
+    /**
+     * Register the publication [local], which the server accepted at [url] and returned as
+     * [snapshot], keeping the local item instances. Throws Warning if the server's copy differs.
+     */
+    @Throws(Item.Warning::class)
+    fun acceptPublication(url: String, local: Publication, snapshot: Snapshot) {
+        checkServer(originOf(url))
+        checkRoot(url, snapshot)
+        if (local.snapshot.root != snapshot.root || local.snapshot.items.keys != snapshot.items.keys) {
+            throw Item.Warning("The published checklist differs from the local draft. Open its shared URL to attach it.")
+        }
+        for (item in snapshot.items.values) {
+            val draft = local.snapshot.items[item.id()]!!
+            if (item.removeWhenComplete() != draft.removeWhenComplete() || !sameChildLinks(item, draft)) {
+                throw Item.Warning("The published checklist has different child links. Open its shared URL to attach it.")
+            }
+        }
+        val subscription = Subscription(url, local.items)
+        subscriptions[url] = subscription
+        confirmedHome = originOf(url)
+        copyConfirmedFields(subscription, snapshot)
+        for (item in subscription.items.values) refreshParents(item, true)
+    }
+
+    /** Open the publication at [url], whose server copy is [snapshot], and return the local instance of its root. */
+    @Throws(Item.Warning::class)
+    fun open(url: String, snapshot: Snapshot): Item? = open(null, url, snapshot)
+
+    /**
+     * Open the publication at [url], whose server copy is [snapshot], sharing existing item
+     * instances and keeping private attachments under [localRoot]. Return the local instance of its
+     * root. Throws Warning if the server is not this device's server, the snapshot is for another
+     * root or empty, or an item changed type.
+     */
+    @Throws(Item.Warning::class)
+    fun open(localRoot: Item?, url: String, snapshot: Snapshot): Item? {
+        checkServer(originOf(url))
+        checkRoot(url, snapshot)
+        if (snapshot.items.isEmpty()) throw Item.Warning("This published item was removed.")
+        subscriptions[url]?.let { return it.items[snapshot.root] }
+
+        val items = LinkedHashMap(snapshot.items)
+        var overlaps = false
+        for (incoming in snapshot.items.values) {
+            val existingItem = knownItem(incoming.id()) ?: continue
+            if (existingItem.removeWhenComplete() != incoming.removeWhenComplete()) {
+                throw Item.Warning("An item type changed on the server.")
+            }
+            overlaps = true
+            items[incoming.id()] = existingItem
+        }
+        if (overlaps) {
+            for (incoming in snapshot.items.values) {
+                if (items[incoming.id()] === incoming) {
+                    val local = Item.sharedItem(incoming.id())
+                    local.setRemoveOnFulfill(incoming.removeWhenComplete())
+                    items[incoming.id()] = local
+                }
+            }
+        }
+        val subscription = Subscription(url, items)
+        subscriptions[url] = subscription
+        if (overlaps) {
+            acceptSync(localRoot, subscription, snapshot, Collections.emptyMap())
+        } else {
+            subscription.versions.putAll(snapshot.versions)
+        }
+        confirmedHome = originOf(url)
+        return subscription.items[snapshot.root]
+    }
+
+    /** Attach the published root [root] under the private item [parent] and update the completion of private parents. */
+    fun attach(parent: Item, root: Item) {
+        parent.addKid(root)
+        refreshParents(root, true)
+    }
+
+    /** Queue checking off or reopening [item] through its subscription; see the other overload. */
+    fun checkOff(item: Item, completed: Boolean): Boolean = checkOff(subscription(item), item, completed)
+
+    /**
+     * Queue checking off ([completed]) or reopening [item] through [subscription], and preview the
+     * result locally, keeping shared links until the server confirms. Return false, changing
+     * nothing, if the subscription cannot reach the item or the action does not apply.
+     */
+    fun checkOff(subscription: Subscription?, item: Item, completed: Boolean): Boolean {
+        if (subscription == null || !isSubscribed(subscription) || !subscription.reaches(item)) return false
+        val alreadyComplete = item.isComplete()
+        if (completed == alreadyComplete && (!completed || !item.removeWhenComplete())) return false
+        if (if (completed) item.hasIncompleteKids() else item.removeWhenComplete()) return false
+        if (alreadyComplete && completed) {
+            for (pending in subscription.pending) {
+                if (pending is Checkoff && pending.completed && pending.itemId == item.id()) return false
+            }
+        }
+        val id = UUID.randomUUID().toString()
+        val action = if (completed) {
+            Checkoff.complete(id, item.id())
+        } else {
+            Checkoff.openItem(id, item.id(), item.completionIds(subscription.versions[item.id()]))
+        }
+        enqueue(subscription, action)
+        preview(subscription, item, action)
+        return true
+    }
+
+    /**
+     * Preview [edit] immediately and queue it for sync through [subscription]. Return the local
+     * instance of the edited item, or null if the edit names none. Throws Warning if the
+     * subscription is no longer registered, or the edit changes links and cannot be applied.
+     */
+    @Throws(Item.Warning::class)
+    fun queueEdit(subscription: Subscription, edit: SyncEdit): Item? {
+        if (!isSubscribed(subscription)) throw Item.Warning("The shared checklist is unavailable.")
+        val previewed = previewEdit(subscription, edit, HashSet(), null)
+        if (!previewed && edit.kind != SyncEdit.Kind.CONTENT && edit.kind != SyncEdit.Kind.DUE) {
+            throw Item.Warning("This edit cannot be applied to the current checklist.")
+        }
+        enqueue(subscription, edit)
+        rememberVisibleItems()
+        return edit.itemId?.let { subscription.items[it] }
+    }
+
+    /** Apply changed server state, marking the actions [resolved] accepted; see the other overloads. */
+    @Throws(Item.Warning::class)
+    fun acceptSync(localRoot: Item?, subscription: Subscription, snapshot: Snapshot, resolved: List<String>): Boolean {
+        val outcomes = LinkedHashMap<String, String>()
+        for (id in resolved) outcomes[id] = "accepted"
+        return acceptSync(localRoot, subscription, snapshot, outcomes)
+    }
+
+    /**
+     * Install the server's [snapshot] of [subscription], resolve the pending actions in [outcomes]
+     * (operation ID to receipt status), keep rejected edits as drafts, replay the edits still
+     * waiting for a receipt, and advance to [cursor]. Private attachments are kept under
+     * [localRoot]. Return whether anything changed. Throws Warning if an item changed type.
+     */
+    @JvmOverloads
+    @Throws(Item.Warning::class)
+    fun acceptSync(
+        localRoot: Item?, subscription: Subscription, snapshot: Snapshot,
+        outcomes: Map<String, String>, cursor: String? = null,
+    ): Boolean {
+        if (!isSubscribed(subscription)) return false
+        checkRoot(subscription.url, snapshot)
+        if (!subscription.refreshRequired && outcomes.isEmpty()) {
+            if (cursor != null) {
+                if (cursor == subscription.cursor) return false
+                if (snapshot === subscription.confirmed) {
+                    subscription.cursor = cursor
+                    return true
+                }
+            } else if (subscription.cursor == null && snapshot.versions == subscription.versions) {
+                return false
+            }
+        }
+
+        val localDrafts = LinkedHashMap<String, Item>()
+        for (pending in subscription.pending) {
+            if (pending is SyncEdit && pending.kind == SyncEdit.Kind.CREATE) {
+                val itemId = pending.itemId!!
+                if (!snapshot.items.containsKey(itemId)) subscription.items[itemId]?.let { localDrafts[itemId] = it }
+            }
+        }
+        val children = LinkedHashMap<String, List<Item>>()
+        val links = LinkedHashMap<String, List<List<String>>>()
+        for (item in snapshot.items.values) {
+            val local = knownItem(item.id())
+            if (local != null && item.removeWhenComplete() != local.removeWhenComplete()) {
+                throw Item.Warning("An item type changed on the server. Pending edits are saved.")
+            }
+            val ordered = orderedChildren(item)
+            children[item.id()] = ordered
+            links[item.id()] = ordered.map { item.linkIds(it) }
+        }
+
+        subscription.refreshRequired = false
+        val removedRoot = snapshot.items.isEmpty()
+        val retired = HashSet<Item>()
+        for (item in subscription.items.values) {
+            val retiredHere = snapshot.retiredItems.contains(item.id()) || (removedRoot && subscription.publishes(item))
+            if (retiredHere) retired.add(item)
+            if (retiredHere || children.containsKey(item.id()) || localDrafts.containsKey(item.id())) {
+                for (child in orderedChildren(item)) item.detachKid(child)
+            }
+        }
+        for (item in snapshot.items.values) {
+            if (!subscription.items.containsKey(item.id())) {
+                var local = knownItem(item.id())
+                if (local == null) {
+                    local = Item.sharedItem(item.id())
+                    local.setRemoveOnFulfill(item.removeWhenComplete())
+                } else {
+                    for (child in orderedChildren(local)) local.detachKid(child)
+                }
+                subscription.items[item.id()] = local
+            }
+        }
+        copyConfirmedFields(subscription, snapshot)
+        for ((id, ordered) in children) {
+            val parent = subscription.items[id]!!
+            val ids = links[id]!!
+            for (i in ordered.indices) {
+                val child = subscription.items[ordered[i].id()]!!
+                for (linkId in ids[i]) parent.addSharedKid(child, linkId)
+            }
+        }
+        for (item in retired) item.applySharedCompleted(true)
+        val completedOneShots = ArrayList<Item>(retired)
+        for (entry in snapshot.items.values) {
+            val item = subscription.items[entry.id()]!!
+            if (item.removeWhenComplete() && item.isComplete()) completedOneShots.add(item)
+        }
+        for (item in completedOneShots) {
+            val privateParents = HashSet<Item>()
+            for (parent in item.parents()) {
+                if (subscription.items[parent.id()] !== parent && subscription(parent) == null) privateParents.add(parent)
+            }
+            if (localRoot != null) {
+                for (parent in item.detachCompletedLinks(localRoot, privateParents)) refreshPrivateItem(parent)
+            }
+        }
+        for (item in retired) {
+            val sharedParents = item.parents().filter { knownItem(it.id()) === it }
+            for (parent in sharedParents) parent.detachKid(item)
+            for (view in subscriptions.values) view.items.remove(item.id())
+        }
+        for (id in localDrafts.keys) subscription.items.remove(id)
+        for (item in subscription.visible()) refreshParents(item, true)
+
+        val actions = subscription.pending.iterator()
+        while (actions.hasNext()) {
+            val pending = actions.next()
+            val outcome = outcomes[pending.opId()] ?: continue
+            if (pending is SyncEdit && outcome != "accepted") subscription.drafts.add(pending)
+            actions.remove()
+            outboxOrder?.remove(pending.opId())
+        }
+        replayPending(subscription, snapshot.items.keys, localDrafts)
+        rememberVisibleItems()
+        subscription.confirmed = if (cursor == null) null else snapshot
+        subscription.cursor = cursor
+        if (removedRoot) forget(subscription)
+        return true
+    }
+
+    /** Restore pending previews in device order across the subscriptions that share refreshed items. */
+    private fun replayPending(refreshed: Subscription, updated: Set<String>, localDrafts: Map<String, Item>) {
+        val affected = HashSet(updated)
+        val removedLinks = LinkedHashMap<Subscription, MutableSet<String>>()
+        for (queued in orderedActions()) {
+            val view = queued.subscription
+            val action = queued.action
+            if (action is Checkoff) {
+                val item = view.items[action.itemId]
+                if ((view === refreshed || affected.contains(action.itemId)) && item != null && view.visible().contains(item)) {
+                    preview(view, item, action)
+                }
+                continue
+            }
+            val edit = action as SyncEdit
+            if (view !== refreshed && !affected.contains(edit.target())) continue
+            var draft = edit.itemId?.let { localDrafts[it] }
+            if (draft == null && edit.kind == SyncEdit.Kind.CREATE && view !== refreshed) draft = view.items[edit.itemId!!]
+            val removed = removedLinks.getOrPut(view) { HashSet() }
+            if (previewEdit(view, edit, removed, draft) && draft != null) affected.add(draft.id())
+        }
+    }
+
+    /** Rebase a pending edit on the current view without changing confirmed versions. */
+    private fun previewEdit(subscription: Subscription, edit: SyncEdit, retiredLinks: MutableSet<String>, draft: Item?): Boolean {
+        val versions = LinkedHashMap(subscription.versions)
+        versions.remove(edit.target())
+        val view = Snapshot(subscription.rootId(), subscription.items, versions)
+        if (edit.apply(view, retiredLinks) != "accepted") return false
+        if (edit.parentId != null && edit.opId == versions[edit.parentId]) {
+            previewParent(subscription.items[edit.parentId]!!, edit.opId)
+        }
+        return true
+    }
+
+    /** Update a parent after previewing a shared attachment edit. */
+    private fun previewParent(parent: Item, actionId: String) {
+        val done = parent.childrenComplete()
+        if (done == parent.isComplete() || (parent.removeWhenComplete() && parent.isComplete())) return
+        parent.applyCompletionIds(
+            if (done) Collections.singleton(inferredCompletionId(actionId, parent.id())) else Collections.emptySet(),
+        )
+        refreshParents(parent, false, actionId)
+    }
+
+    /** Update the completion of a private parent after its child was removed. */
+    private fun refreshPrivateItem(parent: Item) {
+        if (parent.isRoot()) return
+        val done = parent.childrenComplete()
+        if (parent.isComplete() == done) return
+        parent.applySharedCompleted(done)
+        refreshParents(parent, true)
+    }
+
+    /** Preview a pending action against the IDs in the current local view. */
+    private fun preview(subscription: Subscription, item: Item, action: Checkoff) {
+        val wasComplete = item.isComplete()
+        item.applyCompletionIds(action.applyTo(item.completionIds(subscription.versions[item.id()])))
+        if (wasComplete != item.isComplete()) refreshParents(item, false, action.opId)
+    }
+
+    /**
+     * Update the completion of the parents of [item], and theirs in turn. Published parents are
+     * skipped if [privateOnly]; otherwise, when [actionId] is given, they get the completion IDs the
+     * server will infer for that action.
+     */
+    private fun refreshParents(item: Item, privateOnly: Boolean, actionId: String? = null) {
+        for (parent in item.parents()) {
+            val published = subscription(parent) != null
+            if (parent.isRoot() && !published) continue
+            if (published && (privateOnly || (parent.removeWhenComplete() && parent.isComplete()))) continue
+            val done = parent.childrenComplete()
+            if (parent.isComplete() != done) {
+                if (published && actionId != null) {
+                    val id = inferredCompletionId(actionId, parent.id())
+                    parent.applyCompletionIds(if (done) Collections.singleton(id) else Collections.emptySet())
+                } else {
+                    parent.applySharedCompleted(done)
+                }
+                refreshParents(parent, privateOnly, actionId)
+            }
+        }
+    }
+
+    companion object {
+        private const val serialVersionUID = 1L
+
+        /** Return the completion ID that both the client preview and the server's replay infer for [parentId] after [actionId]. */
+        @JvmStatic
+        fun inferredCompletionId(actionId: String, parentId: String): String {
+            val key = "multilists:parent-completion:$actionId:$parentId"
+            return UUID.nameUUIDFromBytes(key.toByteArray(Charsets.UTF_8)).toString()
+        }
+
+        /** Return the origin of a validated canonical checklist URL. */
+        private fun originOf(url: String): String {
+            val address = URI.create(url)
+            return address.scheme + "://" + address.rawAuthority
+        }
+
+        /** Throw Warning unless [snapshot] is of the root that ends [url]. */
+        private fun checkRoot(url: String, snapshot: Snapshot) {
+            if (snapshot.root != url.substring(url.lastIndexOf('/') + 1)) {
+                throw Item.Warning("The server returned a different checklist.")
+            }
+        }
+
+        /** Compare child IDs, link IDs, and display order. */
+        private fun sameChildLinks(left: Item, right: Item): Boolean {
+            if (left.numKids() != right.numKids()) return false
+            val rightChildren = right.orderedKids().iterator()
+            for (child in left.orderedKids()) {
+                val other = rightChildren.next()
+                if (child.id() != other.id() || left.linkIds(child) != right.linkIds(other)) return false
+            }
+            return true
+        }
+
+        /** Copy the authoritative item fields and completion versions. */
+        private fun copyConfirmedFields(subscription: Subscription, snapshot: Snapshot) {
+            for (item in snapshot.items.values) {
+                val local = subscription.items[item.id()]!!
+                val ids = item.completionIds(snapshot.versions[item.id()])
+                copyFields(item, local)
+                local.applyCompletionIds(ids)
+            }
+            subscription.versions.clear()
+            subscription.versions.putAll(snapshot.versions)
+        }
+
+        /** Return the current children in display order, as a list that later link changes do not affect. */
+        private fun orderedChildren(item: Item): List<Item> = item.orderedKids().toList()
+
+        /** Copy the fields exchanged in a published snapshot. */
+        private fun copyFields(from: Item, to: Item) {
+            to.setName(from.name())
+            to.setNote(from.note())
+            to.setDueDate(from.dueDate()?.let { MilliDate(it.getTimeMillis()) })
+            to.applySharedCompleted(from.isComplete())
+        }
+    }
+}

@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION") // java.util.Observable, which the Android app observes.
+
 package edu.cornell.cs.multilist.model
 
 import java.util.Observable
@@ -7,7 +9,6 @@ import java.util.Observable
  * being edited, and the items selected for copying. Observers are notified when the view's items
  * change. This state is not saved with the model.
  */
-@Suppress("DEPRECATION")
 class Position(private val model: Model) : Observable() {
     /** The ancestors of [current], from the root down. */
     private val path = ArrayList<Item>()
