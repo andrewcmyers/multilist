@@ -12,6 +12,8 @@ import edu.cornell.cs.multilist.model.Sharing.Snapshot;
 import edu.cornell.cs.multilist.model.Sharing.Subscription;
 import edu.cornell.cs.multilist.model.Sharing.SyncBatch;
 import edu.cornell.cs.multilist.model.SyncEdit;
+import edu.cornell.cs.multilist.server.MySqlConnector;
+import edu.cornell.cs.multilist.server.ServerConfig;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -26,7 +28,6 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -54,6 +55,9 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 	private static final int DEFAULT_CONVERGENCE_HISTORIES = 24;
 	// Each pair can register up to four roots. Keep below the 64-root limit per server.
 	private static final int CONVERGENCE_BATCH_SIZE = 12;
+	/** The MySQL test database settings, or null for file and in-memory storage. */
+	private static ServerConfig mysqlConfig;
+	private static MySqlConnector mysqlConnector;
 	private final Path state;
 	private final boolean mysql;
 	private final String key = id();
@@ -80,8 +84,12 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 			return;
 		}
 		checkCadence();
-		boolean mysql = args.length > 2 && args[2].equals("--mysql");
-		if (mysql) checkMySqlSchema();
+		boolean mysql = args.length > 3 && args[2].equals("--mysql");
+		if (mysql) {
+			mysqlConfig = ServerConfig.load(Path.of(args[3]));
+			mysqlConnector = MySqlConnector.fromConfig(mysqlConfig);
+			checkMySqlSchema();
+		}
 		try (ConcurrentSyncTest suite = new ConcurrentSyncTest(state, mysql)) {
 			suite.run();
 		}
@@ -331,16 +339,36 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 	}
 
 	private Process startServer() throws Exception {
-		String storage = mysql ? "--mysql" : state == null ? "--in-memory" : state.toString();
+		Path dir = Files.createTempDirectory("multilist-server");
+		Path keyFile = dir.resolve("publishing-key");
+		ServerConfig.writeSecret(keyFile, key);
+		ServerConfig config = (mysql ? mysqlConfig : ServerConfig.empty())
+				.with("port", "0").with("publishing.key.file", keyFile.toString());
+		if (mysql) config = config.with("storage", "mysql");
+		else if (state == null) config = config.with("storage", "memory");
+		else config = config.with("storage", "file").with("state.file", state.toString());
+		Path configFile = dir.resolve("server.properties");
+		config.write(configFile);
 		ProcessBuilder builder = new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
 				"-cp", System.getProperty("java.class.path"),
-				"edu.cornell.cs.multilist.server.SharingServer", "0", storage);
-		builder.environment().put("MULTILIST_PUBLISH_TOKEN", key);
+				"edu.cornell.cs.multilist.server.SharingServer", configFile.toString());
 		builder.redirectError(ProcessBuilder.Redirect.INHERIT);
 		Process process = builder.start();
 		BufferedReader startup = new BufferedReader(new InputStreamReader(process.getInputStream()));
 		String line = startup.readLine();
 		if (line == null) throw new AssertionError("Sharing server failed to start.");
+		// Keep reading the server's log so a full pipe never blocks it.
+		Thread drain = new Thread(() -> {
+			try {
+				while (startup.readLine() != null) {
+					// Discard.
+				}
+			} catch (IOException e) {
+				// The server exited.
+			}
+		});
+		drain.setDaemon(true);
+		drain.start();
 		origin = "http://127.0.0.1:" + line.substring(line.lastIndexOf(':') + 1);
 		return process;
 	}
@@ -896,8 +924,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 	}
 
 	private static Connection mysqlConnection() throws SQLException {
-		return DriverManager.getConnection(System.getenv("MULTILIST_MYSQL_URL"), System.getenv("MULTILIST_MYSQL_USER"),
-				System.getenv("MULTILIST_MYSQL_PASSWORD"));
+		return mysqlConnector.connect();
 	}
 
 	/** Remove this suite's MySQL fixtures after the server stops, in foreign-key order. */

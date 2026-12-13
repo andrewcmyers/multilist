@@ -65,9 +65,13 @@ publishing key. The key and checklist data stay in
 the key from a separate command, use `./server/run.sh --print-publishing-key`.
 
 For local Mac or USB debugging, double-click **Start MultiLists Debug
-Server.command** or run `./server/run.sh --local-debug`. It displays a
-two-digit hex publishing key for that session and uses the same checklist
-data. Debug mode accepts up to 2,000 items, 12,000 links, and a 2 MiB
+Server.command** or run `./server/run.sh --local-debug`. The server then
+requires no publishing key, so leave the key field empty when publishing. It
+uses the same checklist data. Add `--local-debug` before a configuration file,
+as in `./server/run.sh --local-debug server.properties`, to debug with that
+file's storage, such as MySQL. Its publishing key is then ignored, so never
+use debug mode on a server that others can reach.
+Debug mode accepts up to 2,000 items, 12,000 links, and a 2 MiB
 publication request. If a limit is exceeded, the server window shows which
 one. Use the normal launcher for access through an HTTPS reverse proxy.
 
@@ -146,23 +150,30 @@ mysql --user=admin --password multilist < server/mysql-schema.sql
 ```
 
 Give the server's database user `SELECT`, `INSERT`, `UPDATE`, and `DELETE`
-access to that database. Set `MULTILIST_MYSQL_PASSWORD` in your environment
-and point the launcher to the MySQL Connector/J JAR.
+access to that database. Then describe the server in a properties file,
+starting from [server.properties.example](server/server.properties.example).
+The file holds no secrets. The publishing key and the database password each
+go in their own file, readable only by its owner, which the configuration
+names. The server refuses to start if group or others can read them.
 
 ```sh
-export MULTILIST_MYSQL_URL='jdbc:mysql://127.0.0.1:3306/multilist'
-export MULTILIST_MYSQL_USER=multilist
-export MULTILIST_MYSQL_JAR=/path/to/mysql-connector-j.jar
-./server/run.sh --mysql
+mkdir -p ~/multilist-server && cd ~/multilist-server
+cp /path/to/multilist/server/server.properties.example server.properties
+(umask 077; openssl rand -hex 24 > publishing-key)
+(umask 077; stty -echo; head -n 1 > mysql-password; stty echo)  # type the database password, then Return
+# Edit server.properties: mysql.url, mysql.user, and mysql.jar.
+/path/to/multilist/server/run.sh server.properties
 ```
 
-The local launcher uses its usual publishing key. For an explicit port and
-the existing environment-based publishing key, use
-`./server/run.sh PORT --mysql JSON_JAR`. A new database starts empty.
-Existing publications in `state.json` remain accessible in file mode.
+Relative paths in the file are resolved against its own directory.
+`mysql.jar` names the MySQL Connector/J JAR, which the server loads itself.
+The launcher downloads the pinned JSON-java dependency into the user's cache
+directory on first use. A new database starts empty. Existing publications
+in `state.json` remain accessible with `storage=file`.
 
-To verify a database setup, point the same MySQL environment variables to a
-dedicated empty test database with the schema applied and run
-`./server/test.sh --mysql`. This runs the fixed HTTP, restart, and randomized
-convergence scenarios through MySQL. The runner removes its fixtures between
-batches so the normal publication limit applies to each batch.
+To verify a database setup, write a configuration whose `mysql.*` settings
+name a dedicated empty test database with the schema applied, and run
+`./server/test.sh --mysql CONFIG_FILE`. This runs the fixed HTTP, restart,
+and randomized convergence scenarios through MySQL. The runner removes its
+fixtures between batches so the normal publication limit applies to each
+batch.

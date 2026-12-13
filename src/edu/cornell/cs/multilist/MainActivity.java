@@ -21,7 +21,9 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.*;
 import android.view.ContextMenu.ContextMenuInfo;
 import android.view.View.OnClickListener;
@@ -352,6 +354,7 @@ public class MainActivity extends Activity {
 		String home = model.sharing().home();
 		address.setText(home != null ? home : preferences.getString(LAST_PUBLISH_SERVER_KEY, ""));
 		address.setSelection(address.length());
+		rememberKeyFor(address, credential);
 		LinearLayout fields = new LinearLayout(this);
 		fields.setOrientation(LinearLayout.VERTICAL);
 		add(fields, address, credential);
@@ -444,6 +447,35 @@ public class MainActivity extends Activity {
 		ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
 		clipboard.setPrimaryClip(ClipData.newPlainText("MultiList checklist", link));
 		Toast.makeText(this, "Checklist link copied.", Toast.LENGTH_SHORT).show();
+	}
+
+	/**
+	 * Fill the key field with the key saved for the server in the address field, and refill it
+	 * when the address changes, unless the user has typed a key of their own.
+	 */
+	private void rememberKeyFor(EditText address, EditText credential) {
+		String[] filled = {savedKeyFor(address.getText().toString())};
+		credential.setText(filled[0]);
+		address.addTextChangedListener(new TextWatcher() {
+			@Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+			@Override public void onTextChanged(CharSequence text, int start, int before, int count) {}
+			@Override public void afterTextChanged(Editable text) {
+				if (!credential.getText().toString().equals(filled[0])) return;
+				filled[0] = savedKeyFor(text.toString());
+				credential.setText(filled[0]);
+			}
+		});
+	}
+
+	/** Return the key saved for the server named by an address, or an empty string. */
+	private String savedKeyFor(String address) {
+		try {
+			String key = getSharedPreferences("shared-editing", MODE_PRIVATE)
+					.getString(SharingClient.origin(address), null);
+			return key == null ? "" : key;
+		} catch (IOException | IllegalArgumentException e) {
+			return "";
+		}
 	}
 
 	/** Return the operator key for edits that use shared storage. */
