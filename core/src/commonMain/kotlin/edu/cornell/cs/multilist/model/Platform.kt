@@ -24,3 +24,6 @@ private val canonicalId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}
 
 /** Return whether [id] is a UUID in canonical form: lowercase hexadecimal digits in groups of 8, 4, 4, 4, and 12. */
 fun isCanonicalId(id: String): Boolean = canonicalId.matches(id)
+
+/** Return the current time in milliseconds since the Unix epoch. */
+expect fun currentTimeMillis(): Long

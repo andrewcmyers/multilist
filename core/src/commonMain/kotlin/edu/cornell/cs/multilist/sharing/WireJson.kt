@@ -7,6 +7,7 @@ import edu.cornell.cs.multilist.model.Sharing.Checkoff
 import edu.cornell.cs.multilist.model.Sharing.Snapshot
 import edu.cornell.cs.multilist.model.SyncEdit
 import edu.cornell.cs.multilist.model.isCanonicalId
+import kotlin.jvm.JvmField
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -82,27 +83,26 @@ object WireJson {
     /** Encode [records], the visible graph or all stored records of [snapshot]. */
     private fun graphJson(snapshot: Snapshot, records: Iterable<Item>): JsonObject {
         val items = buildJsonArray {
-            for (item in records) {
-                add(
-                    buildJsonObject {
-                        put("id", item.id())
-                        put("name", item.name())
-                        put("note", item.note())
-                        put("due", item.dueDate()?.getTimeMillis())
-                        put("oneShot", item.removeWhenComplete())
-                        put("completed", item.isComplete())
-                        snapshot.versions[item.id()]?.let { put("version", it) }
-                        put("completionIds", strings(item.completionIds(snapshot.versions[item.id()])))
-                        put("children", links(item))
-                    },
-                )
-            }
+            for (item in records) add(record(item, snapshot.versions[item.id()]))
         }
         return buildJsonObject {
             put("root", snapshot.root)
             put("items", items)
             if (!snapshot.items.containsKey(snapshot.root)) put("removed", true)
         }
+    }
+
+    /** Encode [item], whose completion version is [version], as a record. */
+    private fun record(item: Item, version: String?): JsonObject = buildJsonObject {
+        put("id", item.id())
+        put("name", item.name())
+        put("note", item.note())
+        put("due", item.dueDate()?.getTimeMillis())
+        put("oneShot", item.removeWhenComplete())
+        put("completed", item.isComplete())
+        version?.let { put("version", it) }
+        put("completionIds", strings(item.completionIds(version)))
+        put("children", links(item))
     }
 
     /** Encode the child links of [item] in display order. */
@@ -193,9 +193,63 @@ object WireJson {
         val root = id(json.str("root"))
         val items = LinkedHashMap<String, Item>()
         val versions = LinkedHashMap<String, String>()
+        val outgoing = readRecords(json.arr("items"), items, versions)
+        val removed = json.optBool("removed")
+        if (removed == items.containsKey(root) || (removed && !stored && !items.isEmpty())) {
+            throw JsonFormatException("Invalid checklist root.")
+        }
+        validateGraph(root, outgoing, stored)
+        link(items, outgoing)
+        val retired: Set<String> = if (json.containsKey("retiredItems")) HashSet(ids(json.arr("retiredItems"))) else emptySet()
+        if (retired.any { items.containsKey(it) }) throw JsonFormatException("A retired item is still live.")
+        return Snapshot(root, items, versions, retired)
+    }
+
+    /**
+     * Every item a server stores, with the version of each, linked into one acyclic graph that
+     * may have any number of roots.
+     */
+    class ItemStore(
+        @JvmField val items: LinkedHashMap<String, Item>,
+        @JvmField val versions: LinkedHashMap<String, String>,
+    )
+
+    /** Encode every item of [store], with no root. */
+    fun itemStore(store: ItemStore): JsonObject {
+        val records = buildJsonArray {
+            for (item in store.items.values) add(record(item, store.versions[item.id()]))
+        }
+        return buildJsonObject { put("items", records) }
+    }
+
+    /** Decode a store encoded by [itemStore], validating that its links form an acyclic graph. */
+    fun itemStore(json: JsonObject): ItemStore {
+        val items = LinkedHashMap<String, Item>()
+        val versions = LinkedHashMap<String, String>()
+        val outgoing = readRecords(json.arr("items"), items, versions)
+        validateGraph(null, outgoing, true)
+        link(items, outgoing)
+        return ItemStore(items, versions)
+    }
+
+    /** Install the validated child links [outgoing], by parent ID, among [items]. */
+    private fun link(items: Map<String, Item>, outgoing: Map<String, Map<String, String>>) {
+        for ((parentId, links) in outgoing) {
+            val parent = items[parentId]!!
+            for ((link, child) in links) parent.addSharedKid(items[child]!!, link)
+        }
+    }
+
+    /**
+     * Read the item records [rows] into [items] and [versions], unlinked. Return each item's child
+     * links, by item ID, as link ID to child ID.
+     */
+    private fun readRecords(
+        rows: JsonArray, items: MutableMap<String, Item>, versions: MutableMap<String, String>,
+    ): LinkedHashMap<String, Map<String, String>> {
         val outgoing = LinkedHashMap<String, Map<String, String>>()
         val linkIds = HashSet<String>()
-        for (element in json.arr("items")) {
+        for (element in rows) {
             val row = element.asObject()
             val itemId = id(row.str("id"))
             val item = Item.sharedItem(itemId)
@@ -216,18 +270,7 @@ object WireJson {
             versions[itemId] = version
             outgoing[itemId] = readLinks(row, linkIds)
         }
-        val removed = json.optBool("removed")
-        if (removed == items.containsKey(root) || (removed && !stored && !items.isEmpty())) {
-            throw JsonFormatException("Invalid checklist root.")
-        }
-        validateGraph(root, outgoing, stored)
-        for ((parentId, links) in outgoing) {
-            val parent = items[parentId]!!
-            for ((link, child) in links) parent.addSharedKid(items[child]!!, link)
-        }
-        val retired: Set<String> = if (json.containsKey("retiredItems")) HashSet(ids(json.arr("retiredItems"))) else emptySet()
-        if (retired.any { items.containsKey(it) }) throw JsonFormatException("A retired item is still live.")
-        return Snapshot(root, items, versions, retired)
+        return outgoing
     }
 
     /** Read the child links of the item record [row] as link ID to child ID, adding the link IDs to [linkIds], which must not have them. */
@@ -244,10 +287,10 @@ object WireJson {
     }
 
     /**
-     * Require that [root] has no parent and that a topological traversal from the parentless items
-     * visits every item: from [root] alone, unless the graph is [stored].
+     * Require that [root], if not null, has no parent and that a topological traversal from the
+     * parentless items visits every item: from [root] alone, unless the graph is [stored].
      */
-    internal fun validateGraph(root: String, outgoing: Map<String, Map<String, String>>, stored: Boolean) {
+    internal fun validateGraph(root: String?, outgoing: Map<String, Map<String, String>>, stored: Boolean) {
         val incoming = HashMap<String, Int>()
         for (item in outgoing.keys) incoming[item] = 0
         for (links in outgoing.values) {
@@ -256,11 +299,13 @@ object WireJson {
                 incoming[child] = parents + 1
             }
         }
-        if (incoming.containsKey(root) && incoming[root] != 0) throw JsonFormatException("Checklist root has a parent.")
+        if (root != null && incoming.containsKey(root) && incoming[root] != 0) {
+            throw JsonFormatException("Checklist root has a parent.")
+        }
         val ready = ArrayDeque<String>()
         if (stored) {
             for ((item, parents) in incoming) if (parents == 0) ready.add(item)
-        } else if (incoming.containsKey(root)) {
+        } else if (root != null && incoming.containsKey(root)) {
             ready.add(root)
         }
         var visited = 0

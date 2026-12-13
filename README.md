@@ -79,14 +79,16 @@ uses the same checklist data. Add `--local-debug` before a configuration file,
 as in `./server/run.sh --local-debug server.properties`, to debug with that
 file's storage, such as MySQL. Its publishing key is then ignored, so never
 use debug mode on a server that others can reach.
-Debug mode accepts up to 2,000 items, 12,000 links, and a 2 MiB
-publication request. If a limit is exceeded, the server window shows which
+Debug mode accepts checklists of up to 2,000 items, 12,000 links, and
+2 MiB, counting everything a checklist contains. If a limit is exceeded, the server window shows which
 one. Use the normal launcher for access through an HTTPS reverse proxy.
 
 For an Android emulator on the same Mac, use `http://10.0.2.2:8765`. A
 trusted HTTPS reverse proxy can provide access over Wi-Fi. Keep share
 URLs private, since anyone who has one can read the checklist and check
-off its tasks.
+off its tasks. A share link names an item by its ID, and that ID gives access
+to the item and everything it contains, including checklists inside it that
+were shared separately.
 
 Open `/multilist/` in a browser to check that requests reach the sharing
 server. It replies with “MultiLists sharing server is running.”
@@ -96,6 +98,12 @@ checklist…**. Enter the server address and publishing key. On the second
 device, open the private checklist where the shared checklist should appear,
 pick **Open shared checklist…**, and paste the copied link. The private
 attachment stays on the device.
+
+A checklist that contains shared checklists can be published too. The server
+keeps one copy of the shared items, which then sync through either link. The
+server stores every item once, by its ID, in one graph; a link is simply a way
+in. Sync the shared checklists first: publishing waits until their pending
+edits have reached the server.
 
 The HTTP API has JSON Schemas for the
 [publish request](server/publish.schema.json),
@@ -185,12 +193,17 @@ Relative paths in the file are resolved against its own directory.
 A new database starts empty. Existing publications
 in `state.json` remain accessible with `storage=file`.
 
+Servers before December 2026 stored each publication as a separate graph,
+and their data is not converted. Start such a server over with an empty
+database, with the schema applied, or with no `state.json`; the server refuses
+to open a `state.json` in the old format. Devices that followed its checklists
+keep their copies as private lists and can publish them again.
+
 To verify a database setup, write a configuration whose `mysql.*` settings
 name a dedicated empty test database with the schema applied, and run
 `./server/test.sh --mysql CONFIG_FILE`. This runs the fixed HTTP, restart,
-and randomized convergence scenarios through MySQL. The runner removes its
-fixtures between batches so the normal publication limit applies to each
-batch.
+and randomized convergence scenarios through MySQL. The runner empties the
+database after each batch, so give it a database of its own.
 
 ## Project layout
 
@@ -208,7 +221,16 @@ The Android app itself is in `src` and `res` and is built by `build-apk.sh`.
 
 The core is Kotlin Multiplatform. Most of it is in `core/src/commonMain`, which
 builds for the JVM and for JavaScript, and its tests are in `core/src/commonTest`,
-which run on both. `jvmMain` adds reading of the Java-serialized data that
-earlier Android versions saved, and `Wire` and `Storage`, which give Java code
-the JSON formats as org.json values. `jsMain` holds the few platform functions
-for JavaScript.
+which run on both. Besides the model, it holds what the apps share above the
+model: `app.Workspace`, the user's operations, which apply locally or are queued
+for the server; `sharing.SharingProtocol`, the requests to the server and the
+meaning of its responses; and `sharing.SyncRun`, one round of syncing. The
+platforms only send the requests. `jvmMain` adds reading of the Java-serialized
+data that earlier Android versions saved, and `Wire` and `Storage`, which give
+Java code the JSON formats as org.json values. `jsMain` holds the few platform
+functions for JavaScript and `web.MultiListApp`, the API that the web app uses.
+
+`./gradlew :core:jsNodeProductionLibraryDistribution` builds that API as an ES
+module with TypeScript definitions in `core/build/dist/js/productionLibrary`.
+`core/src/jsLibraryTest` uses the module from JavaScript, and runs as part of
+`./gradlew :core:check`.

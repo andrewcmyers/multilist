@@ -2,14 +2,15 @@ package edu.cornell.cs.multilist.server;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import edu.cornell.cs.multilist.server.PublicationStore.View;
 import edu.cornell.cs.multilist.model.Item;
 import edu.cornell.cs.multilist.model.Sharing;
 import edu.cornell.cs.multilist.model.Sharing.Action;
 import edu.cornell.cs.multilist.model.Sharing.Checkoff;
-import edu.cornell.cs.multilist.model.SyncEdit;
 import edu.cornell.cs.multilist.model.Sharing.Snapshot;
+import edu.cornell.cs.multilist.model.SyncEdit;
+import edu.cornell.cs.multilist.server.PublicationStore.View;
 import edu.cornell.cs.multilist.sharing.Wire;
+import edu.cornell.cs.multilist.sharing.WireJson.ItemStore;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -31,20 +32,23 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** A single-process authoritative server for published graphs and their mutations. */
+/**
+ * A single-process authoritative server for shared checklists. It keeps one global graph of
+ * items. An item's ID is the capability to read and edit the item and everything reachable from
+ * it: a request names an item in its URL and works on what that item reaches.
+ */
 public final class SharingServer {
 	private static final String ROOT_PATH = "/multilist/";
 	private static final int MAX_BODY = 512 * 1024;
-	private static final PublicationLimits STANDARD_LIMITS = new PublicationLimits(MAX_BODY, 500, 3000, 500, 10_000);
-	private static final PublicationLimits DEBUG_LIMITS = new PublicationLimits(2 * 1024 * 1024, 2000, 12_000, 2000, 40_000);
-	private static final int MAX_LISTS = 64;
+	private static final Limits STANDARD_LIMITS = new Limits(MAX_BODY, 500, 3000, 500, 10_000, 20_000, 60_000);
+	private static final Limits DEBUG_LIMITS = new Limits(2 * 1024 * 1024, 2000, 12_000, 2000, 40_000, 80_000, 240_000);
 	private static final int MAX_BATCH = 64;
-	private static final int MAX_RECEIPTS = 256;
+	private static final int MAX_RECEIPTS = 2048;
 	private static final int MAX_OPERATIONS_PER_MINUTE = 240;
 	private final PublicationStore store;
 	private final byte[] credential;
 	private final boolean localDebug;
-	private final PublicationLimits publicationLimits;
+	private final Limits limits;
 
 	/** Start the server on loopback behind an optional HTTPS reverse proxy. */
 	public static void main(String[] args) throws IOException, SQLException {
@@ -74,15 +78,19 @@ public final class SharingServer {
 		if (localDebug) System.out.println("Local debug: no publishing key is required. Do not expose this server.");
 	}
 
-	/** Request and storage limits for a published checklist. */
-	private record PublicationLimits(int bytes, int items, int links, int nameLength, int noteLength) {}
+	/**
+	 * Storage limits: for one checklist, meaning everything one item reaches, the stored bytes,
+	 * items, links, and name and note lengths; and for the whole server, the items and links.
+	 */
+	private record Limits(int bytes, int items, int links, int nameLength, int noteLength,
+			int serverItems, int serverLinks) {}
 
-	/** Serve publications using the selected transaction store. */
+	/** Serve checklists using the selected transaction store. */
 	private SharingServer(PublicationStore store, String token, boolean localDebug) {
 		this.store = store;
 		credential = token == null ? null : ("Bearer " + token).getBytes(StandardCharsets.UTF_8);
 		this.localDebug = localDebug;
-		publicationLimits = localDebug ? DEBUG_LIMITS : STANDARD_LIMITS;
+		limits = localDebug ? DEBUG_LIMITS : STANDARD_LIMITS;
 	}
 
 	private void handle(HttpExchange exchange) throws IOException {
@@ -105,7 +113,7 @@ public final class SharingServer {
 					if (!authorized(auth)) {
 						send(exchange, 403, new JSONObject());
 					} else {
-						JSONObject payload = read(exchange, publicationLimits.bytes);
+						JSONObject payload = read(exchange, limits.bytes);
 						String[] published = new String[1];
 						JSONObject reply = store.transact(true, view -> {
 							published[0] = null;
@@ -118,14 +126,14 @@ public final class SharingServer {
 						send(exchange, 200, reply);
 					}
 				} else if (path.length == 1 && method.equals("GET")) {
-					send(exchange, 200, store.transact(false, view -> fetch(view, id)));
+					send(exchange, 200, transact(false, view -> fetch(view, id)));
 				} else if (path.length == 2 && path[1].equals("sync") && method.equals("POST")) {
 					JSONObject body = read(exchange, MAX_BODY);
 					String cursor = body.has("cursor") ? Wire.id(body.getString("cursor")) : null;
 					if (body.length() != (cursor == null ? 1 : 2)) throw new RequestFailure(400);
 					JSONArray batch = body.getJSONArray("operations");
-					send(exchange, 200, store.transact(!batch.isEmpty(),
-							view -> sync(view, id, batch, cursor, authorized(auth))));
+					boolean grant = authorized(auth);
+					send(exchange, 200, transact(!batch.isEmpty(), view -> sync(view, id, batch, cursor, grant)));
 				} else {
 					send(exchange, 404, new JSONObject());
 				}
@@ -140,6 +148,13 @@ public final class SharingServer {
 				send(exchange, 503, new JSONObject().put("message", "Sharing storage is temporarily unavailable."));
 			}
 		}
+	}
+
+	/** Run request, in a transaction that writes if write is true or the request asks for one. */
+	private JSONObject transact(boolean write, PublicationStore.Request request)
+			throws IOException, SQLException, RequestFailure {
+		JSONObject reply = store.transact(write, request);
+		return reply != null ? reply : store.transact(true, request);
 	}
 
 	/** Confirm that the HTTP server is reachable without looking up a checklist. */
@@ -183,44 +198,195 @@ public final class SharingServer {
 		exchange.getResponseBody().write(bytes);
 	}
 
+	/** The server's state within one transaction, decoded for changing. */
+	private static final class State {
+		final JSONObject loaded;
+		final ItemStore world;
+		final JSONObject entryPoints;
+		final JSONObject retired;
+		final JSONObject cleared;
+		final Set<String> retiredLinks = new HashSet<>();
+		boolean changed;
+
+		State(JSONObject loaded) {
+			this.loaded = loaded;
+			world = Wire.itemStore(loaded.getJSONObject("graph"));
+			entryPoints = copy(loaded.optJSONObject("entryPoints"));
+			retired = copy(loaded.optJSONObject("retired"));
+			cleared = copy(loaded.optJSONObject("completionClears"));
+			JSONArray links = loaded.optJSONArray("retiredLinks");
+			if (links != null) for (int i = 0; i < links.length(); i++) retiredLinks.add(links.getString(i));
+		}
+
+		private static JSONObject copy(JSONObject value) {
+			return value == null ? new JSONObject() : new JSONObject(value.toString());
+		}
+
+		/** Return the graph as seen through the item root. */
+		Snapshot scope(String root) {
+			return new Snapshot(root, world.items, world.versions);
+		}
+
+		/** Return whether the item id is retired and was visible through the entry point root. */
+		boolean visibleRetirement(String root, String id) {
+			JSONObject marker = retired.optJSONObject(id);
+			JSONArray roots = marker == null ? null : marker.optJSONArray("roots");
+			if (roots == null) return false;
+			for (int i = 0; i < roots.length(); i++) if (root.equals(roots.getString(i))) return true;
+			return false;
+		}
+
+		/** Return whether a request may name the item id in its URL: a live item, or a retirement it saw. */
+		boolean addressable(String id) {
+			return world.items.containsKey(id) || visibleRetirement(id, id);
+		}
+
+		/** Record id as an entry point if it is not one yet. */
+		void enter(String id) {
+			if (entryPoints.has(id)) return;
+			entryPoints.put(id, new JSONObject().put("since", System.currentTimeMillis())
+					.put("rateMinute", -1).put("usedOperations", 0));
+			changed = true;
+		}
+
+		/** Return the live items reachable from any entry point, except through the item excluding. */
+		Set<Item> reachable(Item excluding) {
+			Set<Item> visible = new HashSet<>();
+			Set<Item> excluded = Collections.singleton(excluding);
+			for (String id : entryPoints.keySet()) {
+				Item root = world.items.get(id);
+				if (root != null) visible.addAll(root.reachableExcluding(excluded));
+			}
+			return visible;
+		}
+
+		/** Return the snapshot of what root reaches, with the retirements it saw. */
+		JSONObject snapshot(String root) {
+			Set<String> notices = new TreeSet<>();
+			for (String id : retired.keySet()) if (visibleRetirement(root, id)) notices.add(id);
+			return Wire.snapshot(new Snapshot(root, world.items, world.versions, notices));
+		}
+
+		/** Return the state to save, with the receipts receipts. */
+		JSONObject saved(JSONArray receipts) {
+			JSONObject next = new JSONObject().put("graph", Wire.itemStore(world)).put("entryPoints", entryPoints)
+					.put("retired", retired).put("completionClears", cleared)
+					.put("retiredLinks", new JSONArray(new TreeSet<>(retiredLinks))).put("receipts", receipts);
+			SyncJournal.advance(loaded, next, next.getJSONObject("graph"), retired);
+			return next;
+		}
+	}
+
+	/** Return the snapshot of what the item id reaches, recording id as an entry point. */
+	private static JSONObject fetch(View view, String id) throws SQLException, RequestFailure {
+		JSONObject loaded = view.load();
+		State state = new State(loaded);
+		if (!state.addressable(id)) throw new RequestFailure(404);
+		state.enter(id);
+		if (state.changed) {
+			if (!view.writes()) return null;
+			view.update(loaded, state.saved(loaded.getJSONArray("receipts")));
+		}
+		return state.snapshot(id);
+	}
+
 	/**
-	 * Publish a new root, or return the existing publication unchanged. When a publication is
-	 * created, set report[0] to a line describing it.
+	 * Store the checklist in payload, rooted at the new item id, and return its snapshot. Child
+	 * links in payload may name items the server already has, whose records it ignores. If id
+	 * already exists, store nothing and return its snapshot. When a checklist is stored, set
+	 * report[0] to a line describing it.
 	 */
 	private JSONObject publish(View view, String id, JSONObject payload, String[] report)
 			throws SQLException, RequestFailure {
-		if (view.sourceOf(id) != null) return fetch(view, id);
-		if (view.rootCount() >= MAX_LISTS) throw new RequestFailure(429);
-		if (payload.isEmpty()) return publishExisting(view, id, report);
-		int count = payload.getJSONArray("items").length();
-		if (count > publicationLimits.items) {
-			throw new RequestFailure(413, "This checklist contains " + count + " items. The server allows "
-					+ publicationLimits.items + " per publication.");
+		JSONObject loaded = view.load();
+		State state = new State(loaded);
+		if (state.addressable(id)) {
+			state.enter(id);
+			if (state.changed) view.update(loaded, state.saved(loaded.getJSONArray("receipts")));
+			return state.snapshot(id);
 		}
-		Snapshot graph = Wire.snapshot(payload);
-		if (!id.equals(graph.root) || graph.items.isEmpty()) throw new RequestFailure(400);
-		validatePublication(graph);
-		if (!view.itemOwners(graph.items.keySet()).isEmpty()) throw new RequestFailure(409);
-		JSONObject stored = Wire.snapshot(graph);
-		JSONObject entry = new JSONObject().put("snapshot", stored).put("receipts", new JSONArray());
-		SyncJournal.initialize(entry);
-		view.create(id, entry);
-		report[0] = "Published " + id + " " + quoted(graph.items.get(id).name()) + " with " + count
-				+ (count == 1 ? " item." : " items.");
-		return stored;
+		if (state.retired.has(id)) throw new RequestFailure(409);
+		if (payload.isEmpty()) throw new RequestFailure(404);
+		int count = payload.getJSONArray("items").length();
+		if (count > limits.items) {
+			throw new RequestFailure(413, "This checklist contains " + count + " items. The server allows "
+					+ limits.items + " per checklist.");
+		}
+		Snapshot body = Wire.snapshot(payload);
+		if (!id.equals(body.root) || body.items.isEmpty()) throw new RequestFailure(400);
+
+		// Keep the new items and link them to the stored instances of the items they reference.
+		Map<String, Item> added = new LinkedHashMap<>();
+		for (Item item : body.items.values()) {
+			if (state.world.items.containsKey(item.id())) continue;
+			if (state.retired.has(item.id())) throw new RequestFailure(409);
+			added.put(item.id(), item);
+		}
+		validatePublication(body, added);
+		Set<String> knownLinks = linkIds(state.world.items.values());
+		knownLinks.addAll(state.retiredLinks);
+		Map<Item, List<Map.Entry<String, String>>> links = new LinkedHashMap<>();
+		for (Item item : added.values()) {
+			List<Map.Entry<String, String>> children = new ArrayList<>();
+			for (Item child : item.orderedKids()) {
+				for (String link : item.linkIds(child)) {
+					if (!knownLinks.add(link)) throw new RequestFailure(409);
+					children.add(Map.entry(link, child.id()));
+				}
+			}
+			links.put(item, children);
+		}
+		for (Item item : added.values()) for (Item child : new ArrayList<Item>(toList(item.orderedKids()))) item.detachKid(child);
+		for (Map.Entry<Item, List<Map.Entry<String, String>>> entry : links.entrySet()) {
+			for (Map.Entry<String, String> link : entry.getValue()) {
+				Item child = added.containsKey(link.getValue()) ? added.get(link.getValue())
+						: state.world.items.get(link.getValue());
+				entry.getKey().addSharedKid(child, link.getKey());
+			}
+		}
+		if (!added.get(id).reachableItems().containsAll(added.values())) {
+			throw new RequestFailure(409, "Sync the shared checklists in this checklist before publishing it.");
+		}
+		for (Item item : added.values()) {
+			state.world.items.put(item.id(), item);
+			state.world.versions.put(item.id(), item.id());
+		}
+		if (state.world.items.size() > limits.serverItems || linkCount(state.world.items.values()) > limits.serverLinks) {
+			throw new RequestFailure(413, "The server has no room for this checklist.");
+		}
+		checkChecklist(state.scope(id));
+		state.enter(id);
+		view.update(loaded, state.saved(loaded.getJSONArray("receipts")));
+		int reachable = state.world.items.get(id).reachableItems().size();
+		report[0] = "Published " + id + " " + quoted(added.get(id).name()) + " with " + reachable
+				+ (reachable == 1 ? " item" : " items") + (reachable == added.size() ? "." : ", " + added.size() + " new.");
+		return state.snapshot(id);
 	}
 
-	/** Register a new root for an item already visible through a publication. */
-	private JSONObject publishExisting(View view, String id, String[] report) throws SQLException, RequestFailure {
-		String source = view.itemOwners(Set.of(id)).get(id);
-		if (source == null) throw new RequestFailure(404);
-		JSONObject entry = view.load(source);
-		Snapshot graph = stored(entry);
-		Item item = graph.items.get(id);
-		if (item == null || !reachable(graph, view.rootsOf(source), null).contains(item)) throw new RequestFailure(404);
-		view.registerRoot(id, source);
-		report[0] = "Published " + id + " " + quoted(item.name()) + " from the existing publication " + source + ".";
-		return snapshot(graph, id, entry.optJSONObject("retired"));
+	/** Throw RequestFailure if the checklist that scope's root reaches exceeds the per-checklist limits. */
+	private void checkChecklist(Snapshot scope) throws RequestFailure {
+		Set<Item> items = scope.items.get(scope.root).reachableItems();
+		if (items.size() > limits.items) {
+			throw new RequestFailure(413, "The checklist would have " + items.size() + " items. The server allows "
+					+ limits.items + " per checklist.");
+		}
+		if (linkCount(items) > limits.links) {
+			throw new RequestFailure(413, "The checklist exceeds the server's " + limits.links + "-link limit.");
+		}
+		if (checklistBytes(scope) > limits.bytes) {
+			throw new RequestFailure(413, "The checklist exceeds the server's " + limits.bytes + "-byte limit.");
+		}
+	}
+
+	/** Return the size of the records of the checklist that scope's root reaches. */
+	private static int checklistBytes(Snapshot scope) {
+		return Wire.snapshot(scope).toString().getBytes(StandardCharsets.UTF_8).length;
+	}
+
+	private static <T> List<T> toList(Iterable<T> values) {
+		List<T> list = new ArrayList<>();
+		for (T value : values) list.add(value);
+		return list;
 	}
 
 	/** Quote a checklist name for one log line, escaping control characters and shortening long names. */
@@ -236,68 +402,24 @@ public final class SharingServer {
 		return line.append('"').toString();
 	}
 
-	/** Return the one stored graph backing this published root. */
-	private static String sourceFor(View view, String root) throws SQLException, RequestFailure {
-		String source = view.sourceOf(root);
-		if (source == null) throw new RequestFailure(404);
-		return source;
-	}
-
-	private JSONObject fetch(View view, String root) throws SQLException, RequestFailure {
-		String source = sourceFor(view, root);
-		JSONObject entry = view.load(source);
-		return snapshot(stored(entry), root, entry.optJSONObject("retired"));
-	}
-
-	/** Project the graph and retirement notices onto the requested root. */
-	private static JSONObject snapshot(Snapshot graph, String root, JSONObject retired) {
-		Set<String> notices = new TreeSet<>();
-		if (retired != null) {
-			for (String id : retired.keySet()) {
-				if (visibleRetirement(graph.root, root, id, retired)) notices.add(id);
-			}
-		}
-		return Wire.snapshot(new Snapshot(root, graph.items, graph.versions, notices));
-	}
-
-	/** Return whether a retirement was visible through the given published root. */
-	private static boolean visibleRetirement(String source, String root, String id, JSONObject retired) {
-		JSONObject marker = retired.optJSONObject(id);
-		if (marker == null) return root.equals(source) && retired.has(id);
-		JSONArray roots = marker.optJSONArray("roots");
-		if (roots == null) return root.equals(source);
-		for (int i = 0; i < roots.length(); i++) if (root.equals(roots.getString(i))) return true;
-		return false;
-	}
-
-	/** Decode the privately stored graph for the publication. */
-	private static Snapshot stored(JSONObject entry) {
-		JSONObject full = entry.optJSONObject("graph");
-		return full == null ? Wire.snapshot(entry.getJSONObject("snapshot")) : Wire.storedGraph(full);
-	}
-
 	private JSONObject sync(View view, String root, JSONArray batch, String cursor, boolean storageGrant)
 			throws SQLException, RequestFailure {
-		String source = sourceFor(view, root);
-		JSONObject entry = view.load(source);
-		Snapshot graph = stored(entry);
-		JSONObject storedRetirements = entry.optJSONObject("retired");
+		JSONObject loaded = view.load();
+		State state = new State(loaded);
+		if (!state.addressable(root)) throw new RequestFailure(404);
+		state.enter(root);
 		if (batch.length() > MAX_BATCH) {
 			throw new RequestFailure(413, "The server allows " + MAX_BATCH + " operations per sync request.");
 		}
 		if (batch.length() == 0) {
-			return syncReply(graph, root, entry, cursor, storedRetirements, new JSONArray());
+			if (!state.changed) return syncReply(state, root, loaded, cursor, new JSONArray());
+			if (!view.writes()) return null;
+			JSONObject next = state.saved(loaded.getJSONArray("receipts"));
+			view.update(loaded, next);
+			return syncReply(state, root, next, cursor, new JSONArray());
 		}
 		Map<String, JSONObject> receipts = new LinkedHashMap<>();
-		Snapshot scope = new Snapshot(root, graph.items, graph.versions);
-		Set<String> roots = view.rootsOf(source);
-		Set<String> retiredLinks = new HashSet<>();
-		JSONArray links = entry.optJSONArray("retiredLinks");
-		if (links != null) for (int i = 0; i < links.length(); i++) retiredLinks.add(links.getString(i));
-		JSONObject retired = storedRetirements == null ? new JSONObject() : new JSONObject(storedRetirements.toString());
-		JSONObject storedClears = entry.optJSONObject("completionClears");
-		JSONObject cleared = storedClears == null ? new JSONObject() : new JSONObject(storedClears.toString());
-		JSONArray prior = entry.getJSONArray("receipts");
+		JSONArray prior = loaded.getJSONArray("receipts");
 		for (int i = 0; i < prior.length(); i++) {
 			JSONObject receipt = prior.getJSONObject(i);
 			receipts.put(receipt.getString("opId"), receipt);
@@ -306,10 +428,12 @@ public final class SharingServer {
 		for (int i = 0; i < batch.length(); i++) operations.add(Wire.action(batch.getJSONObject(i)));
 		int newOperations = 0;
 		for (Action operation : operations) if (!receipts.containsKey(operation.opId())) newOperations++;
+		JSONObject entryPoint = state.entryPoints.getJSONObject(root);
 		long minute = System.currentTimeMillis() / 60000;
-		int used = minute == entry.optLong("rateMinute", -1) ? entry.optInt("usedOperations") : 0;
+		int used = minute == entryPoint.optLong("rateMinute", -1) ? entryPoint.optInt("usedOperations") : 0;
 		if (used + newOperations > MAX_OPERATIONS_PER_MINUTE) throw new RequestFailure(429);
 
+		Snapshot scope = state.scope(root);
 		JSONArray outcomes = new JSONArray();
 		for (Action operation : operations) {
 			JSONObject receipt = receipts.get(operation.opId());
@@ -318,25 +442,23 @@ public final class SharingServer {
 			JSONArray effects = null;
 			Set<Item> visible = visibleItems(scope);
 			if (receipt != null) {
-				boolean sameRoot = root.equals(receipt.optString("root", source));
+				boolean sameRoot = root.equals(receipt.getString("root"));
 				String target = operation instanceof Checkoff ? ((Checkoff) operation).itemId
 						: ((SyncEdit) operation).target();
-				boolean inScope = sameRoot || visible.contains(graph.items.get(target))
-						|| visibleRetirement(source, root, target, retired);
+				boolean inScope = sameRoot || visible.contains(state.world.items.get(target))
+						|| state.visibleRetirement(root, target);
 				boolean matches = inScope && request.similar(receipt.optJSONObject("operation"));
 				status = matches ? receipt.getString("status") : "conflict";
 				if (matches) {
 					effects = receipt.optJSONArray("effects");
-					if (!sameRoot) {
-						effects = scopeEffects(effects, scope, visible, source, retired);
-					}
+					if (!sameRoot) effects = scopeEffects(effects, scope, visible, state);
 				}
 			} else {
 				Outcome outcome = operation instanceof Checkoff
-						? play(graph, scope, roots, retired, cleared, retiredLinks, (Checkoff) operation)
-						: edit(view, graph, scope, roots, retired, cleared, retiredLinks, (SyncEdit) operation, storageGrant);
+						? play(state, scope, (Checkoff) operation)
+						: edit(state, scope, (SyncEdit) operation, storageGrant);
 				status = outcome.status;
-				effects = scopeEffects(outcome.effects, scope, visible, source, retired);
+				effects = scopeEffects(outcome.effects, scope, visible, state);
 				receipts.put(operation.opId(), new JSONObject().put("opId", operation.opId()).put("root", root)
 						.put("operation", request).put("status", status).put("effects", effects));
 			}
@@ -344,36 +466,25 @@ public final class SharingServer {
 					.put("effects", effects));
 		}
 		while (receipts.size() > MAX_RECEIPTS) receipts.remove(receipts.keySet().iterator().next());
-		if (newOperations != 0) {
-			JSONObject storedSnapshot = snapshot(graph, source, retired);
-			JSONObject saved = new JSONObject().put("snapshot", storedSnapshot)
-					.put("receipts", new JSONArray(receipts.values())).put("retired", retired)
-					.put("completionClears", cleared).put("retiredLinks", new JSONArray(new TreeSet<>(retiredLinks)))
-					.put("rateMinute", minute).put("usedOperations", used + newOperations);
-			JSONObject current = storedSnapshot;
-			if (storedSnapshot.getJSONArray("items").length() != graph.items.size()) {
-				current = Wire.storedGraph(graph);
-				saved.put("graph", current);
-			}
-			SyncJournal.advance(entry, saved, current, retired);
-			view.update(source, entry, saved);
-			entry = saved;
+		JSONObject entry = loaded;
+		if (newOperations != 0 || state.changed) {
+			entryPoint.put("rateMinute", minute).put("usedOperations", used + newOperations);
+			entry = state.saved(new JSONArray(receipts.values()));
+			view.update(loaded, entry);
 		}
-		return syncReply(graph, root, entry, cursor, retired, outcomes);
+		return syncReply(state, root, entry, cursor, outcomes);
 	}
 
-	/** Return a consistent projection of the committed graph through the requested root. */
-	private static JSONObject syncReply(Snapshot graph, String root, JSONObject entry, String cursor,
-			JSONObject retired, JSONArray outcomes) {
-		JSONObject delta = SyncJournal.download(graph, root, entry, cursor,
-				id -> visibleRetirement(graph.root, root, id, retired));
+	/** Return a consistent projection of the committed state through the requested root. */
+	private static JSONObject syncReply(State state, String root, JSONObject entry, String cursor, JSONArray outcomes) {
+		JSONObject delta = SyncJournal.download(state.scope(root), root, entry, cursor,
+				id -> state.visibleRetirement(root, id));
 		JSONObject reply = new JSONObject().put("cursor", SyncJournal.cursor(root, entry)).put("outcomes", outcomes);
-		return delta == null ? reply.put("snapshot", snapshot(graph, root, retired)) : reply.put("delta", delta);
+		return delta == null ? reply.put("snapshot", state.snapshot(root)) : reply.put("delta", delta);
 	}
 
-	/** Keep receipts from revealing effects on an ancestor or sibling outside the share URL. */
-	private static JSONArray scopeEffects(JSONArray effects, Snapshot scope, Set<Item> before,
-			String source, JSONObject retired) {
+	/** Keep receipts from revealing effects on items that the request's root does not reach. */
+	private static JSONArray scopeEffects(JSONArray effects, Snapshot scope, Set<Item> before, State state) {
 		if (effects == null) return null;
 		Set<String> ids = new HashSet<>();
 		for (Item item : before) ids.add(item.id());
@@ -382,7 +493,7 @@ public final class SharingServer {
 		for (int i = 0; i < effects.length(); i++) {
 			JSONObject effect = effects.getJSONObject(i);
 			String id = effect.getString("itemId");
-			if (ids.contains(id) || visibleRetirement(source, scope.root, id, retired)) result.put(effect);
+			if (ids.contains(id) || state.visibleRetirement(scope.root, id)) result.put(effect);
 		}
 		return result;
 	}
@@ -394,100 +505,98 @@ public final class SharingServer {
 		}
 	}
 
-	/** Apply an edit after checking publication scope and the storage grant. */
-	private Outcome edit(View view, Snapshot graph, Snapshot scope, Set<String> roots, JSONObject retired,
-			JSONObject cleared, Set<String> retiredLinks, SyncEdit action, boolean storageGrant) throws SQLException {
+	/** Apply an edit after checking that the request's root reaches its target, and the storage grant and limits. */
+	private Outcome edit(State state, Snapshot scope, SyncEdit action, boolean storageGrant) {
 		Item target = action.visibleTarget(scope);
 		if (target == null) {
-			return new Outcome(visibleRetirement(graph.root, scope.root, action.target(), retired)
-					? "removed" : "conflict");
+			return new Outcome(state.visibleRetirement(scope.root, action.target()) ? "removed" : "conflict");
 		}
-		if (action.kind == SyncEdit.Kind.ADD && (graph.root.equals(action.itemId)
-				|| (!scope.root.equals(graph.root) && !visibleItems(scope).contains(graph.items.get(action.itemId))))) {
+		if (action.kind == SyncEdit.Kind.ADD && !state.world.items.containsKey(action.itemId)) {
 			return new Outcome("conflict");
 		}
 		int growth = 0;
+		boolean newLink = false;
 		if (action.kind == SyncEdit.Kind.CREATE || action.kind == SyncEdit.Kind.ADD) {
 			if (!storageGrant) return new Outcome("forbidden");
-			if (!SyncEdit.hasLink(graph, action.linkId) && !retiredLinks.contains(action.linkId)) {
-				if (linkCount(graph) >= publicationLimits.links) return new Outcome("forbidden");
-				growth = 128;
-			}
+			newLink = !SyncEdit.hasLink(scope, action.linkId) && !state.retiredLinks.contains(action.linkId);
+			if (newLink) growth = 128;
 		}
-		if (action.kind == SyncEdit.Kind.CREATE && !graph.items.containsKey(action.itemId)) {
-			if (retired.has(action.itemId) || view.itemOwners(Set.of(action.itemId)).containsKey(action.itemId)) {
-				return new Outcome("conflict");
-			}
-			if (graph.items.size() >= publicationLimits.items || action.name.length() > publicationLimits.nameLength
-					|| action.note.length() > publicationLimits.noteLength) return new Outcome("forbidden");
+		boolean newItem = action.kind == SyncEdit.Kind.CREATE && !state.world.items.containsKey(action.itemId);
+		if (newItem) {
+			if (state.retired.has(action.itemId)) return new Outcome("conflict");
+			if (action.name.length() > limits.nameLength || action.note.length() > limits.noteLength
+					|| state.world.items.size() >= limits.serverItems) return new Outcome("forbidden");
 			growth += 512 + Wire.textBytes(action.name) + Wire.textBytes(action.note);
 		}
+		if (newLink && linkCount(state.world.items.values()) >= limits.serverLinks) return new Outcome("forbidden");
 		if (action.kind == SyncEdit.Kind.CONTENT) {
 			String current = action.textOf(target);
 			String updated = action.mergedText(current);
 			if (updated == null) return new Outcome("conflict");
-			int limit = action.field.equals("name") ? publicationLimits.nameLength : publicationLimits.noteLength;
+			int limit = action.field.equals("name") ? limits.nameLength : limits.noteLength;
 			growth = Wire.textBytes(updated) - Wire.textBytes(current);
 			if (updated.length() > limit || (!storageGrant && growth > 0)) {
 				return new Outcome("forbidden");
 			}
 		}
-		if (growth > 0 && Wire.storedGraph(graph).toString().getBytes(StandardCharsets.UTF_8).length + growth
-				> publicationLimits.bytes) return new Outcome("forbidden");
+		if (growth > 0) {
+			Set<Item> checklist = scope.items.get(scope.root).reachableItems();
+			Item added = action.kind == SyncEdit.Kind.ADD ? state.world.items.get(action.itemId) : null;
+			Set<Item> after = new HashSet<>(checklist);
+			if (added != null) after.addAll(added.reachableItems());
+			if (newItem && checklist.size() >= limits.items) return new Outcome("forbidden");
+			if (added != null && after.size() > limits.items) return new Outcome("forbidden");
+			if (newLink && linkCount(after) >= limits.links) return new Outcome("forbidden");
+			if (checklistBytes(scope) + growth > limits.bytes) return new Outcome("forbidden");
+		}
 
-		String version = graph.versions.get(target.id());
-		String status = action.apply(scope, retiredLinks);
-		if (!status.equals("accepted") || version.equals(graph.versions.get(target.id())) || action.parentId == null) {
+		String version = state.world.versions.get(target.id());
+		String status = action.apply(scope, state.retiredLinks);
+		if (!status.equals("accepted") || version.equals(state.world.versions.get(target.id())) || action.parentId == null) {
 			return new Outcome(status);
 		}
 		JSONArray effects = new JSONArray();
-		refreshAfterLinkEdit(graph, reachable(graph, roots, null), cleared, effects, target, action.opId);
+		refreshAfterLinkEdit(state, state.reachable(null), effects, target, action.opId);
 		return new Outcome(status, effects);
 	}
 
 	/** Update completion of affected visible parents after an explicit link edit. */
-	private static void refreshAfterLinkEdit(Snapshot graph, Set<Item> live, JSONObject cleared, JSONArray effects,
-			Item parent, String actionId) {
+	private static void refreshAfterLinkEdit(State state, Set<Item> live, JSONArray effects, Item parent, String actionId) {
 		if (!live.contains(parent) || (parent.removeWhenComplete() && parent.isComplete())) return;
 		boolean done = parent.childrenComplete();
 		if (done == parent.isComplete()) return;
 		Set<String> ids = done ? Collections.singleton(Sharing.inferredCompletionId(actionId, parent.id()))
 				: Collections.emptySet();
-		setCompletionIds(graph, parent, ids, actionId, cleared, effects);
-		for (Item next : parent.parents()) refreshAfterLinkEdit(graph, live, cleared, effects, next, actionId);
+		setCompletionIds(state, parent, ids, actionId, effects);
+		for (Item next : parent.parents()) refreshAfterLinkEdit(state, live, effects, next, actionId);
 	}
 
-	/** Return the items presently reachable through this publication. */
-	private static Set<Item> visibleItems(Snapshot graph) {
-		Item root = graph.items.get(graph.root);
+	/** Return the items presently reachable through the scope's root. */
+	private static Set<Item> visibleItems(Snapshot scope) {
+		Item root = scope.items.get(scope.root);
 		return root == null ? Collections.emptySet() : root.reachableItems();
 	}
 
-	/** Return the union of items reachable through the registered roots. */
-	private static Set<Item> reachable(Snapshot graph, Set<String> roots, Item excluding) {
-		Set<Item> visible = new HashSet<>();
-		Set<Item> excluded = Collections.singleton(excluding);
-		for (String id : roots) {
-			Item root = graph.items.get(id);
-			if (root != null) visible.addAll(root.reachableExcluding(excluded));
-		}
-		return visible;
+	/** Return the IDs of the links from items. */
+	private static Set<String> linkIds(Iterable<Item> items) {
+		Set<String> ids = new HashSet<>();
+		for (Item parent : items) for (Item child : parent) ids.addAll(parent.linkIds(child));
+		return ids;
 	}
 
-	/** Count attachment IDs, including distinct links to the same item. */
-	private static int linkCount(Snapshot graph) {
+	/** Count the links from items, including distinct links to the same child. */
+	private static int linkCount(Iterable<Item> items) {
 		int count = 0;
-		for (Item parent : graph.items.values()) for (Item child : parent) count += parent.linkIds(child).size();
+		for (Item parent : items) for (Item child : parent) count += parent.linkIds(child).size();
 		return count;
 	}
 
 	/** Play one user action against the current graph, recording the resulting effects. */
-	private static Outcome play(Snapshot graph, Snapshot scope, Set<String> roots, JSONObject retired,
-			JSONObject cleared, Set<String> retiredLinks, Checkoff action) {
-		Item item = graph.items.get(action.itemId);
+	private static Outcome play(State state, Snapshot scope, Checkoff action) {
+		Item item = state.world.items.get(action.itemId);
 		if (item == null) {
-			if (!visibleRetirement(graph.root, scope.root, action.itemId, retired)) return new Outcome("conflict");
-			JSONObject tombstone = retired.optJSONObject(action.itemId);
+			if (!state.visibleRetirement(scope.root, action.itemId)) return new Outcome("conflict");
+			JSONObject tombstone = state.retired.optJSONObject(action.itemId);
 			if (action.completed && tombstone != null && action.opId.equals(tombstone.optString("opId"))
 					&& action.itemId.equals(tombstone.optString("actionItemId", action.itemId))) {
 				return new Outcome("accepted");
@@ -495,9 +604,9 @@ public final class SharingServer {
 			return new Outcome("removed");
 		}
 		if (!visibleItems(scope).contains(item)) return new Outcome("conflict");
-		Set<String> active = activeIds(graph, item);
+		Set<String> active = activeIds(state, item);
 		if (action.completed) {
-			if (active.contains(action.opId) || wasCleared(cleared, item.id(), action.opId)) {
+			if (active.contains(action.opId) || wasCleared(state.cleared, item.id(), action.opId)) {
 				return new Outcome("accepted");
 			}
 			if (item.hasIncompleteKids()) return new Outcome("conflict");
@@ -509,30 +618,28 @@ public final class SharingServer {
 		Set<String> result = action.applyTo(active);
 		if (!result.equals(active)) {
 			boolean wasComplete = item.isComplete();
-			setCompletionIds(graph, item, result, action.opId, cleared, effects);
-			playParentEffects(graph, roots, retired, cleared, retiredLinks, effects, item, action,
-					wasComplete != item.isComplete(), action.completed);
+			setCompletionIds(state, item, result, action.opId, effects);
+			playParentEffects(state, effects, item, action, wasComplete != item.isComplete(), action.completed);
 		}
 		return new Outcome("accepted", effects);
 	}
 
 	/** Apply inferred parent transitions and try any one-shot removals caused by the action. */
-	private static void playParentEffects(Snapshot graph, Set<String> roots, JSONObject retired, JSONObject cleared,
-			Set<String> retiredLinks, JSONArray effects,
-			Item item, Checkoff action, boolean changed, boolean tryRemoval) {
+	private static void playParentEffects(State state, JSONArray effects, Item item, Checkoff action,
+			boolean changed, boolean tryRemoval) {
 		List<Item> parents = new ArrayList<>();
 		for (Item parent : item.parents()) parents.add(parent);
 		parents.sort((left, right) -> left.id().compareTo(right.id()));
 		if (tryRemoval && item.removeWhenComplete() && item.isComplete()) {
-			String status = retireOneShot(graph, roots, retired, retiredLinks, item, parents, action);
+			String status = retireOneShot(state, item, parents, action);
 			effects.put(new JSONObject().put("type", "oneShotRemoval").put("itemId", item.id()).put("status", status));
 			if (status.equals("accepted")) {
-				cleared.remove(item.id());
+				state.cleared.remove(item.id());
 				changed = true;
 			}
 		}
 		if (!changed) return;
-		Set<Item> live = reachable(graph, roots, null);
+		Set<Item> live = state.reachable(null);
 		for (Item parent : parents) {
 			if (!live.contains(parent) || (parent.removeWhenComplete() && parent.isComplete())) continue;
 			boolean complete = parent.childrenComplete();
@@ -540,27 +647,26 @@ public final class SharingServer {
 			Set<String> ids = complete
 					? Collections.singleton(Sharing.inferredCompletionId(action.opId, parent.id()))
 					: Collections.emptySet();
-			setCompletionIds(graph, parent, ids, action.opId, cleared, effects);
-			playParentEffects(graph, roots, retired, cleared, retiredLinks, effects, parent, action, true, complete);
+			setCompletionIds(state, parent, ids, action.opId, effects);
+			playParentEffects(state, effects, parent, action, true, complete);
 		}
 	}
 
 	/** Return the active completion IDs for an item in the current graph. */
-	private static Set<String> activeIds(Snapshot graph, Item item) {
-		return item.completionIds(graph.versions.get(item.id()));
+	private static Set<String> activeIds(State state, Item item) {
+		return item.completionIds(state.world.versions.get(item.id()));
 	}
 
 	/** Save the new IDs, their cleared predecessors, and the effect on the item. */
-	private static void setCompletionIds(Snapshot graph, Item item, Set<String> ids, String actionId,
-			JSONObject cleared, JSONArray effects) {
-		Set<String> previous = activeIds(graph, item);
+	private static void setCompletionIds(State state, Item item, Set<String> ids, String actionId, JSONArray effects) {
+		Set<String> previous = activeIds(state, item);
 		Set<String> added = new TreeSet<>(ids);
 		added.removeAll(previous);
 		Set<String> removed = new TreeSet<>(previous);
 		removed.removeAll(ids);
 		item.applyCompletionIds(ids);
-		graph.versions.put(item.id(), actionId);
-		recordCleared(cleared, item.id(), removed);
+		state.world.versions.put(item.id(), actionId);
+		recordCleared(state.cleared, item.id(), removed);
 		effects.put(new JSONObject().put("type", "completionChanged").put("itemId", item.id())
 				.put("addedCompletionIds", new JSONArray(added)).put("clearedCompletionIds", new JSONArray(removed)));
 	}
@@ -582,50 +688,41 @@ public final class SharingServer {
 		return known != null && known.has(completionId);
 	}
 
-	/** Retire a completed one-shot only if every child remains reachable. */
-	private static String retireOneShot(Snapshot graph, Set<String> roots, JSONObject retired, Set<String> retiredLinks,
-			Item item, List<Item> parents, Checkoff action) {
-		Set<Item> reachable = reachable(graph, roots, item);
+	/** Retire a completed one-shot only if every child remains reachable from some entry point. */
+	private static String retireOneShot(State state, Item item, List<Item> parents, Checkoff action) {
+		Set<Item> reachable = state.reachable(item);
 		List<Item> children = new ArrayList<>();
 		for (Item child : item) {
 			if (!reachable.contains(child)) return "wouldOrphan";
 			children.add(child);
 		}
 		JSONArray visibleRoots = new JSONArray();
-		for (String id : roots) {
-			if (visibleItems(new Snapshot(id, graph.items, graph.versions)).contains(item)) visibleRoots.put(id);
+		for (String id : new TreeSet<>(state.entryPoints.keySet())) {
+			if (visibleItems(state.scope(id)).contains(item)) visibleRoots.put(id);
 		}
 		for (Item parent : parents) {
-			retiredLinks.addAll(parent.linkIds(item));
+			state.retiredLinks.addAll(parent.linkIds(item));
 			parent.detachKid(item);
 		}
 		for (Item child : children) {
-			retiredLinks.addAll(item.linkIds(child));
+			state.retiredLinks.addAll(item.linkIds(child));
 			item.detachKid(child);
 		}
-		graph.items.remove(item.id());
-		graph.versions.remove(item.id());
-		retired.put(item.id(), new JSONObject().put("opId", action.opId).put("actionItemId", action.itemId)
+		state.world.items.remove(item.id());
+		state.world.versions.remove(item.id());
+		state.retired.put(item.id(), new JSONObject().put("opId", action.opId).put("actionItemId", action.itemId)
 				.put("roots", visibleRoots));
 		return "accepted";
 	}
 
-	/** Enforce storage limits and initial completion versions for a new publication. */
-	private void validatePublication(Snapshot graph) throws RequestFailure {
-		int links = 0;
-		for (Item item : graph.items.values()) {
-			for (Item child : item) links += item.linkIds(child).size();
-			if (item.name().length() > publicationLimits.nameLength) {
-				throw new RequestFailure(413, "An item name exceeds the server's "
-						+ publicationLimits.nameLength + "-character limit.");
+	/** Enforce text limits and initial completion versions for the new items of a publication. */
+	private void validatePublication(Snapshot graph, Map<String, Item> added) throws RequestFailure {
+		for (Item item : added.values()) {
+			if (item.name().length() > limits.nameLength) {
+				throw new RequestFailure(413, "An item name exceeds the server's " + limits.nameLength + "-character limit.");
 			}
-			if (item.note().length() > publicationLimits.noteLength) {
-				throw new RequestFailure(413, "An item note exceeds the server's "
-						+ publicationLimits.noteLength + "-character limit.");
-			}
-			if (links > publicationLimits.links) {
-				throw new RequestFailure(413, "The checklist exceeds the server's "
-						+ publicationLimits.links + "-link limit.");
+			if (item.note().length() > limits.noteLength) {
+				throw new RequestFailure(413, "An item note exceeds the server's " + limits.noteLength + "-character limit.");
 			}
 			if (!item.id().equals(graph.versions.get(item.id()))) throw new RequestFailure(400);
 		}

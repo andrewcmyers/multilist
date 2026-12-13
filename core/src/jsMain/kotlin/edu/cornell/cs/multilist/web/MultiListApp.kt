@@ -1,0 +1,379 @@
+@file:OptIn(ExperimentalJsExport::class)
+
+package edu.cornell.cs.multilist.web
+
+import edu.cornell.cs.multilist.app.KeyRequired
+import edu.cornell.cs.multilist.app.KeyStore
+import edu.cornell.cs.multilist.app.Workspace
+import edu.cornell.cs.multilist.model.Item
+import edu.cornell.cs.multilist.model.MilliDate
+import edu.cornell.cs.multilist.model.Model
+import edu.cornell.cs.multilist.model.Position
+import edu.cornell.cs.multilist.model.SortOrder
+import edu.cornell.cs.multilist.model.currentTimeMillis
+import edu.cornell.cs.multilist.sharing.HttpRequest
+import edu.cornell.cs.multilist.sharing.JsonFormatException
+import edu.cornell.cs.multilist.sharing.SharingException
+import edu.cornell.cs.multilist.sharing.SyncRun
+
+/** An HTTP request for the page to send. A [body] is JSON; an [authorization] is a bearer token. */
+@JsExport
+class Request internal constructor(request: HttpRequest) {
+    val method: String = request.method
+    val url: String = request.url
+    val authorization: String? = request.authorization
+    val body: String? = request.body
+}
+
+/**
+ * The result of an action. If [warning] is not null, the action did not happen, and [warning]
+ * says why. [keyRequired] means the user must enter the publishing key of [keyOrigin] (with
+ * [MultiListApp.saveKey]) and try again. [confirm], if not null, asks the user to confirm the
+ * action, which then succeeds if repeated with confirmation.
+ */
+@JsExport
+class Outcome internal constructor(
+    val warning: String?,
+    val keyRequired: Boolean,
+    val keyOrigin: String?,
+    val confirm: String?,
+) {
+    /** Whether the action happened. */
+    val ok: Boolean get() = warning == null && confirm == null
+}
+
+/** One child of the current item, as a row of the list. */
+@JsExport
+class Row internal constructor(
+    val id: String,
+    val name: String,
+    val completed: Boolean,
+    /** Whether some descendant is incomplete, so tapping the row opens it. */
+    val hasIncompleteKids: Boolean,
+    val selected: Boolean,
+    /** Whether the name is being edited in place. */
+    val editing: Boolean,
+    /** Whether the item is removed when complete. */
+    val oneShot: Boolean,
+)
+
+/** A due date of a descendant, shown under the current item's own. [late] means it is past or after the item's due date. */
+@JsExport
+class DueNote internal constructor(val label: String, val name: String, val date: String, val late: Boolean)
+
+/** What to show for the current item. */
+@JsExport
+class View internal constructor(
+    val isRoot: Boolean,
+    /** The current item's name and its other parents, or "" at the root. */
+    val title: String,
+    /** Whether the current item is shared, so its name and note change through dialogs. */
+    val shared: Boolean,
+    /** The share link if the current item is published itself, and otherwise null. */
+    val publishedLink: String?,
+    val selected: Boolean,
+    val showCompleted: Boolean,
+    val note: String,
+    /** Whether to show the due date controls. */
+    val showDue: Boolean,
+    /** The due date in milliseconds since the Unix epoch, or null if there is none. */
+    val due: Double?,
+    val dueText: String?,
+    val firstDue: DueNote?,
+    val lastDue: DueNote?,
+    /** The visible children in display order. */
+    val rows: Array<Row>,
+    /** A description of the selection, such as "2 items", or null if nothing is selected. */
+    val selection: String?,
+)
+
+/** A request to the server in progress. Send [request], then call [finish] with the response, or [abandon]. */
+@JsExport
+class Pending internal constructor(private val exchange: Workspace.Exchange, private val app: MultiListApp) {
+    val request: Request = Request(exchange.request)
+
+    /** Apply the response with HTTP status [status] and body [body]. */
+    fun finish(status: Int, body: String): Outcome = app.act { exchange.finish(status, body) }
+
+    /** Give up on the request, for example because it could not be sent. */
+    fun abandon() {
+        exchange.abandon()
+    }
+}
+
+/** A started request, or the reason it could not start. */
+@JsExport
+class Started internal constructor(val outcome: Outcome, val pending: Pending?, val link: String?)
+
+/** A sync in progress. Send each [next] request in order and report its response, then call [finish]. */
+@JsExport
+class Sync internal constructor(private val run: SyncRun, private val workspace: Workspace) {
+    /** Return the next request to send, or null when there are no more. */
+    fun next(): Request? = run.next()?.let { Request(it) }
+
+    /** Report the response to the last request. */
+    fun receive(status: Int, body: String) {
+        run.receive(status, body)
+    }
+
+    /** Report that the last request could not be sent or answered. */
+    fun fail() {
+        run.fail()
+    }
+
+    /** Apply the results. [manual] is whether the user asked for the sync. */
+    fun finish(manual: Boolean): SyncResult {
+        val report = workspace.finishSync(run)
+        return SyncResult(report.changed, report.warning(manual), report.notice(manual))
+    }
+}
+
+/** What a sync did: whether the checklists [changed], and a [warning] or [notice] to show, if any. */
+@JsExport
+class SyncResult internal constructor(val changed: Boolean, val warning: String?, val notice: String?)
+
+/** A started sync, or the reason it did not start: [sync] is null if there is nothing to do or the outcome is a warning. */
+@JsExport
+class SyncStart internal constructor(val outcome: Outcome, val sync: Sync?)
+
+/** A file read for import: a full backup, or a single checklist. Apply it with one of the methods, once. */
+@JsExport
+class ImportFile internal constructor(private val value: Any, private val app: MultiListApp) {
+    /** Whether the file is a full backup, which can be added or restored. */
+    val isBackup: Boolean = value is Model
+
+    /** Add the file's checklists to the current item. */
+    fun add() {
+        if (value is Model) app.workspace.addBackup(value) else app.workspace.addChecklist(value as Item)
+    }
+
+    /** Replace all checklists with the backup. Requires [isBackup]. */
+    fun restore() {
+        app.workspace.restore(value as Model)
+    }
+}
+
+/** A file read for import, or the reason it could not be read. */
+@JsExport
+class ImportResult internal constructor(val outcome: Outcome, val file: ImportFile?)
+
+/** An exported file: a suggested [name] and its [text]. */
+@JsExport
+class ExportFile internal constructor(val name: String, val text: String)
+
+/**
+ * The MultiLists app for a web page. It starts from [saved], the text of [save] from an earlier
+ * visit, or with no checklists if [saved] is null. [getKey] and [setKey] read and save the
+ * publishing keys on this device by server origin. The page shows [view] and calls the actions,
+ * which name items by ID; it should save the state after each action that succeeds. Throws an
+ * Error if [saved] is not valid saved state.
+ */
+@JsExport
+class MultiListApp(
+    saved: String?,
+    getKey: (origin: String) -> String?,
+    setKey: (origin: String, key: String) -> Unit,
+) {
+    internal val workspace: Workspace = try {
+        Workspace.load(
+            saved,
+            object : KeyStore {
+                override fun key(origin: String): String? = getKey(origin)
+                override fun saveKey(origin: String, key: String) = setKey(origin, key)
+            },
+        )
+    } catch (e: JsonFormatException) {
+        throw IllegalArgumentException("The saved checklists could not be read: " + e.message)
+    } catch (e: kotlinx.serialization.SerializationException) {
+        throw IllegalArgumentException("The saved checklists could not be read.")
+    }
+
+    private val position: Position get() = workspace.position
+
+    /** Return the state to save on this device. */
+    fun save(): String = workspace.save()
+
+    /** Return what to show for the current item. */
+    fun view(): View {
+        val current = position.current()
+        val rows = ArrayList<Row>()
+        val editing = workspace.editedItem()
+        for (item in position.items()) {
+            if (!current.showComplete() && item.isComplete()) continue
+            rows.add(
+                Row(
+                    item.id(), item.name(), item.isComplete(), item.hasIncompleteKids(), workspace.isSelected(item),
+                    item === editing, item.removeWhenComplete(),
+                ),
+            )
+        }
+        val due = current.dueDate()
+        var firstDue: DueNote? = null
+        var lastDue: DueNote? = null
+        if (current.numKids() > 0) {
+            val dates = position.analyzeDates()
+            val first = dates.first
+            val firstItem = dates.first_k
+            if (first != null && firstItem != null) {
+                val now = MilliDate(currentTimeMillis())
+                firstDue = DueNote("First due", firstItem.name(), first.toString(), first.isBefore(now) || (due != null && first.isAfter(due)))
+                val last = dates.last
+                val lastItem = dates.last_k
+                if (due != null && last != null && lastItem != null && lastItem !== firstItem) {
+                    lastDue = DueNote("Last due", lastItem.name(), last.toString(), last.isAfter(due))
+                }
+            }
+        }
+        val shared = workspace.isShared(current)
+        return View(
+            current.isRoot(), if (current.isRoot()) "" else position.topline(current), shared, workspace.publishedLink(),
+            workspace.isSelected(current), current.showComplete(), current.note(),
+            current.isRoot() || !current.isComplete() || shared,
+            due?.getTimeMillis()?.toDouble(), due?.toString(), firstDue, lastDue, rows.toTypedArray(),
+            if (workspace.selectionSize() == 0) null else position.copybufferDesc(),
+        )
+    }
+
+    /** Return the child of the current item with ID [id]. */
+    private fun child(id: String): Item =
+        position.current().firstOrNull { it.id() == id } ?: throw Item.Warning("That item is no longer here.")
+
+    /** Run [action] and describe its outcome. */
+    internal fun act(action: () -> Unit): Outcome = try {
+        action()
+        Outcome(null, false, null, null)
+    } catch (e: KeyRequired) {
+        Outcome(e.message, true, e.origin, null)
+    } catch (e: Position.SharedRemovalWarning) {
+        Outcome(null, false, null, e.message)
+    } catch (e: Item.Warning) {
+        Outcome(e.message, false, null, null)
+    } catch (e: SharingException) {
+        Outcome(e.message, false, null, null)
+    }
+
+    /** Show the child [id]. */
+    fun open(id: String): Outcome = act { workspace.open(child(id)) }
+
+    /** Show the parent of the current item. Requires that the current item is not the root. */
+    fun up(): Outcome = act { workspace.up() }
+
+    /** Respond to a tap on the check box of the child [id]: open it if it has incomplete descendants, and otherwise toggle its completion. */
+    fun tap(id: String): Outcome = act { workspace.tap(child(id)) }
+
+    /**
+     * Add a child to the current item, removed when complete if [oneShot]. In a shared checklist,
+     * [name] is required. Elsewhere, a null [name] leaves the new child being edited in place.
+     */
+    fun newItem(oneShot: Boolean, name: String?): Outcome = act { workspace.newItem(oneShot, name) }
+
+    /** Start editing the name of the private child [id] in place. */
+    fun startEditing(id: String): Outcome = act { workspace.startEditing(child(id)) }
+
+    /** Finish editing in place, naming the item [name]. */
+    fun finishEditing(name: String): Outcome = act { workspace.finishEditing(name) }
+
+    /** Rename the child [id]. */
+    fun rename(id: String, name: String): Outcome = act { workspace.rename(child(id), name) }
+
+    /** Set the current item's note. */
+    fun setNote(note: String): Outcome = act { workspace.setNote(note) }
+
+    /** Set the current item's due date to [after], or clear it if null. [before] is the due date shown to the user. */
+    fun setDueDate(before: Double?, after: Double?): Outcome =
+        act { workspace.setDueDate(before?.toLong(), after?.toLong()) }
+
+    /** Select or deselect the child [id]. */
+    fun toggleSelected(id: String): Outcome = act { workspace.toggleSelected(child(id)) }
+
+    /** Select every child of the current item. */
+    fun selectAll(): Outcome = act { workspace.selectAll() }
+
+    /** Deselect everything. */
+    fun clearSelection(): Outcome = act { workspace.clearSelection() }
+
+    /** Add the selected items as children of the current item. */
+    fun paste(): Outcome = act { workspace.paste() }
+
+    /** Set whether each selected item is complete. */
+    fun setSelectedCompleted(completed: Boolean): Outcome = act { workspace.setSelectedCompleted(completed) }
+
+    /** Remove the child [id] from the current item. */
+    fun remove(id: String, confirmed: Boolean): Outcome = act { workspace.remove(listOf(child(id)), confirmed) }
+
+    /** Remove the selected items from the current item. */
+    fun removeSelected(confirmed: Boolean): Outcome = act { workspace.removeSelected(confirmed) }
+
+    /** Sort the current item's children by name. */
+    fun sortByName(): Outcome = act { workspace.sort(SortOrder.ALPHABETIC) }
+
+    /** Sort the current item's children by due date. */
+    fun sortByDate(): Outcome = act { workspace.sort(SortOrder.DUE_DATE) }
+
+    /** Show or hide the current item's completed children. */
+    fun toggleShowCompleted(): Outcome = act { workspace.toggleShowCompleted() }
+
+    /** Return an export of the current item: a full backup from the root, and otherwise one checklist. */
+    fun export(): ExportFile {
+        val current = position.current()
+        val name = if (current.isRoot()) "multilist" else current.name().replace('/', '_').replace('\\', '_')
+        return ExportFile("$name.mlist", workspace.export())
+    }
+
+    /** Read the exported file [text] for import into the current item. */
+    fun readImport(text: String): ImportResult {
+        var file: ImportFile? = null
+        val outcome = act { file = ImportFile(workspace.readImport(text), this) }
+        return ImportResult(outcome, file)
+    }
+
+    /** Return the server address to suggest for publishing, given [last], the last one used, if any. */
+    fun publishingServer(last: String?): String = workspace.publishingServer(last)
+
+    /** Return the publishing key saved for the server at [address], or "". */
+    fun savedKeyFor(address: String): String = workspace.savedKeyFor(address)
+
+    /** Save [key] as the publishing key for the server of the shared checklists. */
+    fun saveKey(key: String): Outcome = act { workspace.saveStorageKey(key) }
+
+    /**
+     * Publish the current item at [server] with the publishing key [key], or give a shared item its
+     * own link. If it is already published, the result has its [Started.link] and no request.
+     */
+    fun publish(server: String, key: String): Started {
+        workspace.publishedLink()?.let { return Started(act {}, null, it) }
+        var exchange: Workspace.Publish? = null
+        val outcome = act { exchange = workspace.publish(server, key) }
+        return Started(outcome, exchange?.let { Pending(it, this) }, exchange?.link)
+    }
+
+    /** Attach the shared checklist at the share link [link] under the current item and show it. */
+    fun attach(link: String): Started {
+        var exchange: Workspace.Attach? = null
+        val outcome = act { exchange = workspace.attach(link) }
+        return Started(outcome, exchange?.let { Pending(it, this) }, null)
+    }
+
+    /** Note a user interaction at [now], in milliseconds on a monotonic clock such as performance.now(). */
+    fun interacted(now: Double) {
+        workspace.interacted(now.toLong())
+    }
+
+    /** Return the delay in milliseconds from [now] until the next automatic sync, or null if none is due. */
+    fun automaticSyncDelay(now: Double): Double? = workspace.automaticSyncDelay(now.toLong())?.toDouble()
+
+    /** Start a sync at [now]: of everything if [manual], and otherwise of what is in view, if it is due. */
+    fun startSync(manual: Boolean, now: Double): SyncStart {
+        var run: SyncRun? = null
+        val outcome = act { run = workspace.startSync(manual, now.toLong()) }
+        return SyncStart(outcome, run?.let { Sync(it, workspace) })
+    }
+
+    /** Return descriptions of the shared edits the server rejected. */
+    fun drafts(): Array<String> = workspace.drafts().toTypedArray()
+
+    /** Discard the rejected shared edits. */
+    fun clearDrafts() {
+        workspace.clearDrafts()
+    }
+}

@@ -43,8 +43,11 @@ import edu.cornell.cs.multilist.model.Sharing.Publication;
 import edu.cornell.cs.multilist.model.Sharing.Snapshot;
 import edu.cornell.cs.multilist.model.Sharing.Subscription;
 import edu.cornell.cs.multilist.model.Sharing.SyncBatch;
+import edu.cornell.cs.multilist.sharing.HttpRequest;
 import edu.cornell.cs.multilist.sharing.SharingClient;
 import edu.cornell.cs.multilist.sharing.SyncCadence;
+import edu.cornell.cs.multilist.sharing.SyncReport;
+import edu.cornell.cs.multilist.sharing.SyncRun;
 import edu.cornell.cs.multilist.sharing.Wire;
 
 import java.io.*;
@@ -690,38 +693,20 @@ public class MainActivity extends Activity {
 			return;
 		}
 		String key = storageKey();
-		submitSharing(() -> synchronize(requests, key), results -> {
-			boolean changed = false;
-			boolean unavailable = false;
-			boolean conflict = false;
-			String error = null;
-			for (SyncUpdate update : results) {
-				if (!model.sharing().isSubscribed(update.subscription)) continue;
-				if (update.unavailable) {
-					unavailable |= model.sharing().forget(update.subscription);
-					changed = true;
-				} else if (update.error != null) {
-					error = update.error;
-				} else {
-					try {
-						changed |= model.sharing().acceptSync(model.root, update.subscription,
-								update.snapshot, update.outcomes, update.cursor);
-						conflict |= update.conflict;
-					} catch (Warning e) {
-						error = e.getMessage();
-					}
-				}
-			}
-			if (changed) {
-				model.sharing().pruneDetached(model.root);
+		submitSharing(() -> synchronize(new SyncRun(requests, key)), run -> {
+			SyncReport report = run.finish(model.sharing(), model.root);
+			String warning = report.warning(manual);
+			if (report.changed) {
 				boolean viewChanged = pos.reconcileSharedChanges();
-				if (!saveModel()) error = "Could not save the synced checklists on this device.";
+				if (!saveModel() && manual && !report.conflict) {
+					warning = "Could not save the synced checklists on this device.";
+				}
 				if (viewChanged || (!pos.isEditing() && !notes.hasFocus())) setup();
 			}
-			if (conflict) warn("Some shared edits were rejected. Review saved edits from the menu.");
-			else if (manual && error != null) warn(error);
-			else if (manual && unavailable) warn("A shared checklist is unavailable. Its local copy was kept.");
-			else if (manual) Toast.makeText(this, "Shared checklists synced.", Toast.LENGTH_SHORT).show();
+			if (warning != null) warn(warning);
+			else if (report.notice(manual) != null) {
+				Toast.makeText(this, report.notice(manual), Toast.LENGTH_SHORT).show();
+			}
 		}, false, manual);
 	}
 
@@ -734,48 +719,17 @@ public class MainActivity extends Activity {
 		}
 	}
 
-	/** Send batches in device order and stop after an unacknowledged write. */
-	private static List<SyncUpdate> synchronize(List<SyncBatch> requests, String key) {
-		List<SyncUpdate> results = new ArrayList<>();
-		for (SyncBatch request : requests) {
-			SyncUpdate update = new SyncUpdate(request.subscription);
-			results.add(update);
+	/** Send the requests of run in order and return it. */
+	private static SyncRun synchronize(SyncRun run) {
+		for (HttpRequest request = run.next(); request != null; request = run.next()) {
 			try {
-				JSONObject response = SharingClient.sync(update.subscription.url, request.actions(), key, request.cursor);
-				update.snapshot = Wire.download(response, request.baseline);
-				update.cursor = Wire.id(response.getString("cursor"));
-				JSONArray outcomes = response.getJSONArray("outcomes");
-				Set<String> expected = new HashSet<>();
-				for (Action operation : request.actions()) expected.add(operation.opId());
-				for (int i = 0; i < outcomes.length(); i++) {
-					JSONObject outcome = outcomes.getJSONObject(i);
-					String id = outcome.getString("opId");
-					String status = outcome.getString("status");
-					if (!expected.remove(id)) {
-						throw new JSONException("Invalid sync receipt.");
-					}
-					switch (status) {
-						case "accepted":
-							break;
-						case "removed":
-						case "forbidden":
-						case "conflict":
-							update.conflict = true;
-							break;
-						default:
-							throw new JSONException("Invalid sync status.");
-					}
-					update.outcomes.put(id, status);
-				}
-				if (!expected.isEmpty()) throw new JSONException("Missing sync receipts.");
-			} catch (SharingClient.ChecklistUnavailable e) {
-				update.unavailable = true;
-			} catch (IOException | JSONException e) {
-				update.error = "Could not sync. Pending edits are saved on this device.";
-				if (!request.actions().isEmpty()) break;
+				SharingClient.Response response = SharingClient.send(request);
+				run.receive(response.status, response.body);
+			} catch (IOException e) {
+				run.fail();
 			}
 		}
-		return results;
+		return run;
 	}
 
 	/** Run network I/O off the UI thread and apply the result to the same model. */
@@ -819,19 +773,6 @@ public class MainActivity extends Activity {
 	/** UI callback for a completed sharing request. */
 	private interface SharingResult<T> {
 		void apply(T result) throws Exception;
-	}
-
-	/** A subscription's snapshot and operation receipts, or its connection error. */
-	private static final class SyncUpdate {
-		final Subscription subscription;
-		final Map<String, String> outcomes = new HashMap<>();
-		Snapshot snapshot;
-		String cursor;
-		boolean unavailable;
-		boolean conflict;
-		String error;
-
-		SyncUpdate(Subscription subscription) { this.subscription = subscription; }
 	}
 
     /** Set up all the views for the current model and position.

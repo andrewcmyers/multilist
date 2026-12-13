@@ -32,6 +32,7 @@ val unitTests = mapOf(
     "fixtureTest" to "FixtureTest",
     "wireTest" to "sharing.WireTest",
     "storageTest" to "StorageTest",
+    "protocolTest" to "sharing.ProtocolTest",
 )
 
 val unitTestTasks = unitTests.map { (task, name) ->

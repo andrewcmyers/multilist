@@ -10,109 +10,73 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.sql.SQLException;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.Set;
-import java.util.TreeSet;
-import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** The prototype store, optionally backed by an atomic JSON file. */
+/** The prototype store: the state in memory, optionally saved in an atomically replaced JSON file. */
 final class LocalPublicationStore implements PublicationStore {
 	private final Path file;
-	private JSONObject publications = new JSONObject();
+	private JSONObject state;
 
-	/** Open the file, or start empty if file is null or absent. */
+	/**
+	 * Open the file, or start empty if file is null or absent. Throws IOException if the file was
+	 * written by a server from before the global store.
+	 */
 	LocalPublicationStore(Path file) throws IOException {
 		this.file = file == null ? null : file.toAbsolutePath();
-		if (this.file != null) {
-			Files.createDirectories(this.file.getParent());
-			if (Files.exists(this.file)) publications = new JSONObject(Files.readString(this.file));
+		if (this.file == null || !Files.exists(this.file)) {
+			if (this.file != null) Files.createDirectories(this.file.getParent());
+			state = StoreFormat.empty();
+			return;
 		}
-		for (String id : publications.keySet()) {
-			JSONObject entry = publications.getJSONObject(id);
-			if (!entry.has("source")) SyncJournal.initialize(entry);
+		JSONObject stored = new JSONObject(Files.readString(this.file));
+		if (!StoreFormat.isCurrent(stored)) {
+			throw new IOException(this.file + " was written by an earlier server, which stored each publication "
+					+ "separately. Move it aside to start with an empty store.");
 		}
+		state = stored;
 	}
 
 	@Override
 	public synchronized JSONObject transact(boolean write, Request request) throws IOException, SQLException, RequestFailure {
-		LocalView view = new LocalView();
+		LocalView view = new LocalView(write);
 		JSONObject response = request.apply(view);
-		if (!view.pending.isEmpty()) commit(view.pending);
+		if (view.next != null) {
+			save(view.next);
+			state = view.next;
+		}
 		return response;
 	}
 
-	/** Reads from the committed state with any updates staged for this request. */
+	/** The committed state and any replacement staged by this request. */
 	private final class LocalView implements View {
-		private final Map<String, JSONObject> pending = new HashMap<>();
+		private final boolean write;
+		private JSONObject next;
 
-		private Set<String> roots() {
-			Set<String> roots = new TreeSet<>(publications.keySet());
-			roots.addAll(pending.keySet());
-			return roots;
+		LocalView(boolean write) {
+			this.write = write;
 		}
 
-		@Override public String sourceOf(String root) {
-			JSONObject entry = load(root);
-			return entry == null ? null : entry.optString("source", root);
-		}
+		@Override public boolean writes() { return write; }
 
-		@Override public Set<String> rootsOf(String source) {
-			Set<String> roots = roots();
-			roots.removeIf(root -> !source.equals(sourceOf(root)));
-			return roots;
-		}
+		@Override public JSONObject load() { return next != null ? next : state; }
 
-		@Override public int rootCount() { return roots().size(); }
-
-		@Override public Map<String, String> itemOwners(Set<String> ids) {
-			Map<String, String> owners = new HashMap<>();
-			for (String source : roots()) {
-				JSONObject entry = load(source);
-				if (entry.has("source")) continue;
-				JSONObject retired = entry.optJSONObject("retired");
-				if (retired != null) for (String id : ids) if (retired.has(id)) owners.put(id, source);
-				JSONObject graph = entry.optJSONObject("graph");
-				if (graph == null) graph = entry.getJSONObject("snapshot");
-				JSONArray items = graph.getJSONArray("items");
-				for (int i = 0; i < items.length(); i++) {
-					String id = items.getJSONObject(i).getString("id");
-					if (ids.contains(id)) owners.put(id, source);
-				}
-				if (owners.size() == ids.size()) break;
-			}
-			return owners;
+		@Override public void update(JSONObject previous, JSONObject entry) {
+			if (!write) throw new IllegalStateException("A read-only transaction cannot write.");
+			next = entry;
 		}
-
-		@Override public JSONObject load(String source) {
-			return pending.getOrDefault(source, publications.optJSONObject(source));
-		}
-
-		@Override public void create(String source, JSONObject entry) { pending.put(source, entry); }
-		@Override public void registerRoot(String root, String source) {
-			pending.put(root, new JSONObject().put("source", source));
-		}
-		@Override public void update(String source, JSONObject previous, JSONObject entry) { pending.put(source, entry); }
 	}
 
-	/** Install staged changes after any required atomic file replacement. */
-	private void commit(Map<String, JSONObject> pending) throws IOException {
-		if (file == null) {
-			pending.forEach(publications::put);
-			return;
-		}
-		JSONObject next = new JSONObject(publications.toString());
-		pending.forEach(next::put);
+	/** Write state to the file, if there is one, replacing it atomically. */
+	private void save(JSONObject state) throws IOException {
+		if (file == null) return;
 		Path temporary = Files.createTempFile(file.getParent(), "multilist-", ".tmp");
 		try {
 			try (FileChannel out = FileChannel.open(temporary, StandardOpenOption.WRITE)) {
-				ByteBuffer bytes = ByteBuffer.wrap(next.toString().getBytes(StandardCharsets.UTF_8));
+				ByteBuffer bytes = ByteBuffer.wrap(state.toString().getBytes(StandardCharsets.UTF_8));
 				while (bytes.hasRemaining()) out.write(bytes);
 				out.force(true);
 			}
 			Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-			publications = next;
 		} finally {
 			Files.deleteIfExists(temporary);
 		}

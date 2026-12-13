@@ -1,0 +1,211 @@
+package edu.cornell.cs.multilist.sharing;
+
+import edu.cornell.cs.multilist.app.KeyStore;
+import edu.cornell.cs.multilist.app.Workspace;
+import edu.cornell.cs.multilist.model.Item;
+import edu.cornell.cs.multilist.model.Sharing.Checkoff;
+import edu.cornell.cs.multilist.model.Sharing.Snapshot;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Checklists that share items through the server's global store: one published inside another,
+ * edits and completion seen through either link, and one-shot retirement across links.
+ */
+final class GlobalStoreTest {
+	private GlobalStoreTest() {}
+
+	private static final class Keys implements KeyStore {
+		final Map<String, String> keys = new HashMap<>();
+		@Override public String key(String origin) { return keys.get(origin); }
+		@Override public void saveKey(String origin, String key) { keys.put(origin, key); }
+	}
+
+	/** Run the scenarios against the server at origin, whose publishing key is key. */
+	static void run(String origin, String key) throws Exception {
+		publishAroundASharedChecklist(origin, key);
+		completeThroughAnotherLink(origin, key);
+		retireAOneShotWithAChildElsewhere(origin, key);
+		rejectUnreachableNewItems(origin, key);
+		System.out.println("Checklists shared items through the global store.");
+	}
+
+	/** A private checklist containing a shared one publishes, and edits show through both links. */
+	private static void publishAroundASharedChecklist(String origin, String key) throws Exception {
+		Workspace author = Workspace.Companion.load(null, new Keys());
+		author.newItem(false, "Gear");
+		Item gear = child(author, "Gear");
+		author.open(gear);
+		author.newItem(false, "Tent");
+		author.newItem(false, "Stakes");
+		Workspace.Publish gearPublication = author.publish(origin, key);
+		finish(gearPublication);
+		author.up();
+		author.newItem(false, "Trip");
+		Item trip = child(author, "Trip");
+		author.toggleSelected(gear);
+		author.open(trip);
+		author.paste();
+		author.clearSelection();
+		author.newItem(false, "Tickets");
+		Workspace.Publish tripPublication = author.publish(origin, key);
+		finish(tripPublication);
+		assert author.isShared(trip) && child(author, "Gear") == gear;
+
+		Snapshot fromTrip = SharingClient.fetch(tripPublication.link);
+		assert names(fromTrip).equals(java.util.Set.of("Trip", "Tickets", "Gear", "Tent", "Stakes")) : names(fromTrip);
+		Snapshot fromGear = SharingClient.fetch(gearPublication.link);
+		assert names(fromGear).equals(java.util.Set.of("Gear", "Tent", "Stakes")) : "The Gear link does not reach Trip.";
+
+		// A reader of Trip checks off an item of Gear; the author sees it through both subscriptions.
+		sync(author);
+		String gearCursor = author.getModel().sharing().publishedRoot(gear).cursor();
+		assert gearCursor != null;
+		Workspace reader = Workspace.Companion.load(null, new Keys());
+		finish(reader.attach(tripPublication.link));
+		reader.open(child(reader, "Gear"));
+		reader.tap(child(reader, "Tent"));
+		sync(reader);
+		sync(author);
+		assert find(gear, "Tent").isComplete();
+		// The Gear link's sync after the change through the Trip link is a delta with Tent's new record.
+		JSONObject delta = SharingClient.sync(gearPublication.link, List.of(), null, gearCursor).optJSONObject("delta");
+		assert delta != null && records(delta).contains(find(gear, "Tent").id()) : "The delta through Gear includes Tent.";
+	}
+
+	/** Completion reaches a parent seen only through another link, and the reply does not reveal that parent. */
+	private static void completeThroughAnotherLink(String origin, String key) throws Exception {
+		Workspace author = Workspace.Companion.load(null, new Keys());
+		author.newItem(false, "Gear");
+		Item gear = child(author, "Gear");
+		author.open(gear);
+		author.newItem(false, "Tent");
+		Workspace.Publish gearPublication = author.publish(origin, key);
+		finish(gearPublication);
+		author.up();
+		author.newItem(false, "Trip");
+		Item trip = child(author, "Trip");
+		author.toggleSelected(gear);
+		author.open(trip);
+		author.paste();
+		author.clearSelection();
+		Workspace.Publish tripPublication = author.publish(origin, key);
+		finish(tripPublication);
+		assert !SharingClient.fetch(tripPublication.link).items.get(trip.id()).isComplete();
+
+		Checkoff tent = Checkoff.complete(UUID.randomUUID().toString(), find(gear, "Tent").id());
+		JSONObject reply = SharingClient.sync(gearPublication.link, List.of(tent), null);
+		JSONArray effects = reply.getJSONArray("outcomes").getJSONObject(0).getJSONArray("effects");
+		for (int i = 0; i < effects.length(); i++) {
+			assert !effects.getJSONObject(i).getString("itemId").equals(trip.id()) : "The Gear link revealed Trip.";
+		}
+		assert SharingClient.fetch(tripPublication.link).items.get(trip.id()).isComplete();
+	}
+
+	/** A completed one-shot retires when its child stays reachable through another link, and is announced to the links that saw it. */
+	private static void retireAOneShotWithAChildElsewhere(String origin, String key) throws Exception {
+		Workspace author = Workspace.Companion.load(null, new Keys());
+		author.newItem(false, "Errands");
+		Item errands = child(author, "Errands");
+		author.open(errands);
+		author.newItem(true, "Post office");
+		Item postOffice = child(author, "Post office");
+		author.open(postOffice);
+		author.newItem(false, "Stamps");
+		Item stamps = child(author, "Stamps");
+		author.tap(stamps);
+		author.up();
+		Workspace.Publish publication = author.publish(origin, key);
+		finish(publication);
+		Checkoff early = Checkoff.complete(UUID.randomUUID().toString(), postOffice.id());
+		JSONObject first = SharingClient.sync(publication.link, List.of(early), key);
+		assert oneShotStatus(first).equals("wouldOrphan") : "Without another link, Stamps would be lost.";
+
+		String stampsLink = SharingProtocol.link(origin, stamps.id());
+		SharingClient.fetch(stampsLink);
+		Checkoff retry = Checkoff.complete(UUID.randomUUID().toString(), postOffice.id());
+		JSONObject second = SharingClient.sync(publication.link, List.of(retry), key);
+		assert oneShotStatus(second).equals("accepted");
+		Snapshot after = SharingClient.fetch(publication.link);
+		assert !after.items.containsKey(postOffice.id()) && after.retiredItems.contains(postOffice.id());
+		assert SharingClient.fetch(stampsLink).items.containsKey(stamps.id());
+	}
+
+	/** New items that the root of a publication does not reach are refused. */
+	private static void rejectUnreachableNewItems(String origin, String key) throws Exception {
+		Workspace author = Workspace.Companion.load(null, new Keys());
+		author.newItem(false, "Shared");
+		Item shared = child(author, "Shared");
+		author.open(shared);
+		finish(author.publish(origin, key));
+		String root = UUID.randomUUID().toString(), orphan = UUID.randomUUID().toString();
+		// The body claims the new item under the shared item, whose stored links the server keeps.
+		JSONObject body = new JSONObject().put("root", root).put("items", new JSONArray()
+				.put(record(root, "Container", new JSONArray().put(link(shared.id()))))
+				.put(record(shared.id(), "Shared", new JSONArray().put(link(orphan))))
+				.put(record(orphan, "Orphan", new JSONArray())));
+		SharingClient.Response response = SharingClient.send(new HttpRequest("PUT", SharingProtocol.link(origin, root), key,
+				body.toString()));
+		assert response.status == 409 : response.status + " " + response.body;
+	}
+
+	private static JSONObject record(String id, String name, JSONArray children) {
+		return new JSONObject().put("id", id).put("name", name).put("note", "").put("due", JSONObject.NULL)
+				.put("oneShot", false).put("completed", false).put("completionIds", new JSONArray())
+				.put("version", id).put("children", children);
+	}
+
+	private static JSONObject link(String child) {
+		return new JSONObject().put("itemId", child).put("id", UUID.randomUUID().toString());
+	}
+
+	private static String oneShotStatus(JSONObject reply) {
+		JSONArray effects = reply.getJSONArray("outcomes").getJSONObject(0).getJSONArray("effects");
+		for (int i = 0; i < effects.length(); i++) {
+			JSONObject effect = effects.getJSONObject(i);
+			if (effect.getString("type").equals("oneShotRemoval")) return effect.getString("status");
+		}
+		throw new AssertionError("No one-shot removal effect: " + reply);
+	}
+
+	private static java.util.Set<String> records(JSONObject delta) {
+		java.util.Set<String> ids = new java.util.HashSet<>();
+		JSONArray items = delta.getJSONArray("items");
+		for (int i = 0; i < items.length(); i++) ids.add(items.getJSONObject(i).getString("id"));
+		return ids;
+	}
+
+	private static java.util.Set<String> names(Snapshot snapshot) {
+		java.util.Set<String> names = new java.util.HashSet<>();
+		for (Item item : snapshot.items.values()) names.add(item.name());
+		return names;
+	}
+
+	private static Item child(Workspace workspace, String name) {
+		return find(workspace.getPosition().current(), name);
+	}
+
+	private static Item find(Item parent, String name) {
+		for (Item item : parent) if (item.name().equals(name)) return item;
+		throw new AssertionError("Missing " + name);
+	}
+
+	private static void finish(Workspace.Exchange exchange) throws Exception {
+		SharingClient.Response response = SharingClient.send(exchange.request);
+		exchange.finish(response.status, response.body);
+	}
+
+	private static void sync(Workspace workspace) throws Exception {
+		SyncRun run = workspace.startSync(true, 0);
+		for (HttpRequest request = run.next(); request != null; request = run.next()) {
+			SharingClient.Response response = SharingClient.send(request);
+			run.receive(response.status, response.body);
+		}
+		SyncReport report = workspace.finishSync(run);
+		assert report.warning(true) == null : report.warning(true);
+	}
+}

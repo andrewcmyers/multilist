@@ -59,7 +59,6 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 	private final boolean mysql;
 	private final String key = id();
 	private final List<CompletionRetry> retries = new ArrayList<>();
-	private final List<String> mysqlFixtures = new ArrayList<>();
 	private String separatelyPublished, separatelyPublishedTask;
 	private String origin;
 
@@ -157,6 +156,8 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 			publishSharedChild();
 			keepChildShareAfterOneShotCleanup();
 			PublishedStateConvergenceTest.branchMovesAndLostReply(this);
+			WorkspaceSyncTest.run(origin, key);
+			GlobalStoreTest.run(origin, key);
 			if (mysql) concurrentAliasWrites();
 			interrupted = checkExpiredCursor();
 		} finally {
@@ -188,20 +189,23 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 		System.out.println("The server status page is reachable without a checklist URL.");
 	}
 
-	/** Both share URLs address the same item, and the child URL grants access only to its subtree. */
+	/** Both share URLs address the same item, and the child URL grants access only to what the child reaches. */
 	private void publishSharedChild() throws Exception {
 		Item root = new Item(), branch = openChild("Kit", root), task = openChild("Map", branch);
 		Item sibling = new Item("Private to the larger share", root);
 		root.applySharedCompleted(false);
 		Fixture parent = new Fixture(root);
 		String childUrl = SharingClient.link(origin, branch.id());
+		// An item's ID is the capability for it: its link works without being published.
+		Snapshot fetched = SharingClient.fetch(childUrl);
 		try {
-			SharingClient.fetch(childUrl);
-			throw new AssertionError("An unregistered child URL was accessible.");
+			SharingClient.fetch(SharingClient.link(origin, id()));
+			throw new AssertionError("An unknown item was accessible.");
 		} catch (SharingClient.ChecklistUnavailable expected) {
-			// The child UUID exists, but has not been registered as a share.
+			// The server has no such item.
 		}
 		Snapshot direct = SharingClient.publishExisting(childUrl, key);
+		assert Wire.snapshot(fetched).similar(Wire.snapshot(direct));
 		assert direct.root.equals(branch.id());
 		assert direct.items.keySet().equals(Set.of(branch.id(), task.id()));
 		assert !direct.items.get(branch.id()).parents().iterator().hasNext();
@@ -251,9 +255,14 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 
 		SyncEdit hidden = SyncEdit.due(id(), sibling.id(), null, due.afterDue);
 		b.send(List.of(hidden)).status(hidden, "conflict");
-		SyncEdit hiddenLink = SyncEdit.add(id(), branch.id(), sibling.id(), id());
-		b.send(List.of(hiddenLink)).status(hiddenLink, "conflict");
 		assert SyncEdit.dueOf(parent.server().items.get(sibling.id())) == null;
+		// Naming an item's ID is the capability to attach it, even where the link does not reach it.
+		SyncEdit attachSibling = SyncEdit.add(id(), branch.id(), sibling.id(), id());
+		b.send(List.of(attachSibling)).status(attachSibling, "accepted");
+		assert SharingClient.fetch(childUrl).items.containsKey(sibling.id());
+		SyncEdit detachSibling = SyncEdit.remove(id(), branch.id(), attachSibling.linkId);
+		b.send(List.of(detachSibling)).status(detachSibling, "accepted");
+		assert !SharingClient.fetch(childUrl).items.containsKey(sibling.id());
 
 		assert b.sharing.checkOff(b.get(task), true);
 		Action checkoff = b.subscription.pending().get(0);
@@ -463,7 +472,6 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 			this.root = root.id();
 			link = SharingClient.link(origin, this.root);
 			SharingClient.publish(link, key, new Sharing().preparePublish(root).snapshot);
-			if (mysql) mysqlFixtures.add(this.root);
 			a = openAt(rootA);
 			b = openAt(rootB);
 		}
@@ -737,21 +745,19 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 	private void assertDetachedCreation(String source, SyncEdit create, boolean expected) throws Exception {
 		if (mysql) {
 			try (Connection db = mysqlConnection(); PreparedStatement check = db.prepareStatement(
-					"SELECT EXISTS(SELECT 1 FROM items WHERE source_id = ? AND item_id = ?), "
-					+ "EXISTS(SELECT 1 FROM child_links WHERE source_id = ? AND link_id = ?)")) {
-				check.setString(1, source);
-				check.setString(2, create.itemId);
-				check.setString(3, source);
-				check.setString(4, create.linkId);
+					"SELECT EXISTS(SELECT 1 FROM store_items WHERE item_id = ?), "
+					+ "EXISTS(SELECT 1 FROM store_links WHERE link_id = ?)")) {
+				check.setString(1, create.itemId);
+				check.setString(2, create.linkId);
 				try (ResultSet rows = check.executeQuery()) {
 					assert rows.next() && rows.getBoolean(1) == expected && rows.getBoolean(2) == expected;
 				}
 			}
 		} else {
-			JSONObject entry = new JSONObject(Files.readString(state)).getJSONObject(source);
-			Snapshot stored = Wire.storedGraph(entry.getJSONObject("graph"));
+			JSONObject saved = new JSONObject(Files.readString(state));
+			WireJson.ItemStore stored = Wire.itemStore(saved.getJSONObject("graph"));
 			assert stored.items.containsKey(create.itemId) == expected;
-			assert SyncEdit.hasLink(stored, create.linkId) == expected;
+			assert SyncEdit.hasLink(new Snapshot(source, stored.items, stored.versions), create.linkId) == expected;
 		}
 	}
 
@@ -881,35 +887,41 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 	private void pruneCompletionReceipts() throws Exception {
 		if (mysql) {
 			try (Connection db = mysqlConnection(); PreparedStatement delete = db.prepareStatement(
-					"DELETE FROM action_receipts WHERE source_id = ? AND op_id = ?")) {
+					"DELETE FROM store_receipts WHERE op_id = ?")) {
 				for (CompletionRetry retry : retries) {
-					delete.setString(1, retry.root);
-					delete.setString(2, retry.action.opId());
+					delete.setString(1, retry.action.opId());
 					assert delete.executeUpdate() == 1;
 				}
 			}
 		} else {
-			JSONObject publications = new JSONObject(Files.readString(state));
-			for (CompletionRetry retry : retries) publications.getJSONObject(retry.root).put("receipts", new JSONArray());
-			Files.writeString(state, publications.toString());
+			JSONObject saved = new JSONObject(Files.readString(state));
+			Set<String> pruned = new HashSet<>();
+			for (CompletionRetry retry : retries) pruned.add(retry.action.opId());
+			JSONArray kept = new JSONArray();
+			JSONArray receipts = saved.getJSONArray("receipts");
+			for (int i = 0; i < receipts.length(); i++) {
+				if (!pruned.remove(receipts.getJSONObject(i).getString("opId"))) kept.put(receipts.getJSONObject(i));
+			}
+			assert pruned.isEmpty();
+			Files.writeString(state, saved.put("receipts", kept).toString());
 		}
 	}
 
 	/** Require a dedicated empty database and check the installed link indexes. */
 	private static void checkMySqlSchema() throws SQLException {
-		try (Connection db = mysqlConnection(); PreparedStatement count = db.prepareStatement("SELECT COUNT(*) FROM graphs");
+		try (Connection db = mysqlConnection(); PreparedStatement count = db.prepareStatement("SELECT COUNT(*) FROM store_items");
 				ResultSet rows = count.executeQuery()) {
 			rows.next();
 			if (rows.getInt(1) != 0) throw new AssertionError("Use an empty MySQL test database.");
 			Map<String, List<String>> indexes = new LinkedHashMap<>();
-			try (ResultSet info = db.getMetaData().getIndexInfo(db.getCatalog(), null, "child_links", false, false)) {
+			try (ResultSet info = db.getMetaData().getIndexInfo(db.getCatalog(), null, "store_links", false, false)) {
 				while (info.next()) {
 					if (info.getString("COLUMN_NAME") != null) indexes.computeIfAbsent(info.getString("INDEX_NAME"),
 							name -> new ArrayList<>()).add(info.getString("COLUMN_NAME"));
 				}
 			}
-			assert indexes.get("links_by_parent").equals(List.of("source_id", "parent_id", "position_no")) : indexes;
-			assert indexes.get("links_by_child").equals(List.of("source_id", "child_id")) : indexes;
+			assert indexes.get("links_by_parent").equals(List.of("parent_id", "position_no")) : indexes;
+			assert indexes.get("links_by_child").equals(List.of("child_id")) : indexes;
 			System.out.println("MySQL has both child-link traversal indexes.");
 		}
 	}
@@ -918,29 +930,17 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 		return mysqlConnector.connect();
 	}
 
-	/** Remove this suite's MySQL fixtures after the server stops, in foreign-key order. */
+	/** Empty the MySQL test database after the server stops, in foreign-key order. */
 	@Override public void close() throws SQLException {
-		if (mysqlFixtures.isEmpty()) return;
-		List<String> deletes = List.of(
-				"DELETE FROM retirement_visibility WHERE item_id IN (SELECT item_id FROM items WHERE source_id = ?)",
-				"DELETE FROM completion_ids WHERE item_id IN (SELECT item_id FROM items WHERE source_id = ?)",
-				"DELETE FROM action_receipts WHERE source_id = ?",
-				"DELETE FROM sync_changes WHERE source_id = ?",
-				"DELETE FROM retired_links WHERE source_id = ?",
-				"DELETE FROM child_links WHERE source_id = ?",
-				"DELETE FROM published_roots WHERE source_id = ?",
-				"DELETE FROM items WHERE source_id = ?",
-				"DELETE FROM graphs WHERE source_id = ?");
+		if (!mysql) return;
+		List<String> tables = List.of("store_receipts", "store_retirement_visibility", "store_completion_ids",
+				"store_links", "store_entry_points", "store_journal", "store_retired_links", "store_items", "store_state");
 		try (Connection db = mysqlConnection()) {
 			db.setAutoCommit(false);
 			try {
-				for (String sql : deletes) {
-					try (PreparedStatement delete = db.prepareStatement(sql)) {
-						for (String source : mysqlFixtures) {
-							delete.setString(1, source);
-							delete.addBatch();
-						}
-						delete.executeBatch();
+				for (String table : tables) {
+					try (PreparedStatement delete = db.prepareStatement("DELETE FROM " + table)) {
+						delete.executeUpdate();
 					}
 				}
 				db.commit();

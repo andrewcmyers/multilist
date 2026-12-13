@@ -1,0 +1,146 @@
+package edu.cornell.cs.multilist.sharing
+
+import edu.cornell.cs.multilist.model.Item
+import edu.cornell.cs.multilist.model.Sharing
+import edu.cornell.cs.multilist.model.Sharing.Snapshot
+import edu.cornell.cs.multilist.model.Sharing.Subscription
+import edu.cornell.cs.multilist.model.Sharing.SyncBatch
+import kotlin.jvm.JvmField
+import kotlinx.serialization.json.JsonObject
+
+/**
+ * One round of syncing: the requests for planned sync batches, sent one at a time in order, and
+ * the results, applied together at the end. The caller sends each request from [next] and reports
+ * the outcome with [receive] or [fail], then calls [finish]. Sending stops after a batch with
+ * pending actions fails, so that later actions are not sent before earlier ones. The requests
+ * can be sent on another thread, but [finish] must run where the model is used.
+ */
+class SyncRun(batches: List<SyncBatch>, private val key: String?) {
+    private val batches = ArrayList(batches)
+    private val updates = ArrayList<Update>()
+    private var stopped = false
+
+    /** The result of one batch: the server's snapshot and receipts, or how it failed. */
+    private class Update(val subscription: Subscription) {
+        val outcomes = LinkedHashMap<String, String>()
+        var snapshot: Snapshot? = null
+        var cursor: String? = null
+        var unavailable = false
+        var conflict = false
+        var failed = false
+    }
+
+    /** Return the next request to send, or null if the run is complete. */
+    fun next(): HttpRequest? {
+        if (stopped || updates.size == batches.size) return null
+        val batch = batches[updates.size]
+        return SharingProtocol.sync(batch.subscription.url, batch.actions(), key, batch.cursor)
+    }
+
+    /** Record the response, with HTTP status [status] and body [body], to the request from [next]. */
+    fun receive(status: Int, body: String) {
+        val batch = batches[updates.size]
+        val update = Update(batch.subscription)
+        updates.add(update)
+        try {
+            read(batch, update, SharingProtocol.response(status, body))
+        } catch (e: ChecklistUnavailable) {
+            update.unavailable = true
+        } catch (e: SharingException) {
+            failed(batch, update)
+        } catch (e: JsonFormatException) {
+            failed(batch, update)
+        }
+    }
+
+    /** Record that the request from [next] could not be sent or its response could not be read. */
+    fun fail() {
+        val batch = batches[updates.size]
+        val update = Update(batch.subscription)
+        updates.add(update)
+        failed(batch, update)
+    }
+
+    private fun failed(batch: SyncBatch, update: Update) {
+        update.failed = true
+        update.outcomes.clear()
+        update.snapshot = null
+        if (batch.actions().isNotEmpty()) stopped = true
+    }
+
+    /** Read the snapshot, cursor, and one receipt for each action of [batch] from [response]. */
+    private fun read(batch: SyncBatch, update: Update, response: JsonObject) {
+        update.snapshot = WireJson.download(response, batch.baseline)
+        update.cursor = WireJson.id(response.str("cursor"))
+        val expected = HashSet<String>()
+        for (operation in batch.actions()) expected.add(operation.opId())
+        for (element in response.arr("outcomes")) {
+            val outcome = element.asObject()
+            val id = outcome.str("opId")
+            val status = outcome.str("status")
+            if (!expected.remove(id)) throw JsonFormatException("Invalid sync receipt.")
+            when (status) {
+                "accepted" -> {}
+                "removed", "forbidden", "conflict" -> update.conflict = true
+                else -> throw JsonFormatException("Invalid sync status.")
+            }
+            update.outcomes[id] = status
+        }
+        if (expected.isNotEmpty()) throw JsonFormatException("Missing sync receipts.")
+    }
+
+    /**
+     * Apply the results to [sharing], whose subscriptions are attached under [localRoot]: install
+     * the snapshots and receipts, stop following checklists the server no longer has, and drop
+     * subscriptions that are no longer reachable. Return what happened.
+     */
+    fun finish(sharing: Sharing, localRoot: Item): SyncReport {
+        var changed = false
+        var unavailable = false
+        var conflict = false
+        var error: String? = null
+        for (update in updates) {
+            if (!sharing.isSubscribed(update.subscription)) continue
+            if (update.unavailable) {
+                unavailable = unavailable or sharing.forget(update.subscription)
+                changed = true
+            } else if (update.failed) {
+                error = "Could not sync. Pending edits are saved on this device."
+            } else {
+                try {
+                    changed = changed or sharing.acceptSync(
+                        localRoot, update.subscription, update.snapshot!!, update.outcomes, update.cursor,
+                    )
+                    conflict = conflict or update.conflict
+                } catch (e: Item.Warning) {
+                    error = e.message
+                }
+            }
+        }
+        if (changed) sharing.pruneDetached(localRoot)
+        return SyncReport(changed, conflict, unavailable, error)
+    }
+}
+
+/** What a [SyncRun] did. */
+class SyncReport(
+    /** Whether the local checklists changed. */
+    @JvmField val changed: Boolean,
+    /** Whether the server rejected some of the pending edits, which were kept as drafts. */
+    @JvmField val conflict: Boolean,
+    /** Whether a checklist the server no longer has was dropped. Its local copy remains. */
+    @JvmField val unavailable: Boolean,
+    /** A description of a failure, or null if there was none. */
+    @JvmField val error: String?,
+) {
+    /** Return a warning to show the user, or null if there is none. [manual] is whether the user asked for the sync. */
+    fun warning(manual: Boolean): String? = when {
+        conflict -> "Some shared edits were rejected. Review saved edits from the menu."
+        manual && error != null -> error
+        manual && unavailable -> "A shared checklist is unavailable. Its local copy was kept."
+        else -> null
+    }
+
+    /** Return a brief confirmation to show the user, or null if there is none. [manual] is whether the user asked for the sync. */
+    fun notice(manual: Boolean): String? = if (manual && warning(manual) == null) "Shared checklists synced." else null
+}

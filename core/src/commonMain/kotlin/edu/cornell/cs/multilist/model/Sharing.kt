@@ -94,6 +94,8 @@ class Sharing : JavaSerializable {
         /** The graph to publish. */
         @JvmField val snapshot: Snapshot,
         internal val items: MutableMap<String, Item>,
+        /** The IDs of the items that are already shared, which the server keeps as they are. */
+        internal val referenced: Set<String>,
     )
 
     /** One subscribed root and its local views of the published items. */
@@ -307,13 +309,20 @@ class Sharing : JavaSerializable {
     fun hasPending(): Boolean = subscriptions.values.any { it.refreshRequired || !it.pending.isEmpty() }
 
     /**
-     * Prepare to publish [root] and its descendants, capturing only their outgoing links.
-     * Throws Warning if any of them is already shared.
+     * Prepare to publish [root], which must be private, and its descendants, capturing only their
+     * outgoing links. Descendants that are already shared are included as they are known here;
+     * the server keeps its own copies of them. Throws Warning if [root] is shared, or if it contains
+     * shared items while edits are waiting to be sent, which the server must see first.
      */
     @Throws(Item.Warning::class)
     fun preparePublish(root: Item): Publication {
+        if (subscription(root) != null) throw Item.Warning("This checklist is already shared.")
         val items = LinkedHashMap<String, Item>()
-        collect(root, items)
+        val referenced = LinkedHashSet<String>()
+        collect(root, items, referenced)
+        if (referenced.isNotEmpty() && hasPending()) {
+            throw Item.Warning("Sync the shared checklists in this checklist before publishing it.")
+        }
         val detached = LinkedHashMap<String, Item>()
         val versions = LinkedHashMap<String, String>()
         for (item in items.values) {
@@ -321,7 +330,8 @@ class Sharing : JavaSerializable {
             copyFields(item, copy)
             copy.setRemoveOnFulfill(item.removeWhenComplete())
             detached[copy.id()] = copy
-            versions[copy.id()] = copy.id()
+            val known = if (item.id() in referenced) subscription(item)!!.versions[item.id()] else null
+            versions[copy.id()] = known ?: copy.id()
         }
         for (item in items.values) {
             val copy = detached[item.id()]!!
@@ -329,15 +339,15 @@ class Sharing : JavaSerializable {
                 for (id in item.linkIds(child)) copy.addSharedKid(detached[child.id()]!!, id)
             }
         }
-        return Publication(Snapshot(root.id(), detached, versions), items)
+        return Publication(Snapshot(root.id(), detached, versions), items, referenced)
     }
 
-    /** Collect the publishable items reachable through child links. */
-    private fun collect(item: Item, items: MutableMap<String, Item>) {
+    /** Collect the items reachable through child links, adding the IDs of those already shared to [referenced]. */
+    private fun collect(item: Item, items: MutableMap<String, Item>, referenced: MutableSet<String>) {
         if (items.containsKey(item.id())) return
-        if (subscription(item) != null) throw Item.Warning("This checklist contains items that are already shared.")
+        if (subscription(item) != null) referenced.add(item.id())
         items[item.id()] = item
-        for (child in item.orderedKids()) collect(child, items)
+        for (child in item.orderedKids()) collect(child, items, referenced)
     }
 
     /**
@@ -348,11 +358,12 @@ class Sharing : JavaSerializable {
     fun acceptPublication(url: String, local: Publication, snapshot: Snapshot) {
         checkServer(originOf(url))
         checkRoot(url, snapshot)
-        if (local.snapshot.root != snapshot.root || local.snapshot.items.keys != snapshot.items.keys) {
-            throw Item.Warning("The published checklist differs from the local draft. Open its shared URL to attach it.")
-        }
-        for (item in snapshot.items.values) {
-            val draft = local.snapshot.items[item.id()]!!
+        val differs = "The published checklist differs from the local draft. Open its shared URL to attach it."
+        if (local.snapshot.root != snapshot.root) throw Item.Warning(differs)
+        if (local.referenced.isEmpty() && local.snapshot.items.keys != snapshot.items.keys) throw Item.Warning(differs)
+        for (draft in local.snapshot.items.values) {
+            if (draft.id() in local.referenced) continue
+            val item = snapshot.items[draft.id()] ?: throw Item.Warning(differs)
             if (item.removeWhenComplete() != draft.removeWhenComplete() || !sameChildLinks(item, draft)) {
                 throw Item.Warning("The published checklist has different child links. Open its shared URL to attach it.")
             }
@@ -360,6 +371,11 @@ class Sharing : JavaSerializable {
         val subscription = Subscription(url, local.items)
         subscriptions[url] = subscription
         confirmedHome = originOf(url)
+        if (local.referenced.isNotEmpty()) {
+            // The server's copies of the shared items may be newer than the ones published.
+            acceptSync(null, subscription, snapshot, emptyMap())
+            return
+        }
         copyConfirmedFields(subscription, snapshot)
         for (item in subscription.items.values) refreshParents(item, true)
     }
@@ -370,9 +386,11 @@ class Sharing : JavaSerializable {
 
     /**
      * Open the publication at [url], whose server copy is [snapshot], sharing existing item
-     * instances and keeping private attachments under [localRoot]. Return the local instance of its
-     * root. Throws Warning if the server is not this device's server, the snapshot is for another
-     * root or empty, or an item changed type.
+     * instances and keeping private attachments under [localRoot]. Items already here, whether
+     * shared or private copies under [localRoot] of a checklist this device stopped following,
+     * are kept as the same instances. Return the local instance of its root. Throws Warning if the
+     * server is not this device's server, the snapshot is for another root or empty, or an item
+     * changed type.
      */
     @Throws(Item.Warning::class)
     fun open(localRoot: Item?, url: String, snapshot: Snapshot): Item? {
@@ -382,9 +400,10 @@ class Sharing : JavaSerializable {
         subscriptions[url]?.let { return it.items[snapshot.root] }
 
         val items = LinkedHashMap(snapshot.items)
+        val local = localRoot?.reachableItems()?.associateBy { it.id() } ?: emptyMap()
         var overlaps = false
         for (incoming in snapshot.items.values) {
-            val existingItem = knownItem(incoming.id()) ?: continue
+            val existingItem = knownItem(incoming.id()) ?: local[incoming.id()] ?: continue
             if (existingItem.removeWhenComplete() != incoming.removeWhenComplete()) {
                 throw Item.Warning("An item type changed on the server.")
             }

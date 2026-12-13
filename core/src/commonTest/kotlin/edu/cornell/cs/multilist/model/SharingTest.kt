@@ -378,6 +378,67 @@ class SharingTest {
         assertTrue(restoredPending.completed)
     }
 
+    /**
+     * A private checklist containing a shared one publishes with the shared items as references,
+     * and takes the server's copies of them, which may be newer.
+     */
+    @Test
+    fun publishAChecklistContainingASharedOne() {
+        val model = Model(Item())
+        val sharing = model.sharing()
+        val gear = Item("Gear", model.root)
+        val tent = Item("Tent", gear)
+        gear.applySharedCompleted(false)
+        tent.applySharedCompleted(false)
+        val gearPublication = sharing.preparePublish(gear)
+        sharing.acceptPublication(url(gear), gearPublication, WireJson.snapshot(WireJson.snapshot(gearPublication.snapshot)))
+
+        val trip = Item("Trip", model.root)
+        trip.addKid(gear)
+        val tickets = Item("Tickets", trip)
+        val tripPublication = sharing.preparePublish(trip)
+        assertEquals(setOf(trip.id(), tickets.id(), gear.id(), tent.id()), tripPublication.snapshot.items.keys)
+        val server = WireJson.snapshot(WireJson.snapshot(tripPublication.snapshot))
+        server.items[gear.id()]!!.setName("Camping gear")
+        sharing.acceptPublication(url(trip), tripPublication, server)
+        val tripShare = sharing.publishedRoot(trip)!!
+        assertTrue(tripShare.knows(trip) && tripShare.knows(tickets) && tripShare.knows(gear) && tripShare.knows(tent))
+        assertSame(gear, sharing.publishedRoot(gear)!!.items[gear.id()])
+        assertEquals("Camping gear", gear.name())
+        assertFailsWith<Item.Warning> { sharing.preparePublish(gear) }
+
+        // Edits waiting to be sent must reach the server before a checklist referring to them is published.
+        val packing = Item("Packing", model.root)
+        packing.addKid(tent)
+        assertTrue(sharing.checkOff(tent, true))
+        assertFailsWith<Item.Warning> { sharing.preparePublish(packing) }
+    }
+
+    /** Opening a link whose checklist this device stopped following adopts the local copy instead of duplicating its items. */
+    @Test
+    fun reopenAChecklistThatWasUnavailable() {
+        val list = Item("Errands", Item())
+        val stamps = Item("Stamps", list)
+        list.applySharedCompleted(false)
+        stamps.applySharedCompleted(false)
+        val published = Sharing().preparePublish(list).snapshot
+        val model = Model(Item())
+        val sharing = model.sharing()
+        val shared = sharing.open(model.root, url(list), WireJson.snapshot(WireJson.snapshot(published)))!!
+        sharing.attach(model.root, shared)
+        // The server no longer has the checklist, so the device keeps it as a private copy.
+        assertTrue(sharing.forget(sharing.subscription(shared)!!))
+        assertNull(sharing.subscription(shared))
+
+        val reopened = sharing.open(model.root, url(list), WireJson.snapshot(WireJson.snapshot(published)))!!
+        assertSame(shared, reopened)
+        sharing.attach(model.root, reopened)
+        assertEquals(1, model.root.numKids())
+        assertSame(sharing.subscription(shared), sharing.subscription(shared.first()))
+        val restored = restart(model)
+        assertEquals(listOf("Stamps"), restored.root.first().map { it.name() })
+    }
+
     /** Return the publication URL of an item. */
     private fun url(root: Item): String = "https://example.com/multilist/" + root.id()
 }

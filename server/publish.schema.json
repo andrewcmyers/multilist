@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "MultiLists publish request",
-  "description": "Canonical JSON request body for PUT /multilist/{root}, authorized with the publishing key. An empty object registers an already-shared item as a root. A new publication supplies one acyclic graph whose items are all reachable from the root. Item IDs and link IDs are unique within their respective sets. The regular server allows 500 items, 3,000 links, and a 512 KiB request. Local debug mode allows 2,000 items, 12,000 links, and a 2 MiB request.",
+  "description": "Canonical JSON request body for PUT /multilist/{root}, authorized with the publishing key. If the server already has the root, it stores nothing and returns the root's snapshot; an empty object asks for only that. Otherwise the body supplies one acyclic graph whose items are all reachable from the root. Records of items the server already has are references: the server keeps its own copies and links, and links from new items attach to them. New items must all be reachable from the root through new items and their links. Item IDs and link IDs are unique within their respective sets, and new link IDs are unique on the server. The regular server allows 500 items, 3,000 links, and a 512 KiB stored checklist, counting everything the root reaches. Local debug mode allows 2,000 items, 12,000 links, and 2 MiB.",
   "type": "object",
   "oneOf": [
     { "maxProperties": 0 },
@@ -11,7 +11,7 @@
   "properties": {
     "root": {
       "$ref": "#/$defs/uuid",
-      "description": "UUID of the published root. It must match the UUID in the request URL and identify an item in items. The server requires the root to have zero incoming links."
+      "description": "UUID of the published root. It must match the UUID in the request URL and identify an item in items that has no incoming link in this body."
     },
     "items": {
       "type": "array",
@@ -67,7 +67,7 @@
         },
         "version": {
           "$ref": "#/$defs/uuid",
-          "description": "Changes when the server edits this item, its child links, or its completion. For a new publication, set it to this item's id."
+          "description": "Changes when the server edits this item, its child links, or its completion. For a new item, set it to this item's id."
         },
         "children": {
           "type": "array",

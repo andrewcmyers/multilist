@@ -11,13 +11,18 @@ kotlin {
             jvmTarget = JvmTarget.JVM_1_8
         }
     }
-    // The web client. The tests run in Node.js.
+    // The web client: an ES module with TypeScript definitions, which the page loads. The tests
+    // run in Node.js.
     js {
         nodejs()
+        useEsModules()
+        binaries.library()
+        generateTypeScriptDefinitions()
     }
     sourceSets {
         commonMain.dependencies {
-            implementation(libs.kotlinx.serialization.json)
+            // Part of the core's API: the JSON codecs take and return its JSON values.
+            api(libs.kotlinx.serialization.json)
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
@@ -56,6 +61,22 @@ val testFixtures by tasks.registering {
 
 kotlin.sourceSets.commonTest {
     kotlin.srcDir(testFixtures)
+}
+
+// Uses the built JavaScript library through its exported API, as the web page does.
+val jsLibraryTest by tasks.registering(Exec::class) {
+    group = "verification"
+    description = "Runs src/jsLibraryTest against the production JavaScript library."
+    dependsOn("jsNodeProductionLibraryDistribution")
+    val script = file("src/jsLibraryTest/check-library.mjs")
+    val library = layout.buildDirectory.file("dist/js/productionLibrary/multilist-core.mjs")
+    inputs.file(script)
+    inputs.dir(layout.buildDirectory.dir("dist/js/productionLibrary"))
+    commandLine("node", script.absolutePath, library.get().asFile.absolutePath)
+}
+
+tasks.named("check") {
+    dependsOn(jsLibraryTest)
 }
 
 tasks.withType<JavaCompile>().configureEach {

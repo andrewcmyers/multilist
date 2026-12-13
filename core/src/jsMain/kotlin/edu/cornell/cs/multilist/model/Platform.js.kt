@@ -22,3 +22,5 @@ internal actual fun monthAndDay(millis: Long): String {
     val time = millis.toDouble()
     return js("new Date(time).toLocaleDateString(undefined, { month: 'long', day: 'numeric' })") as String
 }
+
+actual fun currentTimeMillis(): Long = (js("Date.now()") as Double).toLong()

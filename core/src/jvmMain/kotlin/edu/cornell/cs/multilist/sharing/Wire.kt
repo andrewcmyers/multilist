@@ -55,6 +55,16 @@ object Wire {
     @Throws(JSONException::class)
     fun storedGraph(json: JSONObject): Snapshot = decoding { WireJson.storedGraph(json.toKotlin()) }
 
+    /** Encode every item of [store], with no root, as a server stores them. */
+    @JvmStatic
+    @Throws(JSONException::class)
+    fun itemStore(store: WireJson.ItemStore): JSONObject = WireJson.itemStore(store).toOrg()
+
+    /** Decode a store encoded by [itemStore]. */
+    @JvmStatic
+    @Throws(JSONException::class)
+    fun itemStore(json: JSONObject): WireJson.ItemStore = decoding { WireJson.itemStore(json.toKotlin()) }
+
     /** Encode an ordered batch of actions with their original operation IDs. */
     @JvmStatic
     @Throws(JSONException::class)
