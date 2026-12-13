@@ -117,8 +117,8 @@ class SyncEdit private constructor(
                 }
                 if (linkId in retiredLinks || hasLink(graph, linkId)) return "conflict"
                 val created = draft ?: Item.sharedItem(itemId)
-                created.setName(name)
-                created.setNote(note)
+                created.setName(name!!)
+                created.setNote(note!!)
                 created.setDueDate(afterDue?.let { MilliDate(it) })
                 created.setRemoveOnFulfill(oneShot)
                 created.applySharedCompleted(false)

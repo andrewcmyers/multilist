@@ -1,0 +1,521 @@
+package edu.cornell.cs.multilist.model
+
+import java.io.Serializable
+import java.util.ArrayDeque
+import java.util.Collections
+import java.util.IdentityHashMap
+import java.util.Locale
+import java.util.TreeSet
+import java.util.UUID
+
+/**
+ * A checklist item. Every item can also have children, so it is a checklist as well. Items form a
+ * directed acyclic graph: an item can have several parents. A root item has no parents.
+ *
+ * Invariant: an item is among this item's children if and only if this item is among its parents,
+ * and the display order lists exactly the children.
+ */
+class Item : Iterable<Item>, Serializable {
+    private var id: String? = null
+    private var linkIds: MutableMap<String, String>? = null
+    private var additionalLinkIds: MutableMap<String, MutableList<String>>? = null
+    private var name: String = "ALL"
+    private var parents: MutableSet<Item> = newItems()
+    private var kids: MutableSet<Item> = newItems()
+
+    /** The order in which the children are presented. */
+    private var kid_ordering: ArrayList<Item> = ArrayList()
+    private var due_date: ItemDate? = null
+    private var quantity = 1
+    private var fulfilled = true
+    private var completionIds: MutableSet<String>? = null
+    private var note: String = ""
+
+    /** Whether to show completed children. */
+    internal var showFulfilled = true
+
+    /** Whether completing this item removes it from its parents. */
+    @JvmField
+    var removeOnFulfill = false
+
+    @Transient
+    private var unfulfilledKids = false
+
+    @Transient
+    private var unfulfilledKids_computed = false
+
+    /** Make a new root item. */
+    constructor() {
+        assert(invariant())
+    }
+
+    /** Make a new item named [name] as the last child of [parent]. */
+    constructor(name: String, parent: Item) {
+        assert(parent.invariant())
+        this.name = name
+        parent.addKid(this)
+        assert(invariant())
+    }
+
+    /** A recoverable problem with a requested change, with a message for the user. */
+    open class Warning(msg: String) : Exception(msg)
+
+    /** Return whether this item satisfies the class invariant. */
+    fun invariant(): Boolean {
+        if (quantity < 1) return false
+        for (p in parents) if (!p.hasKid(this)) return false
+        if (kids.size != kid_ordering.size) return false
+        for (k in kids) {
+            if (!k.hasParent(this)) return false
+            if (!kid_ordering.contains(k)) return false
+        }
+        for (k in kid_ordering) if (!kids.contains(k)) return false
+        return true
+    }
+
+    /** Return an independent copy of this item and its descendants, preserving child order and shared descendants. */
+    fun copyChecklist(): Item = copyChecklist(IdentityHashMap(), newItems(), false)
+
+    /** Return the stable item ID, assigning one when reading a legacy item. */
+    fun id(): String = id ?: UUID.randomUUID().toString().also { id = it }
+
+    /** Return the ID of the link to the child [child], assigning one for legacy data. */
+    fun linkId(child: Item): String {
+        val ids = linkIds ?: HashMap<String, String>().also { linkIds = it }
+        val childId = child.id()
+        return ids[childId] ?: UUID.randomUUID().toString().also { ids[childId] = it }
+    }
+
+    /**
+     * Assign missing item and link IDs throughout the graph below this item, skipping items in [seen]
+     * and adding the rest to it. Return whether any IDs were assigned.
+     */
+    internal fun assignIdentifiers(seen: MutableSet<Item>): Boolean {
+        if (!seen.add(this)) return false
+        var changed = id == null
+        id()
+        for (child in kids) {
+            changed = changed or child.assignIdentifiers(seen)
+            changed = changed or (linkIds?.containsKey(child.id()) != true)
+            linkId(child)
+        }
+        return changed
+    }
+
+    /** Attach [child], which must not create a cycle, through the existing shared link ID [linkId]. */
+    fun addSharedKid(child: Item, linkId: String) {
+        if (addKid(child, linkId) || linkIds(child).contains(linkId)) return
+        val extras = additionalLinkIds ?: HashMap<String, MutableList<String>>().also { additionalLinkIds = it }
+        extras.getOrPut(child.id()) { ArrayList() }.add(linkId)
+    }
+
+    /** Return the IDs of every link to the child [child], which one display row represents. */
+    fun linkIds(child: Item): List<String> {
+        val extra = additionalLinkIds?.get(child.id()) ?: return Collections.singletonList(linkId(child))
+        val result = ArrayList<String>()
+        result.add(linkId(child))
+        result.addAll(extra)
+        return result
+    }
+
+    /** Remove the link [id] to [child], detaching the child when it loses its last link. */
+    fun removeSharedLink(child: Item, id: String) {
+        val extra = additionalLinkIds?.get(child.id())
+        if (linkId(child) == id) {
+            if (extra == null) {
+                detachKid(child)
+                return
+            }
+            linkIds!![child.id()] = extra.removeAt(0)
+        } else {
+            extra?.remove(id)
+        }
+        if (extra != null && extra.isEmpty()) additionalLinkIds!!.remove(child.id())
+    }
+
+    /** Set the shared completion state, including for a published root. */
+    fun applySharedCompleted(completed: Boolean) {
+        completionIds = null
+        fulfilled = completed
+        invalidateAncestors(newItems())
+    }
+
+    /**
+     * Return the active completion IDs. A completed item without recorded completion IDs, such as
+     * one saved before they existed, has [legacyVersion], its saved version, as its only ID. That
+     * version is null for an item the server has not confirmed.
+     */
+    fun completionIds(legacyVersion: String?): Set<String?> {
+        completionIds?.let { return Collections.unmodifiableSet(it) }
+        return if (fulfilled) Collections.singleton(legacyVersion) else Collections.emptySet()
+    }
+
+    /** Replace the active completion IDs with [ids] and update the completion state to match. */
+    fun applyCompletionIds(ids: Collection<String>) {
+        completionIds = TreeSet(ids)
+        val completed = !ids.isEmpty()
+        if (fulfilled != completed) {
+            fulfilled = completed
+            invalidateAncestors(newItems())
+        }
+    }
+
+    private fun invalidateAncestors(seen: MutableSet<Item>) {
+        if (!seen.add(this)) return
+        unfulfilledKids_computed = false
+        for (parent in parents) parent.invalidateAncestors(seen)
+    }
+
+    /**
+     * Return a copy of this imported checklist with parent links rebuilt from child links. Links back
+     * to an ancestor are dropped. Throws IllegalArgumentException if the stored item is malformed.
+     */
+    fun copyChecklistForImport(): Item = copyChecklist(IdentityHashMap(), newItems(), true)
+
+    /** Copy this checklist into [copies], dropping links back to [ancestors] if [repairCycles] and otherwise rejecting them. */
+    private fun copyChecklist(copies: MutableMap<Item, Item>, ancestors: MutableSet<Item>, repairCycles: Boolean): Item {
+        copies[this]?.let { return it }
+        val members: Set<Any?> = kids
+        if (missing(name) || missing(note) || quantity < 1 || missing(kids) || missing(kid_ordering) ||
+            kids.size != kid_ordering.size || kids != HashSet(kid_ordering) || members.contains(null)
+        ) {
+            throw IllegalArgumentException("Invalid checklist item.")
+        }
+        val copy = Item()
+        copy.name = name
+        copy.note = note
+        copy.quantity = quantity
+        copy.due_date = due_date
+        copy.fulfilled = fulfilled
+        copy.showFulfilled = showFulfilled
+        copy.removeOnFulfill = removeOnFulfill
+        copies[this] = copy
+        ancestors.add(this)
+        for (kid in kid_ordering) {
+            if (ancestors.contains(kid)) {
+                if (!repairCycles) throw IllegalArgumentException("Checklist contains a cycle.")
+                continue
+            }
+            copy.addKid(kid.copyChecklist(copies, ancestors, repairCycles))
+        }
+        ancestors.remove(this)
+        return copy
+    }
+
+    /** Return a new empty set of items. */
+    fun newItems(): MutableSet<Item> = HashSet()
+
+    /** Return whether [k] is a child of this item. */
+    fun hasKid(k: Item): Boolean = kids.contains(k)
+
+    /** Iterate over the children in no particular order. */
+    override fun iterator(): Iterator<Item> = kids.iterator()
+
+    /** Return whether [p] is a parent of this item. */
+    fun hasParent(p: Item): Boolean = parents.contains(p)
+
+    /** Return the parents, in no particular order. */
+    fun parents(): Iterable<Item> = parents
+
+    /** Return the name. */
+    override fun toString(): String = name
+
+    /** Return the note, which is empty if there is none. */
+    fun note(): String = note
+
+    /** Set the note. */
+    fun setNote(n: String) {
+        note = n
+    }
+
+    /** Return whether this item has no parents. */
+    fun isRoot(): Boolean = parents.isEmpty()
+
+    /** Add [k], which must not create a cycle, as the last child. Return whether it was not already a child. */
+    fun addKid(k: Item): Boolean = addKid(k, null)
+
+    /** Attach [k] as the last child with the link ID [existingLinkId], or a new one if null. Return whether it was added. */
+    private fun addKid(k: Item, existingLinkId: String?): Boolean {
+        assert(invariant())
+        val result = kids.add(k)
+        if (result) {
+            kid_ordering.add(k)
+            if (existingLinkId == null) {
+                linkId(k)
+            } else {
+                val ids = linkIds ?: HashMap<String, String>().also { linkIds = it }
+                ids[k.id()] = existingLinkId
+            }
+        }
+        k.parents.add(this)
+        if (result) invalidateAncestors(newItems())
+        assert(invariant())
+        return result
+    }
+
+    /** Move the children of [importedRoot], the root of a separately imported model, to the end of this item's children. */
+    internal fun adoptKids(importedRoot: Item) {
+        for (kid in importedRoot.kid_ordering) {
+            addKid(kid)
+            kid.parents.remove(importedRoot)
+        }
+        importedRoot.kids.clear()
+        importedRoot.kid_ordering.clear()
+        importedRoot.linkIds?.clear()
+        importedRoot.additionalLinkIds?.clear()
+        importedRoot.unfulfilledKids_computed = false
+    }
+
+    /**
+     * Remove the child [k]. Return whether it was a child.
+     * Throws Warning if [k] has children and no other parent, since they would be lost.
+     */
+    @Throws(Warning::class)
+    fun removeKid(k: Item): Boolean {
+        assert(invariant())
+        checkRemoveKid(k)
+        return detachKid(k)
+    }
+
+    /** Throw Warning if removing the child [k] from its only parent would lose its children. */
+    @Throws(Warning::class)
+    internal fun checkRemoveKid(k: Item) {
+        if (k.numParents() < 2 && k.numKids() > 0) throw Warning("Item has children that will be lost.")
+    }
+
+    /** Remove the link to the child [k], which must be a child. Return true. */
+    fun detachKid(k: Item): Boolean {
+        val result = kids.remove(k)
+        assert(result)
+        kid_ordering.remove(k)
+        k.parents.remove(this)
+        linkIds?.remove(k.id())
+        additionalLinkIds?.remove(k.id())
+        invalidateAncestors(newItems())
+        assert(invariant())
+        return result
+    }
+
+    /**
+     * Remove the links to this item from [candidates], its parents, except that one is kept if the
+     * children of this item would otherwise become unreachable from [root]. Return the parents
+     * whose links were removed.
+     */
+    fun detachCompletedLinks(root: Item, candidates: Set<Item>): List<Item> {
+        var keep: Item? = null
+        if (!kids.isEmpty() && !candidates.isEmpty()) {
+            val remaining = root.reachableWithout(this, candidates)
+            if (!remaining.containsAll(kids)) {
+                for (parent in candidates) {
+                    if (remaining.contains(parent) &&
+                        (keep == null || parent.linkId(this) < keep.linkId(this))
+                    ) {
+                        keep = parent
+                    }
+                }
+            }
+        }
+        val removed = ArrayList<Item>()
+        for (parent in candidates) {
+            if (parent !== keep && parent.detachKid(this)) removed.add(parent)
+        }
+        return removed
+    }
+
+    /** Return the items reachable from this item without following links from [excludedParents] to [target]. */
+    private fun reachableWithout(target: Item?, excludedParents: Set<Item>): MutableSet<Item> {
+        val reachable = newItems()
+        val remaining = ArrayDeque<Item>()
+        remaining.add(this)
+        while (!remaining.isEmpty()) {
+            val parent = remaining.remove()
+            if (!reachable.add(parent)) continue
+            for (child in parent.kids) {
+                if (child !== target || !excludedParents.contains(parent)) remaining.add(child)
+            }
+        }
+        return reachable
+    }
+
+    /** Return the items reachable from this item, including this item. */
+    fun reachableItems(): Set<Item> = reachableWithout(null, emptySet())
+
+    /** Return the items reachable from this item without passing through [excluded]. */
+    fun reachableExcluding(excluded: Set<Item>): Set<Item> {
+        val reachable = newItems()
+        val remaining = ArrayDeque<Item>()
+        remaining.add(this)
+        while (!remaining.isEmpty()) {
+            val item = remaining.remove()
+            if (!excluded.contains(item) && reachable.add(item)) remaining.addAll(item.kids)
+        }
+        return reachable
+    }
+
+    /** Return the items reachable from this item if the links from [parent] to [children] were removed. */
+    internal fun reachableWithoutChildren(parent: Item, children: Set<Item>): Set<Item> {
+        val reachable = newItems()
+        val remaining = ArrayDeque<Item>()
+        remaining.add(this)
+        while (!remaining.isEmpty()) {
+            val item = remaining.remove()
+            if (!reachable.add(item)) continue
+            for (child in item.kids) {
+                if (item !== parent || !children.contains(child)) remaining.add(child)
+            }
+        }
+        return reachable
+    }
+
+    private fun numParents(): Int = parents.size
+
+    /** Return the name. */
+    fun name(): String = name
+
+    /** Set the name. */
+    fun setName(n: String) {
+        name = n
+    }
+
+    /** Return the number of children. */
+    fun numKids(): Int = kids.size
+
+    /** Return whether completing this item removes it from its parents. */
+    fun removeWhenComplete(): Boolean = removeOnFulfill
+
+    /** Set whether completing this item removes it from its parents. */
+    fun setRemoveOnFulfill(b: Boolean) {
+        removeOnFulfill = b
+    }
+
+    /**
+     * Set whether this item is complete, as of the date [now], and update the completion of its
+     * ancestors. Reopening an overdue item moves its due date to [now], or later to match its
+     * children. Completing an item that is removed when complete removes it from its parents.
+     * Return whether any items were removed as a result. A root item cannot be completed.
+     */
+    fun setCompleted(f: Boolean, now: ItemDate): Boolean {
+        if (isRoot()) return false
+        if (fulfilled == f) return false
+        var ret = false
+        val due = due_date
+        if (!f && due != null && due.isBefore(now)) {
+            var bumpedDue: ItemDate = now
+            var bumped = false
+            for (k in kids) {
+                val kidDue = k.due_date
+                if (kidDue != null && bumpedDue.isBefore(kidDue)) {
+                    bumpedDue = kidDue
+                    bumped = true
+                }
+            }
+            due_date = if (bumped) bumpedDue else now.plusDays(1)
+        }
+        fulfilled = f
+        completionIds = null
+        val remove = removeWhenComplete() && fulfilled
+        // Removing this item from a parent also removes that parent from parents.
+        val currentParents: Iterable<Item> = if (remove) ArrayList(parents) else parents
+        outer@ for (p in currentParents) {
+            p.unfulfilledKids_computed = false
+            if (remove) {
+                try {
+                    ret = ret or p.removeKid(this)
+                } catch (e: Warning) {
+                    // Leave the item in place when removing it would lose its children.
+                }
+            }
+            for (k in p) {
+                if (!k.fulfilled) {
+                    ret = ret or p.setCompleted(false, now)
+                    continue@outer
+                }
+            }
+            ret = ret or p.setCompleted(true, now)
+        }
+        return ret
+    }
+
+    /** Return the due date, or null if there is none. */
+    fun dueDate(): ItemDate? = due_date
+
+    /** Sort the children in display order by [order]. */
+    fun sortKids(order: SortOrder) {
+        kid_ordering = ArrayList(kids.sortedWith(comparator(order)))
+    }
+
+    private fun comparator(order: SortOrder): Comparator<Item> = when (order) {
+        SortOrder.ALPHABETIC -> Comparator { o1, o2 ->
+            o1.name().lowercase(Locale.getDefault()).compareTo(o2.name().lowercase(Locale.getDefault()))
+        }
+        SortOrder.DUE_DATE -> Comparator { o1, o2 ->
+            val d1 = o1.dueDate()
+            val d2 = o2.dueDate()
+            when {
+                d1 == null && d2 == null -> 0
+                d1 == null -> -1
+                d2 == null -> 1
+                else -> d1.compareTo(d2)
+            }
+        }
+    }
+
+    /** Return the child at display position [i]. */
+    internal fun get(i: Int): Item {
+        assert(i >= 0 && i < kids.size)
+        return kid_ordering[i]
+    }
+
+    /** Return the display position of the child [kid], or -1 if it is not a child. */
+    internal fun indexOfKid(kid: Item): Int = kid_ordering.indexOf(kid)
+
+    /** Return the children in display order. */
+    fun orderedKids(): Iterable<Item> = kid_ordering
+
+    /** Set the due date, or clear it if [d] is null. */
+    fun setDueDate(d: ItemDate?) {
+        due_date = d
+    }
+
+    /** Return whether this item is complete. */
+    fun isComplete(): Boolean = fulfilled
+
+    /** Return whether every immediate child is complete. */
+    fun childrenComplete(): Boolean = kids.all { it.fulfilled }
+
+    /** Return whether any descendant is incomplete. */
+    fun hasIncompleteKids(): Boolean {
+        if (unfulfilledKids_computed) return unfulfilledKids
+        unfulfilledKids_computed = true
+        unfulfilledKids = false
+        unfulfilledKids = kids.any { !it.fulfilled || it.hasIncompleteKids() }
+        return unfulfilledKids
+    }
+
+    /** Return whether completed children are shown. */
+    fun showComplete(): Boolean = showFulfilled
+
+    /** Set whether completed children are shown. */
+    fun setShowComplete(c: Boolean) {
+        showFulfilled = c
+    }
+
+    companion object {
+        private const val serialVersionUID = -7216453968867906427L
+
+        /** The due date of an item that has none. */
+        @JvmField
+        val NO_DATE: ItemDate? = null
+
+        /** Make a new root item with the existing shared ID [id]. */
+        @JvmStatic
+        fun sharedItem(id: String): Item {
+            val item = Item()
+            item.id = id
+            return item
+        }
+
+        /** Return whether a field that deserialization should have set is null. */
+        private fun missing(value: Any?): Boolean = value == null
+    }
+}

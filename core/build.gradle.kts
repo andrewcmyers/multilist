@@ -9,6 +9,8 @@ kotlin {
     jvm {
         compilerOptions {
             jvmTarget = JvmTarget.JVM_1_8
+            // Make assert() behave as in Java: skip evaluating its argument unless -ea is set.
+            freeCompilerArgs.add("-Xassertions=jvm")
         }
     }
     sourceSets {
