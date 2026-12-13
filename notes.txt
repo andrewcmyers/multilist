@@ -712,6 +712,16 @@ Read-only requests also read from one coherent database transaction. Project
 item records, retirement notices, and action effects through the requested
 root, using the same access rules as the current sync protocol.
 
+Distributing the app
+-----
+
+Right now the publishing key and host/port are separate things. Maybe for
+distribution purposes it would be better to combine them into one URL? I know
+that some downloads on the phone will automatically open apps or trigger
+installation of them. I don't know how that works. But it would be cool if I
+could give people a URL that causes their phone to download the app and learn
+the correct host/port/key at once.
+
 # vim: textwidth=0 linebreak
 
 
