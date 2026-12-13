@@ -36,13 +36,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -159,7 +162,8 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 			WorkspaceSyncTest.run(origin, key);
 			GlobalStoreTest.run(origin, key);
 			if (mysql) concurrentAliasWrites();
-			interrupted = checkExpiredCursor();
+			concurrentWritersAndReader();
+			interrupted = checkOldCursor();
 		} finally {
 			stopServer(server);
 		}
@@ -334,7 +338,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 		Reply checkoff = child.sync();
 		checkoff.status(complete, "accepted");
 		assert checkoff.incremental && checkoff.records.equals(Set.of(task.id()));
-		assert checkoff.cursor.equals(committed.cursor) && Wire.snapshot(child.server()).similar(Wire.snapshot(beforeRetry));
+		assert sameState(checkoff.cursor, committed.cursor) && Wire.snapshot(child.server()).similar(Wire.snapshot(beforeRetry));
 		Reply retired = f.a.sync();
 		assert retired.incremental && retired.snapshot.items.isEmpty() && retired.snapshot.retiredItems.contains(root.id());
 		assert !f.a.sharing.isSubscribed(f.a.subscription);
@@ -427,13 +431,16 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 		}
 	}
 
-	/** Retry safely after the cursor expires, and leave a committed reply unconfirmed for a restart test. */
-	private Client checkExpiredCursor() throws Exception {
+	/**
+	 * Retry safely with a cursor from before many commits, which still gets a delta, and leave a
+	 * committed reply unconfirmed for a restart test.
+	 */
+	private Client checkOldCursor() throws Exception {
 		Item root = new Item();
 		Fixture f = new Fixture(root);
 		f.a.sync();
 		String before = f.a.subscription.cursor();
-		SyncEdit lost = SyncEdit.content(id(), root.id(), "note", "", "Saved before cursor expired");
+		SyncEdit lost = SyncEdit.content(id(), root.id(), "note", "", "Saved before many later commits");
 		f.a.edit(lost);
 		f.a.send(f.a.subscription.pending()).status(lost, "accepted");
 		String name = root.name();
@@ -446,7 +453,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 		}
 		Reply latest = f.a.sync();
 		latest.status(lost, "accepted");
-		assert !latest.incremental && !before.equals(latest.cursor);
+		assert latest.incremental && latest.records.equals(Set.of(root.id())) && !before.equals(latest.cursor);
 		assert f.a.root.name().equals(name) && f.a.root.note().equals(lost.after);
 		assert f.a.sync().records.isEmpty();
 		SyncEdit interrupted = SyncEdit.content(id(), root.id(), "note", lost.after, "Saved before server restart");
@@ -755,10 +762,23 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 			}
 		} else {
 			JSONObject saved = new JSONObject(Files.readString(state));
-			WireJson.ItemStore stored = Wire.itemStore(saved.getJSONObject("graph"));
-			assert stored.items.containsKey(create.itemId) == expected;
-			assert SyncEdit.hasLink(new Snapshot(source, stored.items, stored.versions), create.linkId) == expected;
+			assert hasRow(saved.getJSONArray("items"), create.itemId) == expected;
+			assert hasRow(saved.getJSONArray("links"), create.linkId) == expected;
 		}
+	}
+
+	/**
+	 * Return whether two cursors describe the same state of what their item reaches. A cursor's last
+	 * 64 bits digest that state; the rest holds the watermark when it was issued, which can differ.
+	 */
+	private static boolean sameState(String left, String right) {
+		return left.substring(19).equals(right.substring(19));
+	}
+
+	/** Return whether the stored rows include one with the ID id. */
+	private static boolean hasRow(JSONArray rows, String id) {
+		for (int i = 0; i < rows.length(); i++) if (rows.getJSONObject(i).getString("id").equals(id)) return true;
+		return false;
 	}
 
 	/** Submit writes through overlapping URLs on separate HTTP worker threads. */
@@ -786,6 +806,75 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 			assert client.get(child).name().equals(rename.after) && client.get(child).note().equals(note.after);
 		}
 		System.out.println("Concurrent MySQL writes through overlapping URLs both survived.");
+	}
+
+	/**
+	 * Writers on one shared checklist and on separate ones commit concurrently, while a reader
+	 * follows the shared one by deltas. Every write survives, and the reader's last delta brings
+	 * it every change, including those in flight when it received earlier cursors.
+	 */
+	private void concurrentWritersAndReader() throws Exception {
+		Item root = new Item(), board = openChild("Board", root);
+		Fixture shared = new Fixture(root);
+		List<Fixture> separate = List.of(new Fixture(new Item()), new Fixture(new Item()));
+		Client reader = new Client(shared.link);
+		int writers = 4, rounds = 12;
+		List<Client> clients = new ArrayList<>();
+		for (int i = 0; i < writers; i++) clients.add(new Client(shared.link));
+		for (Fixture f : separate) clients.add(f.a);
+		Map<String, String> expected = new ConcurrentHashMap<>();
+		AtomicBoolean writing = new AtomicBoolean(true);
+		ExecutorService threads = Executors.newFixedThreadPool(clients.size() + 1);
+		int syncs;
+		try {
+			List<Future<Object>> work = new ArrayList<>();
+			for (int w = 0; w < clients.size(); w++) {
+				Client client = clients.get(w);
+				boolean onShared = w < writers;
+				String parent = onShared ? board.id() : client.root.id();
+				String label = "Writer " + w + " item ";
+				work.add(threads.submit(() -> {
+					for (int round = 0; round < rounds; round++) {
+						SyncEdit create = SyncEdit.create(id(), id(), parent, id(), label + round, "", null, false);
+						client.edit(create);
+						client.sync().status(create, "accepted");
+						SyncEdit rename = SyncEdit.content(id(), create.itemId, "name", create.name, create.name + " renamed");
+						client.edit(rename);
+						client.sync().status(rename, "accepted");
+						if (onShared) expected.put(create.itemId, rename.after);
+					}
+					return null;
+				}));
+			}
+			Future<Integer> following = threads.submit(() -> {
+				int count = 0;
+				while (writing.get()) {
+					reader.sync();
+					count++;
+				}
+				return count;
+			});
+			try {
+				for (Future<Object> future : work) future.get(120, TimeUnit.SECONDS);
+			} finally {
+				writing.set(false);
+			}
+			syncs = following.get(60, TimeUnit.SECONDS);
+		} finally {
+			threads.shutdownNow();
+		}
+		assert childNames(shared.server().items.get(board.id())).equals(expected) : "A concurrent write was lost";
+		reader.sync();
+		assert childNames(reader.get(board)).equals(expected) : "The reader's deltas missed a change";
+		for (Fixture f : separate) assert f.server().items.size() == rounds + 1 : "A write to a separate checklist was lost";
+		System.out.println(clients.size() + " concurrent writers made " + clients.size() * rounds * 2
+				+ " edits, and a reader followed by " + syncs + " deltas without missing any.");
+	}
+
+	private static Map<String, String> childNames(Item parent) {
+		Map<String, String> names = new TreeMap<>();
+		for (Item child : parent) names.put(child.id(), child.name());
+		return names;
 	}
 
 	/** No storage grant is needed to remove a link; distinct attachments remain independent. */
@@ -863,7 +952,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 					subscription.confirmed());
 			replyAfterRestart.status(pending, "accepted");
 			assert replyAfterRestart.incremental && replyAfterRestart.records.equals(Set.of(interrupted.root.id()));
-			assert replyAfterRestart.cursor.equals(current.cursor) : "Retry changed the committed revision";
+			assert sameState(replyAfterRestart.cursor, current.cursor) : "Retry changed the committed state";
 			interrupted.apply(replyAfterRestart);
 			assert subscription.pending().isEmpty() && interrupted.root.note().equals(pending.before)
 					: "Retry replayed the committed edit over a later update";
@@ -934,7 +1023,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 	@Override public void close() throws SQLException {
 		if (!mysql) return;
 		List<String> tables = List.of("store_receipts", "store_retirement_visibility", "store_completion_ids",
-				"store_links", "store_entry_points", "store_journal", "store_retired_links", "store_items", "store_state");
+				"store_links", "store_entry_points", "store_stamps", "store_retired_links", "store_items", "store_state");
 		try (Connection db = mysqlConnection()) {
 			db.setAutoCommit(false);
 			try {

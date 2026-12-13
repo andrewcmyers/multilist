@@ -1,48 +1,95 @@
 package edu.cornell.cs.multilist.server;
 
 import edu.cornell.cs.multilist.server.SharingServer.RequestFailure;
+import edu.cornell.cs.multilist.server.StoreRows.Changes;
+import edu.cornell.cs.multilist.server.StoreRows.CompletionRow;
+import edu.cornell.cs.multilist.server.StoreRows.EntryRow;
+import edu.cornell.cs.multilist.server.StoreRows.ItemRow;
+import edu.cornell.cs.multilist.server.StoreRows.LinkRow;
+import edu.cornell.cs.multilist.server.StoreRows.Receipt;
 import java.io.IOException;
 import java.sql.SQLException;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.json.JSONObject;
 
 /**
- * Transaction boundary for the server's state: one global graph of items and the records kept
- * with it. The state is a JSON object with these fields:
- * <ul>
- * <li>{@code graph}: every live item, as {@code Wire.itemStore} encodes them.
- * <li>{@code entryPoints}: by item ID, the items that requests have named, each with
- *     {@code since}, {@code rateMinute}, and {@code usedOperations}.
- * <li>{@code retired}: by item ID, the retired one-shot items, each with {@code opId},
- *     {@code actionItemId}, and {@code roots}, the entry points that could see it.
- * <li>{@code completionClears}: by item ID, the completion IDs that were cleared.
- * <li>{@code retiredLinks}: the IDs of removed links.
- * <li>{@code receipts}: the outcomes of recent operations, oldest first.
- * <li>{@code revision} and {@code journal}: see SyncJournal.
- * </ul>
- * A read-only transaction may omit completionClears, retiredLinks, and receipts.
+ * Transactions on the server's state, one global graph of items with the records kept with it,
+ * stored as the rows of StoreRows. A transaction reads rows by key as it needs them, so the store
+ * sees every read, and requests are serializable: a transaction that writes holds locks on what
+ * it reads and writes until it commits, and a read-only one reads the state that the transactions
+ * committed before it began left.
  */
 interface PublicationStore {
 
 	/**
-	 * Run a request and return its result after committing its changes. A request in a read-only
-	 * transaction may return null to ask to be run again in a transaction that writes.
+	 * Run a request and return its result after committing its changes, retrying it from the start
+	 * if a conflict with a concurrent transaction aborts it. A request in a read-only transaction
+	 * may return null to ask to be run again in a transaction that writes.
 	 */
 	JSONObject transact(boolean write, Request request) throws IOException, SQLException, RequestFailure;
+
+	/**
+	 * Return the watermark: a stamp such that every transaction stamped with it or less has
+	 * committed. It is read without locks, outside any transaction.
+	 */
+	long watermark() throws SQLException;
+
+	/** Return the numbers of live items and of links, read without locks, outside any transaction. */
+	long[] totals() throws SQLException;
+
+	/** Return the store's random ID, which distinguishes its cursors from those of other stores. */
+	String storeId();
 
 	/** A request whose reads and writes belong to one transaction. */
 	interface Request {
 		JSONObject apply(View view) throws IOException, SQLException, RequestFailure;
 	}
 
-	/** The state within a transaction. */
+	/** Reads and writes within a transaction. */
 	interface View {
 		/** Return whether the transaction may write. */
 		boolean writes();
 
-		/** Return the state, locked against other writers if the transaction writes. */
-		JSONObject load() throws SQLException;
+		/** Return this attempt's stamp. Requires a transaction that writes. */
+		long stamp();
 
-		/** Replace previous, the state that load returned, with next. Requires a transaction that writes. */
-		void update(JSONObject previous, JSONObject next) throws SQLException;
+		/** Return the rows, live or retired, of the items with the given IDs that exist. */
+		Map<String, ItemRow> items(Collection<String> ids) throws SQLException;
+
+		/** Return the completion IDs of the given items. */
+		List<CompletionRow> completions(Collection<String> items) throws SQLException;
+
+		/** Return the links from the given parents, ordered by parent and position. */
+		List<LinkRow> linksFrom(Collection<String> parents) throws SQLException;
+
+		/** Return the links to the given children. */
+		List<LinkRow> linksTo(Collection<String> children) throws SQLException;
+
+		/** Return the live links with the given IDs. */
+		List<LinkRow> links(Collection<String> ids) throws SQLException;
+
+		/** Return which of the given link IDs belong to removed links. */
+		Set<String> retiredLinks(Collection<String> ids) throws SQLException;
+
+		/** Return the entry points among the given items. */
+		Map<String, EntryRow> entryPoints(Collection<String> ids) throws SQLException;
+
+		/**
+		 * Return the entry point id, or null if it is not one, locking it against other writers until
+		 * the transaction ends. Requires a transaction that writes.
+		 */
+		EntryRow lockEntryPoint(String id) throws SQLException;
+
+		/** Return the retired items that the entry point root could see, with their stamps. */
+		Map<String, Long> retirementsVisibleTo(String root) throws SQLException;
+
+		/** Return the receipts of the given operations. */
+		Map<String, Receipt> receipts(Collection<String> opIds) throws SQLException;
+
+		/** Make the changes, as part of the transaction. Requires a transaction that writes. */
+		void write(Changes changes) throws SQLException;
 	}
 }

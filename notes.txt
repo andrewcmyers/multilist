@@ -295,18 +295,19 @@ Incremental sync with current item records
 The client sends the opaque cursor for the last confirmed state of the requested
 root along with its pending actions. The server applies the actions, then
 returns their outcomes, the current records for a conservative set of items,
-and a cursor. All records come from one committed state. First syncs and cursors
-outside the retained history get a full snapshot. The prototype retains the
-last 128 commits that changed records or retired items per stored graph.
+and a cursor. All records come from one committed state. First syncs get a full
+snapshot; cursors do not expire.
 
-For each commit, the server journals changed item UUIDs and newly added child
-links, including changes caused by inferred completions and one-shot cleanup.
-An outgoing link change marks the parent record as changed. To build a reply,
-the server examines all commits to the shared graph since the cursor, including
-actions submitted through other roots. It sends the current record of each
-changed item still reachable from the requested root. For every added link
-that is still present and whose parent is currently reachable, it also sends
-the child and all items reachable from that child. Every path to a newly
+Each transaction that writes has a stamp, and records it on the item, link, and
+retirement rows it changes, including changes caused by inferred completions
+and one-shot cleanup. An outgoing link change marks the parent record as
+changed. Nothing above a changed item is touched. A cursor carries the
+watermark at the earlier sync: a stamp such that every transaction stamped up
+to it had committed. To build a reply, the server sends the current record of
+each item reachable from the requested root that is stamped after the cursor's
+watermark, including changes submitted through other roots. For every link
+stamped after it that is still present and whose parent is currently reachable,
+it also sends the child and all items reachable from that child. Every path to a newly
 reachable item contains a link added since the cursor, so this covers even
 branches whose own records have never changed. Some of those records may
 already be cached. If the root's view is unchanged, an empty record list is
@@ -640,77 +641,83 @@ Manual sync can refresh all subscriptions immediately.
 Persistence to a database
 -------------------------
 
-Use MySQL with InnoDB for shared server state. Store the live graph in rows
-and update only the rows affected by a commit. The original published item's
-UUID serves as source_id, the storage and locking scope for the graph. An
-additional published root uses its own existing item UUID and points to the
-same source_id. Both roots share the graph and its history. Private items
-and private attachments stay on the phone.
+Use MySQL with InnoDB for shared server state. The server keeps one global
+graph: every shared item is stored once, keyed by its UUID, and a request
+reaches whatever is reachable from the item named in its URL. Store the graph
+in rows and update only the rows affected by a commit. Private items and
+private attachments stay on the phone. The design is in
+docs/global-item-store.md and the schema in server/mysql-schema.sql.
 
-Logical schema
+Logical schema (tables have a store_ prefix)
 
-  graphs                       Primary key source_id. Stores the head sync
-                               revision and provides the row locked by writers.
-                               The graph can outlive its original root item.
-  published_roots              Primary key root_id. Maps each share URL's item
-                               UUID to source_id. Index source_id to find all
-                               published roots of a graph.
-  items                        Primary key item_id. Stores source_id, name,
-                               note, optional due time in milliseconds,
-                               immutable one_shot flag, and item version.
-                               A retired item keeps its UUID and the IDs of
-                               the action and target that caused retirement.
-  child_links                  Primary key (source_id, link_id). Stores parent
-                               UUID, child UUID, and display position. Both
-                               items belong to the same graph. Index by parent
-                               and display position for child traversal and
-                               by child to find its parents.
-  retired_links                Primary key (source_id, link_id). Remembers
-                               removed attachments for retry handling.
-  completion_ids               Primary key (item_id, completion_id). Each ID
+  store_state                  A single row: the store's random ID, which
+                               cursors check, and the last stamp allocated.
+  store_stamps                 The stamps of transactions in flight.
+  store_items                  Primary key item_id. Stores name, note, optional
+                               due time in milliseconds, immutable one_shot
+                               flag, item version, and the stamp of the last
+                               change to the item, its completion IDs, or its
+                               child links. A retired item keeps its UUID and
+                               the IDs of the action and target that caused
+                               retirement.
+  store_entry_points           Primary key item_id. The items that requests
+                               have named in their URLs, with when each was
+                               first used and its operation count for rate
+                               limiting. Entry points grant nothing; knowing an
+                               item's UUID is the capability.
+  store_links                  Primary key link_id. Stores parent UUID, child
+                               UUID, display position, and the stamp of the
+                               transaction that added it. Index by parent and
+                               display position for child traversal and by
+                               child to find its parents.
+  store_retired_links          Primary key link_id. Remembers removed
+                               attachments for retry handling.
+  store_completion_ids         Primary key (item_id, completion_id). Each ID
                                is active or cleared. An item is complete
                                while it has at least one active ID.
-  retirement_visibility        Primary key (item_id, root_id). Records which
-                               published roots may see an item's retirement.
-  action_receipts              Primary key (source_id, op_id). Stores the
-                               submitted root, receipt order, and outcome. Index
-                               by source_id and receipt order for pruning. The
-                               action and its effects are JSON payloads.
-  sync_changes                 Primary key (source_id, commit_order). One row
-                               per graph-changing commit. Records the preceding
-                               revision. A JSON payload lists changed item UUIDs,
-                               added links, and retirements.
+  store_retirement_visibility  Primary key (item_id, root_id), indexed by
+                               root_id. Records which entry points may see an
+                               item's retirement.
+  store_receipts               Primary key op_id. Stores the entry point it was
+                               submitted through, an AUTO_INCREMENT receipt
+                               order for pruning, and the outcome. The action
+                               and its effects are JSON payloads.
 
-Keep the latest 256 action receipts and 128 graph-changing commits per graph.
-Retain tombstones for retired items, removed links, and cleared completions
-independently of those windows. When a client's cursor is outside the retained
-change history, return a full snapshot. The cursor remains opaque and scoped to
-the requested published root.
+Keep the latest 2048 action receipts, pruned outside request transactions.
+Retain tombstones for retired items, removed links, and cleared completions.
+The cursor is opaque, scoped to the requested item, and never expires.
 
 Transaction design
 
-1. Start a SERIALIZABLE transaction with autocommit disabled. Resolve the
-   requested published root to its graph, then lock the graphs row with
-   SELECT ... FOR UPDATE before loading the graph for a write. Two URLs into
-   the same graph acquire the same lock. Separate graphs have separate locks.
-2. Rebuild the affected graph's working view from rows read inside the
-   transaction. Read the published roots, links, completion IDs, receipts,
-   and any other state needed to validate or answer the request in that same
-   transaction. Check global item UUID uniqueness and publication quotas in
-   the transaction when the request can change them.
+1. Before a sync's transaction, read the watermark without locks: one less
+   than the lowest stamp in flight, or the last stamp allocated if none is.
+   A transaction that writes takes the next stamp in a small transaction of
+   its own, which records it as in flight; each retry takes a new one.
+2. A transaction that writes runs SERIALIZABLE. It first locks its link's
+   entry point, so writes through one link queue instead of deadlocking, then
+   reads rows by key as it needs them: what the link reaches, the ancestors
+   of items whose completion or retirement depends on other links, and
+   receipts, link IDs, and retirements by ID. Its cache lasts only for the
+   transaction, so the database sees every read. Nothing locks the whole
+   store. A read-only transaction reads a consistent snapshot without locks;
+   writers hold their locks until they commit, so that snapshot is a state
+   in the serial order.
 3. Apply the action batch in order. Check reachability and cycles against
-   the working graph and compute inferred completions and one-shot effects
-   there. Write the changed rows, action receipts, and any new change-history
-   row together. Advance the graph's sync revision when its state changes.
+   the loaded graph and compute inferred completions and one-shot effects
+   there. Write the changed rows, with the transaction's stamp, and the
+   action receipts together, and remove the stamp from those in flight in
+   the same commit.
 4. Build the response from that transaction's view and send it after the
    commit succeeds. If a deadlock or serialization failure aborts the
-   transaction, retry from fresh reads. If the HTTP reply is lost after
-   commit, the client can resend the original action IDs and cursor to
-   recover any retained outcomes and reconcile with current state.
+   transaction, release its stamp and retry from fresh reads. If the HTTP
+   reply is lost after commit, the client can resend the original action IDs
+   and cursor to recover any retained outcomes and reconcile with current
+   state.
 
-Read-only requests also read from one coherent database transaction. Project
-item records, retirement notices, and action effects through the requested
-root, using the same access rules as the current sync protocol.
+Count the server-wide totals of items and links outside transactions, at most
+once a minute, since those limits are approximate. At startup, clear stamps
+left in flight by an earlier process; this assumes one server process per
+database.
 
 Distributing the app
 -----

@@ -1,31 +1,49 @@
 package edu.cornell.cs.multilist.server;
 
 import edu.cornell.cs.multilist.server.SharingServer.RequestFailure;
+import edu.cornell.cs.multilist.server.StoreRows.Changes;
+import edu.cornell.cs.multilist.server.StoreRows.CompletionRow;
+import edu.cornell.cs.multilist.server.StoreRows.EntryRow;
+import edu.cornell.cs.multilist.server.StoreRows.ItemRow;
+import edu.cornell.cs.multilist.server.StoreRows.LinkRow;
+import edu.cornell.cs.multilist.server.StoreRows.Receipt;
+import edu.cornell.cs.multilist.server.StoreRows.VisibilityRow;
 import java.io.IOException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
-import java.util.TreeSet;
+import java.util.TreeMap;
 import java.util.UUID;
-import org.json.JSONArray;
+import java.util.concurrent.ThreadLocalRandom;
 import org.json.JSONObject;
 
 /**
- * InnoDB-backed transactions on the global store of mysql-schema.sql. Each request reads the
- * whole state, and a transaction that writes locks it.
+ * InnoDB-backed transactions on the global store of mysql-schema.sql. Each request reads the rows
+ * it needs by key. A request that writes runs in a SERIALIZABLE transaction, so the database sees
+ * every read and orders conflicting requests, and one that loses a deadlock is run again. A
+ * read-only request reads a consistent snapshot without locks. This assumes that one
+ * server process uses the database: at startup it clears the stamps left in flight.
  */
 final class MySqlPublicationStore implements PublicationStore {
-	private static final int MAX_ATTEMPTS = 4;
+	private static final int MAX_ATTEMPTS = 8;
+	private static final int MAX_RECEIPTS = 2048;
+	/** The most keys in one IN list. */
+	private static final int CHUNK = 500;
+	private static final String ITEM_COLUMNS =
+			"item_id, name, note, due_ms, one_shot, item_version, retired_by, retirement_target, stamp";
+	private static final String LINK_COLUMNS = "link_id, parent_id, child_id, position_no, stamp";
 	private final MySqlConnector connector;
+	private String storeId;
 
 	private MySqlPublicationStore(MySqlConnector connector) {
 		this.connector = connector;
@@ -34,64 +52,99 @@ final class MySqlPublicationStore implements PublicationStore {
 	/** Connect with the configuration's MySQL settings, check the schema, and create the state row on first use. */
 	static MySqlPublicationStore fromConfig(ServerConfig config) throws IOException, SQLException {
 		MySqlPublicationStore store = new MySqlPublicationStore(MySqlConnector.fromConfig(config));
-		try (Connection connection = store.connect();
-				PreparedStatement statement = connection.prepareStatement("SELECT id FROM store_state LIMIT 0")) {
-			statement.executeQuery().close();
+		try (Connection connection = store.connector.connect()) {
+			for (String check : List.of("SELECT store_id, last_stamp FROM store_state LIMIT 0",
+					"SELECT stamp FROM store_stamps LIMIT 0", "SELECT stamp FROM store_links LIMIT 0")) {
+				try (PreparedStatement statement = connection.prepareStatement(check)) {
+					statement.executeQuery().close();
+				}
+			}
 		} catch (SQLException e) {
 			throw new SQLException("Could not open MySQL storage. Check the mysql settings, credentials, and that "
-					+ "server/mysql-schema.sql has been applied.", e.getSQLState(), e.getErrorCode(), e);
+					+ "the current server/mysql-schema.sql has been applied.", e.getSQLState(), e.getErrorCode(), e);
 		}
 		store.initialize();
 		return store;
 	}
 
-	private Connection connect() throws SQLException {
-		return connector.connect();
+	/** Create the state row if there is none, read the store's ID, and clear stamps left in flight by an earlier process. */
+	private void initialize() throws SQLException {
+		try (Connection connection = autocommit()) {
+			execute(connection, "INSERT IGNORE INTO store_state (id, store_id, last_stamp) VALUES (1, ?, 0)",
+					UUID.randomUUID().toString());
+			storeId = query(connection, "SELECT store_id FROM store_state WHERE id = 1", r -> r.getString(1)).get(0);
+			execute(connection, "DELETE FROM store_stamps");
+		}
 	}
 
-	/** Create the state row if there is none. */
-	private void initialize() throws SQLException {
-		try (Connection connection = connect()) {
-			connection.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
-			connection.setAutoCommit(false);
-			try {
-				SqlView view = new SqlView(connection, true);
-				if (!view.query("SELECT id FROM store_state WHERE id = 1 FOR UPDATE", r -> r.getInt(1)).isEmpty()) {
-					connection.rollback();
-					return;
-				}
-				view.execute("INSERT INTO store_state (id, head_revision, receipt_seq) "
-						+ "VALUES (1, ?, (SELECT COUNT(*) FROM store_receipts))", UUID.randomUUID().toString());
-				connection.commit();
-			} catch (SQLException | RuntimeException e) {
-				connection.rollback();
-				throw e;
-			}
+	/** Open a connection whose statements commit on their own and read without locks. */
+	private Connection autocommit() throws SQLException {
+		Connection connection = connector.connect();
+		connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+		connection.setAutoCommit(true);
+		return connection;
+	}
+
+	@Override public String storeId() { return storeId; }
+
+	@Override
+	public long watermark() throws SQLException {
+		try (Connection connection = autocommit()) {
+			// One statement reads the counter and the stamps in flight consistently.
+			return query(connection, "SELECT COALESCE((SELECT MIN(stamp) FROM store_stamps) - 1, last_stamp) "
+					+ "FROM store_state WHERE id = 1", r -> r.getLong(1)).get(0);
+		}
+	}
+
+	@Override
+	public long[] totals() throws SQLException {
+		try (Connection connection = autocommit()) {
+			return query(connection, "SELECT (SELECT COUNT(*) FROM store_items WHERE retired_by IS NULL), "
+					+ "(SELECT COUNT(*) FROM store_links)", r -> new long[] {r.getLong(1), r.getLong(2)}).get(0);
 		}
 	}
 
 	@Override
 	public JSONObject transact(boolean write, Request request) throws IOException, SQLException, RequestFailure {
 		for (int attempt = 1; ; attempt++) {
+			long stamp = write ? allocate() : 0;
 			try {
-				return runTransaction(write, request);
+				SqlView view = runTransaction(write, stamp, request);
+				if (view.wroteReceipts) pruneReceipts();
+				return view.reply;
 			} catch (SQLException e) {
+				release(stamp);
 				// A communication error during commit is ambiguous. Leave that retry to the client.
 				boolean retryable = "40001".equals(e.getSQLState()) || e.getErrorCode() == 1205;
 				if (!retryable || attempt >= MAX_ATTEMPTS) throw e;
+				try {
+					Thread.sleep(ThreadLocalRandom.current().nextInt(1, 5 << attempt));
+				} catch (InterruptedException interrupted) {
+					Thread.currentThread().interrupt();
+					throw e;
+				}
+			} catch (IOException | RequestFailure | RuntimeException e) {
+				release(stamp);
+				throw e;
 			}
 		}
 	}
 
-	private JSONObject runTransaction(boolean write, Request request) throws IOException, SQLException, RequestFailure {
-		try (Connection connection = connect()) {
-			connection.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+	private SqlView runTransaction(boolean write, long stamp, Request request)
+			throws IOException, SQLException, RequestFailure {
+		try (Connection connection = connector.connect()) {
+			// Writers hold their locks until they commit, so the order of commits is a serial order, and
+			// the snapshot that a read-only transaction reads without locks is a state in that order.
+			connection.setTransactionIsolation(write ? Connection.TRANSACTION_SERIALIZABLE
+					: Connection.TRANSACTION_REPEATABLE_READ);
 			connection.setReadOnly(!write);
 			connection.setAutoCommit(false);
 			try {
-				JSONObject reply = request.apply(new SqlView(connection, write));
+				SqlView view = new SqlView(connection, write, stamp);
+				view.reply = request.apply(view);
+				if (write) execute(connection, "DELETE FROM store_stamps WHERE stamp = ?", stamp);
 				connection.commit();
-				return reply;
+				return view;
 			} catch (SQLException | IOException | RequestFailure | RuntimeException e) {
 				try {
 					connection.rollback();
@@ -103,216 +156,225 @@ final class MySqlPublicationStore implements PublicationStore {
 		}
 	}
 
-	/** Relational projection of the server's state within one JDBC transaction. */
+	/** Take the next stamp and record it as in flight, in a transaction of its own. */
+	private long allocate() throws SQLException {
+		try (Connection connection = connector.connect()) {
+			connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+			connection.setAutoCommit(false);
+			try {
+				execute(connection, "UPDATE store_state SET last_stamp = LAST_INSERT_ID(last_stamp + 1) WHERE id = 1");
+				long stamp = query(connection, "SELECT LAST_INSERT_ID()", r -> r.getLong(1)).get(0);
+				execute(connection, "INSERT INTO store_stamps (stamp) VALUES (?)", stamp);
+				connection.commit();
+				return stamp;
+			} catch (SQLException | RuntimeException e) {
+				connection.rollback();
+				throw e;
+			}
+		}
+	}
+
+	/** Remove the stamp of a failed attempt from those in flight, if it has one. Its transaction wrote nothing. */
+	private void release(long stamp) {
+		if (stamp == 0) return;
+		try (Connection connection = autocommit()) {
+			execute(connection, "DELETE FROM store_stamps WHERE stamp = ?", stamp);
+		} catch (SQLException e) {
+			// The watermark stays below the stamp, which only makes deltas larger, until the server restarts.
+			System.err.println("Could not release stamp " + stamp + " (" + e.getSQLState() + "/" + e.getErrorCode() + ")");
+		}
+	}
+
+	/** Keep only the newest receipts. This needs no serializability, so it runs outside the request's transaction. */
+	private void pruneReceipts() {
+		try (Connection connection = autocommit()) {
+			Long newest = query(connection, "SELECT MAX(receipt_order) FROM store_receipts", r -> r.getObject(1, Long.class)).get(0);
+			if (newest != null && newest > MAX_RECEIPTS) {
+				execute(connection, "DELETE FROM store_receipts WHERE receipt_order <= ?", newest - MAX_RECEIPTS);
+			}
+		} catch (SQLException e) {
+			System.err.println("Could not prune receipts (" + e.getSQLState() + "/" + e.getErrorCode() + ")");
+		}
+	}
+
+	/** Reads and writes within one JDBC transaction. */
 	private static final class SqlView implements View {
 		private final Connection connection;
 		private final boolean write;
+		private final long stamp;
+		private JSONObject reply;
+		private boolean wroteReceipts;
 
-		private SqlView(Connection connection, boolean write) {
+		private SqlView(Connection connection, boolean write, long stamp) {
 			this.connection = connection;
 			this.write = write;
+			this.stamp = stamp;
 		}
 
 		@Override public boolean writes() { return write; }
 
-		@Override public JSONObject load() throws SQLException {
-			String sql = "SELECT head_revision, receipt_seq, commit_seq FROM store_state WHERE id = 1";
-			if (write) sql += " FOR UPDATE";
-			List<JSONObject> heads = query(sql, r -> new JSONObject().put("revision", r.getString(1))
-					.put("receiptSequence", r.getLong(2)).put("commitSequence", r.getLong(3)));
-			if (heads.isEmpty()) throw new SQLException("The store's state row is missing.");
-			JSONObject entry = heads.get(0);
-			Map<String, JSONObject> items = new LinkedHashMap<>();
-			JSONObject retired = new JSONObject();
-			query("SELECT item_id, name, note, due_ms, one_shot, item_version, retired_by, retirement_target "
-					+ "FROM store_items ORDER BY item_id", r -> {
-				String id = r.getString(1);
-				if (r.getString(7) != null) {
-					retired.put(id, new JSONObject().put("opId", r.getString(7)).put("actionItemId", r.getString(8))
-							.put("roots", new JSONArray()));
-				} else {
-					Long due = r.getObject(4, Long.class);
-					items.put(id, new JSONObject().put("id", id).put("name", r.getString(2)).put("note", r.getString(3))
-							.put("due", due == null ? JSONObject.NULL : due).put("oneShot", r.getBoolean(5))
-							.put("version", r.getString(6)).put("completionIds", new JSONArray()).put("children", new JSONArray()));
-				}
-				return null;
+		@Override
+		public long stamp() {
+			if (!write) throw new IllegalStateException("A read-only transaction has no stamp.");
+			return stamp;
+		}
+
+		@Override
+		public Map<String, ItemRow> items(Collection<String> ids) throws SQLException {
+			Map<String, ItemRow> found = new HashMap<>();
+			for (ItemRow row : select("SELECT " + ITEM_COLUMNS + " FROM store_items WHERE item_id IN ", "", ids, r ->
+					new ItemRow(r.getString(1), r.getString(2), r.getString(3), r.getObject(4, Long.class), r.getBoolean(5),
+							r.getString(6), r.getString(7), r.getString(8), r.getLong(9)))) {
+				found.put(row.id(), row);
+			}
+			return found;
+		}
+
+		@Override
+		public List<CompletionRow> completions(Collection<String> ids) throws SQLException {
+			return select("SELECT item_id, completion_id, cleared FROM store_completion_ids WHERE item_id IN ", "", ids,
+					r -> new CompletionRow(r.getString(1), r.getString(2), r.getBoolean(3)));
+		}
+
+		@Override
+		public List<LinkRow> linksFrom(Collection<String> parents) throws SQLException {
+			List<LinkRow> rows = select("SELECT " + LINK_COLUMNS + " FROM store_links WHERE parent_id IN ", "", parents,
+					MySqlPublicationStore::link);
+			rows.sort((left, right) -> {
+				int parent = left.parent().compareTo(right.parent());
+				if (parent != 0) return parent;
+				int position = Integer.compare(left.position(), right.position());
+				return position != 0 ? position : left.id().compareTo(right.id());
 			});
-			query("SELECT link_id, parent_id, child_id FROM store_links ORDER BY parent_id, position_no, link_id", r -> {
-				items.get(r.getString(2)).getJSONArray("children")
-						.put(new JSONObject().put("id", r.getString(1)).put("itemId", r.getString(3)));
-				return null;
-			});
-			JSONObject cleared = new JSONObject();
-			query("SELECT item_id, completion_id, cleared FROM store_completion_ids"
-					+ (write ? "" : " WHERE cleared = FALSE") + " ORDER BY item_id, completion_id", r -> {
-				String item = r.getString(1), id = r.getString(2);
-				if (r.getBoolean(3)) {
-					if (!cleared.has(item)) cleared.put(item, new JSONObject());
-					cleared.getJSONObject(item).put(id, true);
-				} else {
-					items.get(item).getJSONArray("completionIds").put(id);
-				}
-				return null;
-			});
-			for (JSONObject item : items.values()) item.put("completed", !item.getJSONArray("completionIds").isEmpty());
-			query("SELECT item_id, root_id FROM store_retirement_visibility ORDER BY root_id", r -> {
-				retired.getJSONObject(r.getString(1)).getJSONArray("roots").put(r.getString(2));
-				return null;
-			});
-			JSONObject entryPoints = new JSONObject();
-			query("SELECT item_id, since_ms, rate_minute, used_operations FROM store_entry_points", r -> {
-				entryPoints.put(r.getString(1), new JSONObject().put("since", r.getLong(2))
-						.put("rateMinute", r.getLong(3)).put("usedOperations", r.getInt(4)));
-				return null;
-			});
-			entry.put("graph", new JSONObject().put("items", new JSONArray(items.values())))
-					.put("retired", retired).put("entryPoints", entryPoints);
-			entry.put("journal", new JSONArray(query("SELECT from_revision, changes_json FROM store_journal "
-					+ "ORDER BY commit_order", r -> new JSONObject(r.getString(2)).put("from", r.getString(1)))));
-			if (write) {
-				entry.put("completionClears", cleared);
-				entry.put("receipts", new JSONArray(query("SELECT op_id, submitted_root, outcome, action_json, effects_json "
-						+ "FROM store_receipts ORDER BY receipt_order", r -> {
-					JSONObject receipt = new JSONObject().put("opId", r.getString(1)).put("root", r.getString(2))
-							.put("status", r.getString(3)).put("operation", new JSONObject(r.getString(4)));
-					String effects = r.getString(5);
-					if (effects != null) receipt.put("effects", new JSONArray(effects));
-					return receipt;
-				})));
-				entry.put("retiredLinks", new JSONArray(query("SELECT link_id FROM store_retired_links", r -> r.getString(1))));
-			}
-			return entry;
+			return rows;
 		}
 
-		@Override public void update(JSONObject previous, JSONObject entry) throws SQLException {
-			if (!write) throw new IllegalStateException("A read-only transaction cannot write.");
-			Rows before = Rows.from(previous), after = Rows.from(entry);
-			writeItems(before, after);
-			writeEntryPoints(before, after);
-			writeGraph(before, after);
-			long receipts = writeReceipts(previous, entry);
-			long commits = previous.getLong("commitSequence");
-			String revision = entry.getString("revision");
-			if (!revision.equals(previous.getString("revision"))) {
-				JSONArray journal = entry.getJSONArray("journal");
-				JSONObject last = journal.getJSONObject(journal.length() - 1);
-				JSONObject changes = new JSONObject().put("changed", last.getJSONArray("changed"))
-						.put("retired", last.getJSONArray("retired"));
-				execute("INSERT INTO store_journal (commit_order, from_revision, changes_json) VALUES (?, ?, ?)",
-						++commits, last.getString("from"), changes.toString());
-				execute("DELETE FROM store_journal WHERE commit_order <= ?", commits - journal.length());
-			}
-			execute("UPDATE store_state SET head_revision = ?, receipt_seq = ?, commit_seq = ? WHERE id = 1",
-					revision, receipts, commits);
+		@Override
+		public List<LinkRow> linksTo(Collection<String> children) throws SQLException {
+			return select("SELECT " + LINK_COLUMNS + " FROM store_links WHERE child_id IN ", "", children,
+					MySqlPublicationStore::link);
 		}
 
-		private void writeItems(Rows before, Rows after) throws SQLException {
-			List<Object[]> newItems = new ArrayList<>(), changedItems = new ArrayList<>();
-			for (ItemRow item : after.items.values()) {
-				ItemRow old = before.items.get(item.id());
-				if (old == null) newItems.add(item.parameters());
-				else if (!item.equals(old)) changedItems.add(item.parameters());
-			}
-			batch("INSERT INTO store_items (name, note, due_ms, one_shot, item_version, retired_by, retirement_target, "
-					+ "item_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", newItems);
-			batch("UPDATE store_items SET name = ?, note = ?, due_ms = ?, one_shot = ?, item_version = ?, retired_by = ?, "
-					+ "retirement_target = ? WHERE item_id = ?", changedItems);
+		@Override
+		public List<LinkRow> links(Collection<String> ids) throws SQLException {
+			return select("SELECT " + LINK_COLUMNS + " FROM store_links WHERE link_id IN ", "", ids, MySqlPublicationStore::link);
 		}
 
-		private void writeEntryPoints(Rows before, Rows after) throws SQLException {
-			List<Object[]> added = new ArrayList<>(), changed = new ArrayList<>();
-			for (EntryRow entry : after.entryPoints.values()) {
-				EntryRow old = before.entryPoints.get(entry.id());
-				if (old == null) added.add(entry.parameters());
-				else if (!entry.equals(old)) changed.add(new Object[]{entry.rateMinute(), entry.usedOperations(), entry.id()});
-			}
-			batch("INSERT INTO store_entry_points (since_ms, rate_minute, used_operations, item_id) VALUES (?, ?, ?, ?)", added);
-			batch("UPDATE store_entry_points SET rate_minute = ?, used_operations = ? WHERE item_id = ?", changed);
+		@Override
+		public Set<String> retiredLinks(Collection<String> ids) throws SQLException {
+			return new HashSet<>(select("SELECT link_id FROM store_retired_links WHERE link_id IN ", "", ids,
+					r -> r.getString(1)));
 		}
 
-		private void writeGraph(Rows before, Rows after) throws SQLException {
-			List<Object[]> addedLinks = new ArrayList<>(), changedLinks = new ArrayList<>(), removedLinks = new ArrayList<>();
-			for (LinkRow link : after.links.values()) {
-				LinkRow old = before.links.get(link.id());
-				if (old == null) addedLinks.add(link.parameters());
-				else if (!link.equals(old)) changedLinks.add(link.parameters());
+		@Override
+		public Map<String, EntryRow> entryPoints(Collection<String> ids) throws SQLException {
+			Map<String, EntryRow> found = new HashMap<>();
+			for (EntryRow row : select("SELECT item_id, since_ms, rate_minute, used_operations FROM store_entry_points "
+					+ "WHERE item_id IN ", "", ids, r -> new EntryRow(r.getString(1), r.getLong(2), r.getLong(3), r.getInt(4)))) {
+				found.put(row.id(), row);
 			}
-			for (String link : before.links.keySet()) if (!after.links.containsKey(link)) removedLinks.add(new Object[]{link});
-			batch("DELETE FROM store_links WHERE link_id = ?", removedLinks);
-			batch("INSERT INTO store_links (parent_id, child_id, position_no, link_id) VALUES (?, ?, ?, ?)", addedLinks);
-			batch("UPDATE store_links SET parent_id = ?, child_id = ?, position_no = ? WHERE link_id = ?", changedLinks);
-			List<Object[]> retiredLinks = new ArrayList<>();
-			for (String link : after.retiredLinks) {
-				if (!before.retiredLinks.contains(link)) retiredLinks.add(new Object[]{link});
-			}
-			batch("INSERT INTO store_retired_links (link_id) VALUES (?)", retiredLinks);
-
-			List<Object[]> newCompletions = new ArrayList<>(), changedCompletions = new ArrayList<>(), removedCompletions = new ArrayList<>();
-			for (Map.Entry<CompletionKey, Boolean> completion : after.completions.entrySet()) {
-				CompletionKey key = completion.getKey();
-				Boolean old = before.completions.get(key), cleared = completion.getValue();
-				Object[] parameters = {cleared, key.item(), key.id()};
-				if (old == null) newCompletions.add(parameters);
-				else if (!Objects.equals(old, cleared)) changedCompletions.add(parameters);
-			}
-			for (CompletionKey completion : before.completions.keySet()) {
-				if (!after.completions.containsKey(completion)) removedCompletions.add(new Object[]{completion.item(), completion.id()});
-			}
-			batch("DELETE FROM store_completion_ids WHERE item_id = ? AND completion_id = ?", removedCompletions);
-			batch("INSERT INTO store_completion_ids (cleared, item_id, completion_id) VALUES (?, ?, ?)", newCompletions);
-			batch("UPDATE store_completion_ids SET cleared = ? WHERE item_id = ? AND completion_id = ?", changedCompletions);
-
-			List<Object[]> visibility = new ArrayList<>();
-			for (RetirementRoot root : after.retirementRoots) {
-				if (!before.retirementRoots.contains(root)) visibility.add(new Object[]{root.item(), root.root()});
-			}
-			batch("INSERT INTO store_retirement_visibility (item_id, root_id) VALUES (?, ?)", visibility);
+			return found;
 		}
 
-		private long writeReceipts(JSONObject previous, JSONObject entry) throws SQLException {
-			Set<String> old = receiptIds(previous.getJSONArray("receipts"));
-			Set<String> retained = receiptIds(entry.getJSONArray("receipts"));
-			List<Object[]> removed = new ArrayList<>(), added = new ArrayList<>();
-			for (String id : old) if (!retained.contains(id)) removed.add(new Object[]{id});
-			JSONArray receipts = entry.getJSONArray("receipts");
-			long sequence = previous.getLong("receiptSequence");
-			for (int i = 0; i < receipts.length(); i++) {
-				JSONObject receipt = receipts.getJSONObject(i);
-				String id = receipt.getString("opId");
-				if (old.contains(id)) continue;
-				JSONArray effects = receipt.optJSONArray("effects");
-				added.add(new Object[]{id, receipt.getString("root"), ++sequence, receipt.getString("status"),
-						receipt.getJSONObject("operation").toString(), effects == null ? null : effects.toString()});
+		@Override
+		public EntryRow lockEntryPoint(String id) throws SQLException {
+			if (!write) throw new IllegalStateException("A read-only transaction takes no locks.");
+			List<EntryRow> rows = query(connection, "SELECT item_id, since_ms, rate_minute, used_operations "
+					+ "FROM store_entry_points WHERE item_id = ? FOR UPDATE",
+					r -> new EntryRow(r.getString(1), r.getLong(2), r.getLong(3), r.getInt(4)), id);
+			return rows.isEmpty() ? null : rows.get(0);
+		}
+
+		@Override
+		public Map<String, Long> retirementsVisibleTo(String root) throws SQLException {
+			Map<String, Long> found = new TreeMap<>();
+			query(connection, "SELECT v.item_id, i.stamp FROM store_retirement_visibility v "
+					+ "JOIN store_items i ON i.item_id = v.item_id WHERE v.root_id = ?", r -> found.put(r.getString(1), r.getLong(2)), root);
+			return found;
+		}
+
+		@Override
+		public Map<String, Receipt> receipts(Collection<String> opIds) throws SQLException {
+			Map<String, Receipt> found = new HashMap<>();
+			for (Receipt receipt : select("SELECT op_id, submitted_root, outcome, action_json, effects_json "
+					+ "FROM store_receipts WHERE op_id IN ", "", opIds,
+					r -> new Receipt(r.getString(1), r.getString(2), r.getString(3), r.getString(4), r.getString(5)))) {
+				found.put(receipt.opId(), receipt);
 			}
-			batch("DELETE FROM store_receipts WHERE op_id = ?", removed);
-			batch("INSERT INTO store_receipts (op_id, submitted_root, receipt_order, outcome, action_json, effects_json) "
-					+ "VALUES (?, ?, ?, ?, ?, ?)", added);
-			return sequence;
+			return found;
 		}
 
-		private static Set<String> receiptIds(JSONArray receipts) {
-			Set<String> ids = new HashSet<>();
-			for (int i = 0; i < receipts.length(); i++) ids.add(receipts.getJSONObject(i).getString("opId"));
-			return ids;
-		}
-
-		<T> List<T> query(String sql, RowReader<T> reader, Object... values) throws SQLException {
+		/** Run prefix with an IN list of keys, in chunks, followed by suffix. */
+		private <T> List<T> select(String prefix, String suffix, Collection<String> keys, RowReader<T> reader)
+				throws SQLException {
 			List<T> rows = new ArrayList<>();
-			try (PreparedStatement statement = connection.prepareStatement(sql)) {
-				bind(statement, values);
-				try (ResultSet result = statement.executeQuery()) {
-					while (result.next()) rows.add(reader.read(result));
-				}
+			List<String> distinct = new ArrayList<>(new LinkedHashSet<>(keys));
+			for (int start = 0; start < distinct.size(); start += CHUNK) {
+				List<String> chunk = distinct.subList(start, Math.min(distinct.size(), start + CHUNK));
+				String sql = prefix + "(" + String.join(", ", Collections.nCopies(chunk.size(), "?")) + ")" + suffix;
+				rows.addAll(query(connection, sql, reader, chunk.toArray()));
 			}
 			return rows;
 		}
 
-		void execute(String sql, Object... values) throws SQLException {
-			try (PreparedStatement statement = connection.prepareStatement(sql)) {
-				bind(statement, values);
-				statement.executeUpdate();
+		@Override
+		public void write(Changes changes) throws SQLException {
+			if (!write) throw new IllegalStateException("A read-only transaction cannot write.");
+			List<Object[]> newItems = new ArrayList<>(), changedItems = new ArrayList<>();
+			for (ItemRow row : changes.newItems) newItems.add(itemParameters(row));
+			for (ItemRow row : changes.changedItems) changedItems.add(itemParameters(row));
+			batch("INSERT INTO store_items (name, note, due_ms, one_shot, item_version, retired_by, retirement_target, "
+					+ "stamp, item_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", newItems);
+			batch("UPDATE store_items SET name = ?, note = ?, due_ms = ?, one_shot = ?, item_version = ?, retired_by = ?, "
+					+ "retirement_target = ?, stamp = ? WHERE item_id = ?", changedItems);
+
+			List<Object[]> newEntries = new ArrayList<>(), changedEntries = new ArrayList<>();
+			for (EntryRow row : changes.newEntryPoints) {
+				newEntries.add(new Object[] {row.since(), row.rateMinute(), row.usedOperations(), row.id()});
 			}
+			for (EntryRow row : changes.changedEntryPoints) {
+				changedEntries.add(new Object[] {row.rateMinute(), row.usedOperations(), row.id()});
+			}
+			batch("INSERT INTO store_entry_points (since_ms, rate_minute, used_operations, item_id) VALUES (?, ?, ?, ?)", newEntries);
+			batch("UPDATE store_entry_points SET rate_minute = ?, used_operations = ? WHERE item_id = ?", changedEntries);
+
+			List<Object[]> removedLinks = new ArrayList<>(), newLinks = new ArrayList<>(), movedLinks = new ArrayList<>();
+			for (String id : changes.removedLinks) removedLinks.add(new Object[] {id});
+			for (LinkRow row : changes.newLinks) {
+				newLinks.add(new Object[] {row.parent(), row.child(), row.position(), row.stamp(), row.id()});
+			}
+			for (LinkRow row : changes.movedLinks) movedLinks.add(new Object[] {row.parent(), row.child(), row.position(), row.id()});
+			batch("DELETE FROM store_links WHERE link_id = ?", removedLinks);
+			batch("INSERT INTO store_links (parent_id, child_id, position_no, stamp, link_id) VALUES (?, ?, ?, ?, ?)", newLinks);
+			batch("UPDATE store_links SET parent_id = ?, child_id = ?, position_no = ? WHERE link_id = ?", movedLinks);
+			List<Object[]> retiredLinks = new ArrayList<>();
+			for (String id : changes.retiredLinks) retiredLinks.add(new Object[] {id});
+			batch("INSERT INTO store_retired_links (link_id) VALUES (?)", retiredLinks);
+
+			List<Object[]> removed = new ArrayList<>(), added = new ArrayList<>(), changed = new ArrayList<>();
+			for (CompletionRow row : changes.removedCompletions) removed.add(new Object[] {row.item(), row.completionId()});
+			for (CompletionRow row : changes.newCompletions) added.add(new Object[] {row.cleared(), row.item(), row.completionId()});
+			for (CompletionRow row : changes.changedCompletions) changed.add(new Object[] {row.cleared(), row.item(), row.completionId()});
+			batch("DELETE FROM store_completion_ids WHERE item_id = ? AND completion_id = ?", removed);
+			batch("INSERT INTO store_completion_ids (cleared, item_id, completion_id) VALUES (?, ?, ?)", added);
+			batch("UPDATE store_completion_ids SET cleared = ? WHERE item_id = ? AND completion_id = ?", changed);
+
+			List<Object[]> visibility = new ArrayList<>();
+			for (VisibilityRow row : changes.visibility) visibility.add(new Object[] {row.item(), row.root()});
+			batch("INSERT INTO store_retirement_visibility (item_id, root_id) VALUES (?, ?)", visibility);
+
+			List<Object[]> receipts = new ArrayList<>();
+			for (Receipt receipt : changes.receipts) {
+				receipts.add(new Object[] {receipt.opId(), receipt.root(), receipt.status(), receipt.operation(), receipt.effects()});
+			}
+			batch("INSERT INTO store_receipts (op_id, submitted_root, outcome, action_json, effects_json) "
+					+ "VALUES (?, ?, ?, ?, ?)", receipts);
+			wroteReceipts |= !receipts.isEmpty();
+		}
+
+		private static Object[] itemParameters(ItemRow row) {
+			return new Object[] {row.name(), row.note(), row.due(), row.oneShot(), row.version(), row.retiredBy(),
+					row.retirementTarget(), row.stamp(), row.id()};
 		}
 
 		private void batch(String sql, List<Object[]> rows) throws SQLException {
@@ -325,10 +387,10 @@ final class MySqlPublicationStore implements PublicationStore {
 				statement.executeBatch();
 			}
 		}
+	}
 
-		private static void bind(PreparedStatement statement, Object[] values) throws SQLException {
-			for (int i = 0; i < values.length; i++) statement.setObject(i + 1, values[i]);
-		}
+	private static LinkRow link(ResultSet r) throws SQLException {
+		return new LinkRow(r.getString(1), r.getString(2), r.getString(3), r.getInt(4), r.getLong(5));
 	}
 
 	/** Maps a query result while its statement is open. */
@@ -336,72 +398,26 @@ final class MySqlPublicationStore implements PublicationStore {
 		T read(ResultSet row) throws SQLException;
 	}
 
-	private record ItemRow(String id, String name, String note, Long due, boolean oneShot, String version,
-			String retiredBy, String retirementTarget) {
-		Object[] parameters() {
-			return new Object[]{name, note, due, oneShot, version, retiredBy, retirementTarget, id};
+	private static <T> List<T> query(Connection connection, String sql, RowReader<T> reader, Object... values)
+			throws SQLException {
+		List<T> rows = new ArrayList<>();
+		try (PreparedStatement statement = connection.prepareStatement(sql)) {
+			bind(statement, values);
+			try (ResultSet result = statement.executeQuery()) {
+				while (result.next()) rows.add(reader.read(result));
+			}
+		}
+		return rows;
+	}
+
+	private static void execute(Connection connection, String sql, Object... values) throws SQLException {
+		try (PreparedStatement statement = connection.prepareStatement(sql)) {
+			bind(statement, values);
+			statement.executeUpdate();
 		}
 	}
 
-	private record LinkRow(String id, String parent, String child, int position) {
-		Object[] parameters() { return new Object[]{parent, child, position, id}; }
-	}
-
-	private record EntryRow(String id, long since, long rateMinute, int usedOperations) {
-		Object[] parameters() { return new Object[]{since, rateMinute, usedOperations, id}; }
-	}
-
-	private record CompletionKey(String item, String id) {}
-	private record RetirementRoot(String item, String root) {}
-
-	/** Comparable relational rows for computing the writes between two states. */
-	private static final class Rows {
-		final Map<String, ItemRow> items = new LinkedHashMap<>();
-		final Map<String, LinkRow> links = new LinkedHashMap<>();
-		final Map<String, EntryRow> entryPoints = new HashMap<>();
-		final Map<CompletionKey, Boolean> completions = new LinkedHashMap<>();
-		final Set<RetirementRoot> retirementRoots = new HashSet<>();
-		final Set<String> retiredLinks = new TreeSet<>();
-
-		static Rows from(JSONObject entry) {
-			Rows rows = new Rows();
-			JSONObject clears = entry.optJSONObject("completionClears");
-			if (clears != null) for (String item : clears.keySet()) {
-				for (String id : clears.getJSONObject(item).keySet()) rows.completions.put(new CompletionKey(item, id), true);
-			}
-			JSONArray items = entry.getJSONObject("graph").getJSONArray("items");
-			for (int i = 0; i < items.length(); i++) rows.addItem(items.getJSONObject(i));
-			JSONObject retired = entry.optJSONObject("retired");
-			if (retired != null) for (String item : retired.keySet()) {
-				JSONObject marker = retired.getJSONObject(item);
-				rows.items.put(item, new ItemRow(item, null, null, null, true, null,
-						marker.getString("opId"), marker.optString("actionItemId", item)));
-				JSONArray roots = marker.optJSONArray("roots");
-				if (roots != null) for (int i = 0; i < roots.length(); i++) rows.retirementRoots.add(new RetirementRoot(item, roots.getString(i)));
-			}
-			JSONObject entryPoints = entry.getJSONObject("entryPoints");
-			for (String id : entryPoints.keySet()) {
-				JSONObject point = entryPoints.getJSONObject(id);
-				rows.entryPoints.put(id, new EntryRow(id, point.getLong("since"), point.getLong("rateMinute"),
-						point.getInt("usedOperations")));
-			}
-			JSONArray retiredLinks = entry.optJSONArray("retiredLinks");
-			if (retiredLinks != null) for (int i = 0; i < retiredLinks.length(); i++) rows.retiredLinks.add(retiredLinks.getString(i));
-			return rows;
-		}
-
-		private void addItem(JSONObject row) {
-			String id = row.getString("id");
-			items.put(id, new ItemRow(id, row.getString("name"), row.getString("note"),
-					row.isNull("due") ? null : row.getLong("due"), row.getBoolean("oneShot"), row.getString("version"), null, null));
-			JSONArray active = row.getJSONArray("completionIds");
-			for (int i = 0; i < active.length(); i++) completions.put(new CompletionKey(id, active.getString(i)), false);
-			JSONArray children = row.getJSONArray("children");
-			for (int position = 0; position < children.length(); position++) {
-				JSONObject child = children.getJSONObject(position);
-				String link = child.getString("id");
-				links.put(link, new LinkRow(link, id, child.getString("itemId"), position));
-			}
-		}
+	private static void bind(PreparedStatement statement, Object[] values) throws SQLException {
+		for (int i = 0; i < values.length; i++) statement.setObject(i + 1, values[i]);
 	}
 }

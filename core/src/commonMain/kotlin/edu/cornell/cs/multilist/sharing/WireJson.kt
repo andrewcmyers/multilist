@@ -205,33 +205,6 @@ object WireJson {
         return Snapshot(root, items, versions, retired)
     }
 
-    /**
-     * Every item a server stores, with the version of each, linked into one acyclic graph that
-     * may have any number of roots.
-     */
-    class ItemStore(
-        @JvmField val items: LinkedHashMap<String, Item>,
-        @JvmField val versions: LinkedHashMap<String, String>,
-    )
-
-    /** Encode every item of [store], with no root. */
-    fun itemStore(store: ItemStore): JsonObject {
-        val records = buildJsonArray {
-            for (item in store.items.values) add(record(item, store.versions[item.id()]))
-        }
-        return buildJsonObject { put("items", records) }
-    }
-
-    /** Decode a store encoded by [itemStore], validating that its links form an acyclic graph. */
-    fun itemStore(json: JsonObject): ItemStore {
-        val items = LinkedHashMap<String, Item>()
-        val versions = LinkedHashMap<String, String>()
-        val outgoing = readRecords(json.arr("items"), items, versions)
-        validateGraph(null, outgoing, true)
-        link(items, outgoing)
-        return ItemStore(items, versions)
-    }
-
     /** Install the validated child links [outgoing], by parent ID, among [items]. */
     private fun link(items: Map<String, Item>, outgoing: Map<String, Map<String, String>>) {
         for ((parentId, links) in outgoing) {

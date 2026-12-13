@@ -44,10 +44,9 @@ an edit attach a child that is not yet reachable from the URL's item.
 - **Retirements**: one-shot items removed on completion, with the entry points that could
   see them, as today.
 - **Receipts**: by operation ID alone (a UUID), with the entry point it was submitted
-  through and its outcome and effects, bounded as today.
-- **Journal**: one global revision. Each commit records the revision it started from, the
-  items it changed, the links it added, and the items it retired. It keeps the last 128
-  commits, as the per-graph journal did.
+  through and its outcome and effects. The newest 2048 are kept.
+- **Stamps**: every item, link, and retirement records the stamp of the transaction that
+  last changed it (see Transactions). There is no revision and no journal.
 
 ## Requests
 
@@ -83,12 +82,28 @@ The rules of `SyncEdit` and `play` stay as they are, applied to the global graph
 
 ## Cursors and deltas
 
-A cursor names a revision as seen through ITEM: it is the name-based UUID of ITEM and
-the revision, as before, so it needs no table and is still a UUID. A delta for ITEM since
-a revision contains the records, reachable from ITEM now, of the items changed since,
-plus everything below links added since (which may have become newly reachable), plus
-visible retirements. If the revision is older than the journal, the reply is a full
-snapshot.
+A change records its stamp only on the rows it changes: changing an item touches nothing
+above it. A sync finds the changes itself, since it walks everything ITEM reaches anyway to
+decide what is visible.
+
+Before a sync's transaction starts, the server reads the *watermark* W: one less than the
+lowest stamp still in flight, or the highest stamp allocated if none is. Every transaction
+stamped W or lower has committed, so the sync's transaction sees its changes. The reply's
+cursor carries W. The next sync through ITEM sends, among what ITEM reaches now:
+
+- the records of items stamped after the cursor's W;
+- everything below links stamped after it, which may have become newly reachable;
+- the retirements visible to ITEM stamped after it.
+
+A transaction that was still in flight at the earlier sync has a stamp above that sync's W,
+so the next sync picks it up; sending a record again is harmless. Cursors never expire, so
+there is no full snapshot for a client that was away long.
+
+The cursor is still a UUID: 16 bits check the store and ITEM, 48 bits hold W, and 64 bits
+are a digest of the stamps of everything ITEM reaches and of its visible retirements. A
+cursor from another store or another item gets a full snapshot. Clients treat an unchanged
+cursor as "nothing changed", so when the digest is unchanged the server returns the
+client's own cursor and an empty delta.
 
 ## Limits
 
@@ -100,22 +115,47 @@ snapshot.
 
 ## Transactions
 
-A write locks the whole store: one row in MySQL (`SELECT ... FOR UPDATE`) and the
-existing monitor in the file store. Reads see one consistent snapshot. At this server's
-scale this is simplest and safe. If contention appears, writes can instead lock the items
-they touch, but completion propagation reaches ancestors outside the request's view, so
-the set of rows to lock is not known in advance; that is a later optimization.
+Every request runs in one transaction, which starts with nothing loaded and reads rows by
+key as it needs them: the items ITEM reaches, the ancestors of items whose completion or
+retirement depends on other links, the entry points among those, and receipts, link IDs,
+and retirements by ID. Its cache lasts only for the transaction, so the database sees
+every read. Nothing locks the whole store: two writes conflict only when they touch
+common rows, such as the same checklist or the rate counters of the same entry point.
 
-To begin with, a request loads every item and link. Loading only what is reachable from
-the request's item and the ancestors of what it changes is a later optimization.
+- A transaction that writes is SERIALIZABLE. It first locks ITEM's entry point, which it
+  updates anyway for the rate limit, so writes through one link queue instead of
+  deadlocking over rows they have both read. A transaction aborted by a deadlock or
+  serialization failure is retried from the start.
+- A read-only transaction reads a consistent snapshot without locks, so readers never
+  hold up writers. This is still serializable: writers hold their locks until they
+  commit, so the order of commits is a serial order, and the snapshot holds a prefix of
+  it.
+
+In a test where four writers edit one checklist and two edit others while a reader
+follows the first, MySQL detects about three deadlocks in 144 edits, each resolved by a
+retry. Locking in a fixed order would avoid them, but a transaction learns what it reads
+only by reading, so that would take a second pass for every write.
+
+Stamps come from a counter that is bumped in its own small transaction, which also records
+the stamp as in flight. A transaction that writes takes a new stamp on each attempt, and
+its commit removes the stamp from the in-flight set together with its other changes. An
+attempt that fails removes its stamp separately; stamps are never reused, and gaps are
+harmless. The watermark is read without locks in one statement, so it sees the counter
+and the in-flight set consistently. At startup the server clears stamps left in flight by
+an earlier process. This assumes one server process per database.
+
+Work that need not be serializable stays out of the request's transaction, so it does not
+lock large ranges: the server-wide totals for the storage limits are counted beforehand,
+and old receipts are pruned afterward.
 
 ## Storage
 
-- **MySQL**: the per-graph tables without `source_id`, named with a `store_` prefix:
-  `graphs` became the single `store_state` row, `published_roots` became
-  `store_entry_points`, and `sync_changes` became the global `store_journal`. An
-  administrator applies the schema; the server's own user needs only data access.
-- **File store**: one JSON document for the whole store.
+- **MySQL**: tables named with a `store_` prefix, one row per item, link, completion ID,
+  entry point, retirement visibility, receipt, and in-flight stamp, with `store_state`
+  holding only the stamp counter and the store's random ID. An administrator applies the
+  schema; the server's own user needs only data access.
+- **File store**: the same rows in one JSON document, held in memory and replaced
+  atomically on each commit. Its transactions run one at a time.
 - Data from per-graph servers is not converted: the store starts empty, and devices
   that followed the old checklists keep their copies as private lists, which they can
   publish again. (A conversion was written and checked against data from the previous
@@ -132,7 +172,10 @@ the request's item and the ancestors of what it changes is a later optimization.
 
 ## Tests
 
-As implemented: `GlobalStoreTest` covers publishing around a shared checklist, deltas
+As implemented: `ConcurrentSyncTest.concurrentWritersAndReader` runs concurrent writers
+on shared and separate checklists while a reader follows by deltas, and checks that no
+write or change is missed (a watermark that ignores stamps in flight fails it).
+`GlobalStoreTest` covers publishing around a shared checklist, deltas
 and edits through either link, completion hidden from a link that does not reach the
 parent, one-shot retirement with a child kept by another entry point, and refusing
 unreachable new items. The existing scenario and convergence tests run unchanged against the new store, with
@@ -152,4 +195,9 @@ share items.
 
 - Revoking capabilities, and per-user publishing keys.
 - Garbage collection of items no entry point reaches.
-- Locking or loading less than the whole store.
+- Several server processes sharing one database (in-flight stamps are cleared at startup).
+- Deadlock-free retries. An attempt that loses a deadlock has learned roughly what it reads
+  and writes; its retry could lock those items `FOR UPDATE` in UUID order before running,
+  and start over with a larger set if the graph changed in between. Taking exclusive locks
+  up front avoids shared locks being upgraded; range locks on the link index are not
+  covered.
