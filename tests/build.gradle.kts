@@ -30,8 +30,6 @@ dependencies {
 val unitTests = mapOf(
     "ioTest" to "IOTest",
     "fixtureTest" to "FixtureTest",
-    "completionTest" to "model.CompletionTest",
-    "sharingTest" to "model.SharingTest",
     "wireTest" to "sharing.WireTest",
     "storageTest" to "StorageTest",
 )
@@ -75,6 +73,8 @@ val concurrentSyncTest by tasks.registering(JavaExec::class) {
 }
 
 tasks.named("check") {
+    // The core's own tests, which run on the JVM and in Node.js.
+    dependsOn(":core:check")
     dependsOn(unitTestTasks)
     dependsOn(concurrentSyncTest)
 }

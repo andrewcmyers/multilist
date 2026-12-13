@@ -24,7 +24,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Set;
 import org.json.JSONException;
-import org.json.JSONObject;
 
 /// Reads and writes the saved device state and .mlist files, which are JSON documents in the
 /// format of Storage. Files exported by earlier versions, which used Java serialization, can
@@ -36,11 +35,9 @@ final class IO {
 	/// the text reads back.
 	static String encodeState(Model model) throws IOException {
 		try {
-			String text = Storage.model(model).toString();
+			String text = Storage.modelText(model);
 			decodeState(text);
 			return text;
-		} catch (JSONException e) {
-			throw new IOException("Could not save the checklists: " + e.getMessage(), e);
 		} catch (RuntimeException e) {
 			throw new IOException("Could not save the checklists: " + e.getMessage(), e);
 		}
@@ -49,7 +46,7 @@ final class IO {
 	/// Read device state saved by encodeState.
 	static Model decodeState(String text) throws IOException {
 		try {
-			return Storage.model(new JSONObject(text));
+			return Storage.model(text);
 		} catch (JSONException e) {
 			throw new IOException("Invalid saved state: " + e.getMessage(), e);
 		} catch (RuntimeException | StackOverflowError e) {
@@ -73,9 +70,9 @@ final class IO {
 	static void exportToFile(Item item, OutputStream stream) throws IOException {
 		try (OutputStream file = new BufferedOutputStream(stream)) {
 			Item checklist = item.copyChecklist();
-			JSONObject json = item.isRoot() ? Storage.model(new Model(checklist)) : Storage.checklist(checklist);
-			file.write(json.toString(1).getBytes(StandardCharsets.UTF_8));
-		} catch (JSONException | IllegalArgumentException | IllegalStateException | StackOverflowError e) {
+			String json = item.isRoot() ? Storage.backupText(new Model(checklist)) : Storage.checklistText(checklist);
+			file.write(json.getBytes(StandardCharsets.UTF_8));
+		} catch (IllegalArgumentException | IllegalStateException | StackOverflowError e) {
 			throw new IOException("Invalid checklist.", e);
 		}
 	}
@@ -95,9 +92,9 @@ final class IO {
 		byte[] contents = readAll(stream);
 		if (!isJson(contents)) return importLegacy(new ByteArrayInputStream(contents));
 		try {
-			JSONObject json = new JSONObject(new String(contents, StandardCharsets.UTF_8));
-			if (Storage.isModel(json)) return new Model(Storage.model(json).root.copyChecklistForImport());
-			return Storage.checklist(json).copyChecklistForImport();
+			Object document = Storage.document(new String(contents, StandardCharsets.UTF_8));
+			if (document instanceof Model) return new Model(((Model) document).root.copyChecklistForImport());
+			return ((Item) document).copyChecklistForImport();
 		} catch (JSONException e) {
 			throw new IOException("Invalid checklist file. " + e.getMessage(), e);
 		} catch (RuntimeException | StackOverflowError e) {

@@ -1,15 +1,11 @@
 package edu.cornell.cs.multilist.model
 
-import java.io.IOException
-import java.io.ObjectInputStream
-import java.io.Serializable
-import java.net.URI
-import java.util.Collections
-import java.util.TreeSet
-import java.util.UUID
+import kotlin.jvm.JvmField
+import kotlin.jvm.JvmOverloads
+import kotlin.jvm.JvmStatic
 
 /** Device-local subscriptions and pending actions for published checklists. */
-class Sharing : Serializable {
+class Sharing : JavaSerializable {
     private val subscriptions: MutableMap<String, Subscription> = LinkedHashMap()
 
     /** The operation IDs of pending actions in the order the user made them. Null in data saved before it existed. */
@@ -25,15 +21,15 @@ class Sharing : Serializable {
         /** The completion version of each item, by ID. */
         @JvmField val versions: MutableMap<String, String>,
         /** The IDs of one-shot items known to have been retired. */
-        @JvmField val retiredItems: Set<String> = Collections.emptySet(),
-    ) : Serializable {
+        @JvmField val retiredItems: Set<String> = emptySet(),
+    ) : JavaSerializable {
         private companion object {
             private const val serialVersionUID = 1L
         }
     }
 
     /** One action in an ordered sync batch. */
-    interface Action : Serializable {
+    interface Action : JavaSerializable {
         /** Return the stable identity used for receipts and retries. */
         fun opId(): String
     }
@@ -54,7 +50,7 @@ class Sharing : Serializable {
         internal val actions: MutableList<Action> = ArrayList()
 
         /** Return the actions in the order the user made them. */
-        fun actions(): List<Action> = Collections.unmodifiableList(actions)
+        fun actions(): List<Action> = ArrayList(actions)
     }
 
     /** A durable check-off or reopen with a stable operation ID. */
@@ -70,13 +66,13 @@ class Sharing : Serializable {
         override fun opId(): String = opId
 
         /** Return the completion IDs a reopen observed when it was queued. */
-        fun observedCompletionIds(): List<String> = Collections.unmodifiableList(observedCompletionIds)
+        fun observedCompletionIds(): List<String> = ArrayList(observedCompletionIds)
 
         /** Return the completion IDs that result from applying this action to [active]. */
         fun applyTo(active: Set<String>): Set<String> {
-            val result = TreeSet(active)
+            val result = HashSet(active)
             if (completed) result.add(opId) else result.removeAll(observedCompletionIds)
-            return result
+            return sortedIds(result)
         }
 
         companion object {
@@ -84,7 +80,7 @@ class Sharing : Serializable {
 
             /** Make a completion action, whose operation ID [opId] is also its completion ID. */
             @JvmStatic
-            fun complete(opId: String, itemId: String): Checkoff = Checkoff(opId, itemId, true, Collections.emptyList())
+            fun complete(opId: String, itemId: String): Checkoff = Checkoff(opId, itemId, true, emptyList())
 
             /** Make a reopen action that clears the completion IDs [observed] that the user saw. */
             @JvmStatic
@@ -105,7 +101,7 @@ class Sharing : Serializable {
         /** The canonical URL of the published root. */
         @JvmField val url: String,
         internal val items: MutableMap<String, Item>,
-    ) : Serializable {
+    ) : JavaSerializable {
         internal val versions: MutableMap<String, String> = LinkedHashMap()
         internal val pending: MutableList<Action> = ArrayList()
         internal var drafts: MutableList<SyncEdit> = ArrayList()
@@ -113,10 +109,11 @@ class Sharing : Serializable {
         internal var cursor: String? = null
         internal var confirmed: Snapshot? = null
 
-        /** Restore supported edits and refresh any preview of an obsolete operation. */
-        @Throws(IOException::class, ClassNotFoundException::class)
-        private fun readObject(input: ObjectInputStream) {
-            input.defaultReadObject()
+        /**
+         * Repair a subscription read from Java serialization: restore supported edits and refresh any
+         * preview of an obsolete operation. MLObjectInputStream calls this after reading one.
+         */
+        internal fun repairLegacy() {
             if (missing(drafts)) drafts = ArrayList()
             val actions = pending.iterator()
             while (actions.hasNext()) {
@@ -146,7 +143,7 @@ class Sharing : Serializable {
         }
 
         /** Return the items visible through the current local preview of this publication. */
-        internal fun visible(): Set<Item> = items[rootId()]?.reachableItems() ?: Collections.emptySet()
+        internal fun visible(): Set<Item> = items[rootId()]?.reachableItems() ?: emptySet()
 
         /** Return whether this instance is known to this publication, including after an unlink. */
         fun knows(item: Item): Boolean = items[item.id()] === item
@@ -234,7 +231,7 @@ class Sharing : Serializable {
         if (subscriptions.isEmpty()) return result
         val reachable = current.reachableItems()
         for (subscription in subscriptions.values) {
-            if (!Collections.disjoint(reachable, subscription.visible())) result.add(subscription)
+            if (subscription.visible().any { it in reachable }) result.add(subscription)
         }
         return result
     }
@@ -296,14 +293,14 @@ class Sharing : Serializable {
     internal fun pruneDetached(reachable: Set<Item>): Boolean {
         var changed = false
         for (subscription in subscriptions()) {
-            if (Collections.disjoint(subscription.visible(), reachable)) changed = changed or forget(subscription)
+            if (subscription.visible().none { it in reachable }) changed = changed or forget(subscription)
         }
         return changed
     }
 
     /** Return whether keeping only the items in [reachable] would discard pending edits. */
     internal fun losesPendingEdits(reachable: Set<Item>): Boolean = subscriptions.values.any {
-        !it.pending.isEmpty() && Collections.disjoint(it.visible(), reachable)
+        !it.pending.isEmpty() && it.visible().none { it in reachable }
     }
 
     /** Return whether any registered publication has operations waiting to be sent. */
@@ -406,7 +403,7 @@ class Sharing : Serializable {
         val subscription = Subscription(url, items)
         subscriptions[url] = subscription
         if (overlaps) {
-            acceptSync(localRoot, subscription, snapshot, Collections.emptyMap())
+            acceptSync(localRoot, subscription, snapshot, emptyMap())
         } else {
             subscription.versions.putAll(snapshot.versions)
         }
@@ -438,7 +435,7 @@ class Sharing : Serializable {
                 if (pending is Checkoff && pending.completed && pending.itemId == item.id()) return false
             }
         }
-        val id = UUID.randomUUID().toString()
+        val id = randomId()
         val action = if (completed) {
             Checkoff.complete(id, item.id())
         } else {
@@ -632,7 +629,7 @@ class Sharing : Serializable {
         val done = parent.childrenComplete()
         if (done == parent.isComplete() || (parent.removeWhenComplete() && parent.isComplete())) return
         parent.applyCompletionIds(
-            if (done) Collections.singleton(inferredCompletionId(actionId, parent.id())) else Collections.emptySet(),
+            if (done) setOf(inferredCompletionId(actionId, parent.id())) else emptySet(),
         )
         refreshParents(parent, false, actionId)
     }
@@ -667,7 +664,7 @@ class Sharing : Serializable {
             if (parent.isComplete() != done) {
                 if (published && actionId != null) {
                     val id = inferredCompletionId(actionId, parent.id())
-                    parent.applyCompletionIds(if (done) Collections.singleton(id) else Collections.emptySet())
+                    parent.applyCompletionIds(if (done) setOf(id) else emptySet())
                 } else {
                     parent.applySharedCompleted(done)
                 }
@@ -683,13 +680,14 @@ class Sharing : Serializable {
         @JvmStatic
         fun inferredCompletionId(actionId: String, parentId: String): String {
             val key = "multilists:parent-completion:$actionId:$parentId"
-            return UUID.nameUUIDFromBytes(key.toByteArray(Charsets.UTF_8)).toString()
+            return nameId(key)
         }
 
         /** Return the origin of a validated canonical checklist URL. */
         private fun originOf(url: String): String {
-            val address = URI.create(url)
-            return address.scheme + "://" + address.rawAuthority
+            val authority = url.indexOf("://") + 3
+            val path = url.indexOf('/', authority)
+            return if (path < 0) url else url.substring(0, path)
         }
 
         /** Throw Warning unless [snapshot] is of the root that ends [url]. */

@@ -5,7 +5,10 @@ import java.io.InputStream
 import java.io.ObjectInputStream
 import java.io.ObjectStreamClass
 
-/** Reads saved Multilist objects, resolving classes saved under the serial version IDs of earlier releases. */
+/**
+ * Reads saved Multilist objects, resolving classes saved under the serial version IDs of earlier
+ * releases and repairing objects saved before fields they now need existed.
+ */
 open class MLObjectInputStream @Throws(IOException::class) constructor(input: InputStream) : ObjectInputStream(input) {
     init {
         enableResolveObject(true)
@@ -19,5 +22,11 @@ open class MLObjectInputStream @Throws(IOException::class) constructor(input: In
         8560376537976534311L -> Class.forName("edu.cornell.cs.multilist.model.Model")
         -1520291420027734223L -> Class.forName("edu.cornell.cs.multilist.model.LocalItemDate")
         else -> super.resolveClass(oc)
+    }
+
+    /** Repair each object that needs it as soon as it has been read. */
+    override fun resolveObject(obj: Any?): Any? {
+        if (obj is Sharing.Subscription) obj.repairLegacy()
+        return obj
     }
 }

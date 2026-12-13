@@ -143,7 +143,10 @@ different roots of an overlapping DAG. It defaults to 24 histories each.
 By default, randomized histories use the real HTTP server with in-memory
 storage, and the fixed scenarios use a temporary state file for restart and
 recovery. The script runs `./gradlew :tests:check`, which also runs the
-model, file-format, and wire-format tests. Their `test/fixtures` hold state
+model, file-format, and wire-format tests. The core's own tests run on the JVM
+and in Node.js, so running them needs Node.js 20 or newer with npm on the
+`PATH`; npm installs the JavaScript test tools that
+`kotlin-js-store/package-lock.json` pins. Their `test/fixtures` hold state
 recorded by the original Java model; `FixtureTest` checks that it still reads
 back identically, and `StorageTest` checks that the saved state converts to
 `state.json` and reads back the same.
@@ -191,13 +194,21 @@ batch.
 
 ## Project layout
 
-The project builds with Gradle (`./gradlew`) and needs JDK 17 or newer.
+The project builds with Gradle (`./gradlew`) and needs JDK 17 or newer. The
+JavaScript build and tests of the core also need Node.js with npm.
 
 | Module | Contents |
 |---|---|
-| `core` | The checklist model and the sharing rules and wire format, shared by the server and the apps |
+| `core` | The checklist model, the sharing rules, and the JSON formats, shared by the server and the apps |
 | `server` | The sharing server |
 | `client-jvm` | The Android app's file import and export and its HTTP client, built for the tests |
 | `tests` | Model, file-format, wire-format, and client-server tests, run by `./gradlew :tests:check` |
 
 The Android app itself is in `src` and `res` and is built by `build-apk.sh`.
+
+The core is Kotlin Multiplatform. Most of it is in `core/src/commonMain`, which
+builds for the JVM and for JavaScript, and its tests are in `core/src/commonTest`,
+which run on both. `jvmMain` adds reading of the Java-serialized data that
+earlier Android versions saved, and `Wire` and `Storage`, which give Java code
+the JSON formats as org.json values. `jsMain` holds the few platform functions
+for JavaScript.

@@ -20,6 +20,44 @@ public final class WireTest {
 		rejectInvalidGraphs();
 		rejectUnsupportedActions();
 		roundTripCompletionActions();
+		matchJavaNameIds();
+		matchJavaTextSizes();
+	}
+
+	/** The common name-based IDs equal Java's UUID.nameUUIDFromBytes, which earlier servers used. */
+	private static void matchJavaNameIds() {
+		java.util.Random random = new java.util.Random(1);
+		for (int length = 0; length < 300; length++) {
+			StringBuilder name = new StringBuilder();
+			for (int i = 0; i < length; i++) name.append((char) (random.nextInt(0x3000) + 1));
+			String text = name.toString();
+			String expected = UUID.nameUUIDFromBytes(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+			assert edu.cornell.cs.multilist.model.NameIdKt.nameId(text).equals(expected) : text;
+		}
+		String actionId = UUID.randomUUID().toString();
+		String parentId = UUID.randomUUID().toString();
+		String key = "multilists:parent-completion:" + actionId + ":" + parentId;
+		assert Sharing.inferredCompletionId(actionId, parentId).equals(
+				UUID.nameUUIDFromBytes(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString());
+	}
+
+	/** Text sizes match org.json's quoting, which earlier clients and servers measured with. */
+	private static void matchJavaTextSizes() {
+		String[] samples = {"", "plain", "quote \" and \\", "</script>", "a/b", "tab\tnew\nline\r\f\b",
+				"\u0001\u001f", "caf\u00e9", "\u0085\u009f\u00a0", "\u2028\u20ac\u2100", "\u4e2d\u6587",
+				"\ud83d\ude00 emoji", "lone \ud83d high", "lone \ude00 low", "<\ud83d\ude00/"};
+		for (String sample : samples) {
+			int expected = JSONObject.quote(sample).getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+			assert Wire.textBytes(sample) == expected : sample;
+		}
+		java.util.Random random = new java.util.Random(2);
+		for (int n = 0; n < 2000; n++) {
+			char[] text = new char[random.nextInt(20)];
+			for (int i = 0; i < text.length; i++) text[i] = (char) random.nextInt(0x10000);
+			String sample = new String(text);
+			int expected = JSONObject.quote(sample).getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+			assert Wire.textBytes(sample) == expected : java.util.Arrays.toString(text);
+		}
 	}
 
 	/** Retain observed IDs on reopen and all active IDs in snapshots. */

@@ -36,6 +36,7 @@ public final class StorageTest {
 		}
 		convertsSavedState(converted);
 		convertsLegacyFiles();
+		keepsLegacyIdentifiers();
 		roundTripsGraphFeatures();
 		roundTripsSharingState();
 		rejectsInvalidDocuments();
@@ -63,6 +64,28 @@ public final class StorageTest {
 			check(name, ObjectDump.of(restored), ObjectDump.of(roundTrip(restored)));
 			assert Storage.model(model).toString().equals(Storage.model(restored).toString()) : name;
 		}
+	}
+
+	/** IDs assigned to a pre-sharing backup stay the same when it is saved and reloaded. */
+	private static void keepsLegacyIdentifiers() throws Exception {
+		Model legacy = (Model) FixtureTest.read(FixtureTest.fixture("todo.mlist"));
+		assert legacy.root.numKids() > 0 && legacy.assignIdentifiers();
+		java.util.Set<String> first = identifiers(legacy.root, new java.util.HashSet<>(), new java.util.HashSet<>());
+		Model saved = roundTrip(legacy);
+		assert !saved.assignIdentifiers();
+		assert identifiers(saved.root, new java.util.HashSet<>(), new java.util.HashSet<>()).equals(first);
+	}
+
+	/** Collect each reachable item and link ID, checking format and uniqueness. */
+	private static java.util.Set<String> identifiers(Item item, java.util.Set<Item> seen, java.util.Set<String> ids) {
+		if (!seen.add(item)) return ids;
+		assert UUID.fromString(item.id()).version() == 4 && ids.add(item.id());
+		for (Item child : item) {
+			String link = item.linkId(child);
+			assert UUID.fromString(link).version() == 4 && ids.add(link);
+			identifiers(child, seen, ids);
+		}
+		return ids;
 	}
 
 	/** Shared children, repeated links, completion, dates, and display settings survive a reload. */
@@ -189,7 +212,7 @@ public final class StorageTest {
 
 	/** Save and reload [model] as the app does. */
 	static Model roundTrip(Model model) throws Exception {
-		return Storage.model(new JSONObject(Storage.model(model).toString()));
+		return Storage.model(Storage.modelText(model));
 	}
 
 	/** Readable JSON text with sorted keys, so that it does not depend on the library's key order. */

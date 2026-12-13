@@ -1,9 +1,11 @@
 [versions]
 kotlin = "2.3.0"
 json = "20250517"
+kotlinx-serialization = "1.9.0"
 
 [libraries]
 json = { module = "org.json:json", version.ref = "json" }
+kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
 
 [plugins]
 kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }

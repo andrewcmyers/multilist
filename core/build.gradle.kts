@@ -9,16 +9,53 @@ kotlin {
     jvm {
         compilerOptions {
             jvmTarget = JvmTarget.JVM_1_8
-            // Make assert() behave as in Java: skip evaluating its argument unless -ea is set.
-            freeCompilerArgs.add("-Xassertions=jvm")
         }
     }
+    // The web client. The tests run in Node.js.
+    js {
+        nodejs()
+    }
     sourceSets {
+        commonMain.dependencies {
+            implementation(libs.kotlinx.serialization.json)
+        }
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+        }
         jvmMain.dependencies {
             // Android provides org.json itself. The server and tests add their own copy.
             compileOnly(libs.json)
         }
     }
+}
+
+// The golden files in test/fixtures, as Kotlin string constants, so that the common tests can
+// use them on every platform without file access.
+val testFixtures by tasks.registering {
+    val fixtures = listOf("state.json", "wire.txt").map { rootProject.file("test/fixtures/$it") }
+    val output = layout.buildDirectory.dir("generated/fixtures/kotlin")
+    inputs.files(fixtures)
+    outputs.dir(output)
+    doLast {
+        val text = StringBuilder()
+        text.append("package edu.cornell.cs.multilist\n\n")
+        text.append("// Generated from test/fixtures by the testFixtures task.\n")
+        text.append("object Fixtures {\n")
+        for (fixture in fixtures) {
+            val content = fixture.readText()
+            check(!content.contains("\"\"\"")) { "$fixture cannot be a raw string." }
+            val name = fixture.name.uppercase().replace('.', '_')
+            text.append("    const val $name = \"\"\"").append(content.replace("$", "\${'$'}")).append("\"\"\"\n")
+        }
+        text.append("}\n")
+        val file = output.get().file("Fixtures.kt").asFile
+        file.parentFile.mkdirs()
+        file.writeText(text.toString())
+    }
+}
+
+kotlin.sourceSets.commonTest {
+    kotlin.srcDir(testFixtures)
 }
 
 tasks.withType<JavaCompile>().configureEach {

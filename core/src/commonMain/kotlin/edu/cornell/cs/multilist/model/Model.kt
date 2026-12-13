@@ -1,9 +1,9 @@
 package edu.cornell.cs.multilist.model
 
-import java.io.Serializable
+import kotlin.jvm.JvmField
 
 /** The persistent state of one user's view of the system: their checklists and shared subscriptions. */
-class Model(@JvmField val root: Item) : Serializable {
+class Model(@JvmField val root: Item) : JavaSerializable {
     private var sharing: Sharing? = null
 
     /** Return this device's shared subscriptions and durable upload queue, creating them if needed. */

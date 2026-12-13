@@ -1,0 +1,223 @@
+package edu.cornell.cs.multilist.model
+
+import edu.cornell.cs.multilist.model.Sharing.Subscription
+import edu.cornell.cs.multilist.sharing.JsonFormatException
+import edu.cornell.cs.multilist.sharing.WireJson
+import edu.cornell.cs.multilist.sharing.arr
+import edu.cornell.cs.multilist.sharing.asObject
+import edu.cornell.cs.multilist.sharing.asString
+import edu.cornell.cs.multilist.sharing.bool
+import edu.cornell.cs.multilist.sharing.isNull
+import edu.cornell.cs.multilist.sharing.long
+import edu.cornell.cs.multilist.sharing.obj
+import edu.cornell.cs.multilist.sharing.str
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+/**
+ * The JSON format for saved device state and exported checklists. A document is one of two kinds:
+ * a model, which is the device's saved state or a full backup, or a checklist exported from
+ * inside one. Both hold a root and a flat list of item records, each with its child links. A model
+ * can also hold the device's sharing state, whose confirmed snapshots and pending actions are in
+ * the formats of [WireJson]. Decoding methods throw JsonFormatException if the JSON does not have
+ * the required form.
+ */
+object StorageJson {
+    /** The format version this code writes. */
+    const val VERSION = 1
+
+    private const val FORMAT = "multilist"
+
+    /** Encode [model], including its sharing state. */
+    fun model(model: Model): JsonObject {
+        val sharing = model.sharingIfPresent()
+        val extra = ArrayList<Item>()
+        if (sharing != null) for (subscription in sharing.subscriptions()) extra.addAll(subscription.items.values)
+        return document("model", model.root, extra, sharing?.let { sharing(it) })
+    }
+
+    /** Encode [checklist] and its descendants as an exported checklist. */
+    fun checklist(checklist: Item): JsonObject = document("checklist", checklist, emptyList(), null)
+
+    /** Return whether [json] is a model document, rather than a checklist. */
+    fun isModel(json: JsonObject): Boolean {
+        checkHeader(json)
+        return json.str("kind") == "model"
+    }
+
+    /** Decode a model document, including its sharing state. */
+    fun model(json: JsonObject): Model {
+        if (!isModel(json)) throw JsonFormatException("Expected a model.")
+        val items = decodeItems(json)
+        val model = Model(items[json.str("root")]!!)
+        if (json.containsKey("sharing")) model.restoreSharing(decodeSharing(json.obj("sharing"), items))
+        return model
+    }
+
+    /** Decode a checklist document, returning its root. */
+    fun checklist(json: JsonObject): Item {
+        if (isModel(json)) throw JsonFormatException("Expected a checklist.")
+        if (json.containsKey("sharing")) throw JsonFormatException("An exported checklist has no sharing state.")
+        return decodeItems(json)[json.str("root")]!!
+    }
+
+    private fun checkHeader(json: JsonObject) {
+        val format = json["format"]
+        if (format !is JsonPrimitive || !format.isString || format.content != FORMAT) {
+            throw JsonFormatException("Not a MultiLists document.")
+        }
+        val version = json.long("version")
+        if (version > VERSION) throw JsonFormatException("This document uses a newer format, version $version.")
+        if (version < 1) throw JsonFormatException("Invalid format version.")
+        val kind = json.str("kind")
+        if (kind != "model" && kind != "checklist") throw JsonFormatException("Unknown document kind.")
+    }
+
+    /**
+     * Encode the items reachable from [root] or from any of [extra], in breadth-first display order
+     * from [root] and then from each of [extra]. Throws IllegalStateException if two of the items
+     * have the same ID.
+     */
+    private fun document(kind: String, root: Item, extra: Collection<Item>, sharing: JsonObject?): JsonObject {
+        val order = ArrayList<Item>()
+        val seen = HashSet<Item>()
+        val pending = ArrayDeque<Item>()
+        pending.add(root)
+        pending.addAll(extra)
+        while (!pending.isEmpty()) {
+            val item = pending.removeFirst()
+            if (!seen.add(item)) continue
+            order.add(item)
+            pending.addAll(item.orderedKids())
+        }
+        val byId = HashMap<String, Item>()
+        for (item in order) {
+            val other = byId.put(item.id(), item)
+            check(other == null) { "Two items have the ID ${item.id()}." }
+        }
+        return buildJsonObject {
+            put("format", FORMAT)
+            put("version", VERSION)
+            put("kind", kind)
+            put("root", root.id())
+            put("items", buildJsonArray { for (item in order) add(item(item)) })
+            if (sharing != null) put("sharing", sharing)
+        }
+    }
+
+    private fun item(item: Item): JsonObject = buildJsonObject {
+        put("id", item.id())
+        put("name", item.name())
+        put("note", item.note())
+        put("due", item.dueDate()?.getTimeMillis())
+        put("oneShot", item.removeWhenComplete())
+        put("completed", item.isComplete())
+        put("showCompleted", item.showComplete())
+        put("children", WireJson.links(item))
+        item.storedCompletionIds()?.let { put("completionIds", WireJson.strings(it)) }
+    }
+
+    /** Read the item records and install their links, validating the graph first. Return the items by ID. */
+    private fun decodeItems(json: JsonObject): Map<String, Item> {
+        val root = WireJson.id(json.str("root"))
+        val items = LinkedHashMap<String, Item>()
+        val outgoing = LinkedHashMap<String, Map<String, String>>()
+        val linkIds = HashSet<String>()
+        for (element in json.arr("items")) {
+            val row = element.asObject()
+            val id = WireJson.id(row.str("id"))
+            val item = Item.sharedItem(id)
+            item.setName(row.str("name"))
+            item.setNote(row.str("note"))
+            if (!row.containsKey("due")) throw JsonFormatException("Missing field due.")
+            item.setDueDate(if (row.isNull("due")) null else MilliDate(row.long("due")))
+            item.setRemoveOnFulfill(row.bool("oneShot"))
+            item.setShowComplete(row.bool("showCompleted"))
+            val completionIds = if (row.containsKey("completionIds")) WireJson.ids(row.arr("completionIds")) else null
+            val completed = row.bool("completed")
+            if (completionIds != null && completed == completionIds.isEmpty()) {
+                throw JsonFormatException("Inconsistent completion state.")
+            }
+            item.restoreCompletion(completed, completionIds)
+            if (items.put(id, item) != null) throw JsonFormatException("Duplicate item.")
+            outgoing[id] = WireJson.readLinks(row, linkIds)
+        }
+        if (!items.containsKey(root)) throw JsonFormatException("Missing root item.")
+        WireJson.validateGraph(root, outgoing, true)
+        for ((parentId, links) in outgoing) {
+            val parent = items[parentId]!!
+            for ((link, child) in links) parent.addSharedKid(items[child]!!, link)
+        }
+        return items
+    }
+
+    private fun sharing(sharing: Sharing): JsonObject = buildJsonObject {
+        put("home", sharing.confirmedHome())
+        put("outbox", WireJson.strings(sharing.outbox()))
+        put(
+            "subscriptions",
+            buildJsonArray {
+                for (subscription in sharing.subscriptions()) {
+                    val confirmed = subscription.confirmed
+                    add(
+                        buildJsonObject {
+                            put("url", subscription.url)
+                            put("items", WireJson.strings(subscription.items.keys))
+                            put("versions", buildJsonObject { for ((item, version) in subscription.versions) put(item, version) })
+                            put("cursor", subscription.cursor)
+                            put("confirmed", if (confirmed == null) JsonNull else WireJson.records(confirmed, confirmed.items.values))
+                            put("pending", WireJson.actions(subscription.pending))
+                            put("drafts", WireJson.actions(subscription.drafts))
+                            put("refreshRequired", subscription.refreshRequired)
+                        },
+                    )
+                }
+            },
+        )
+    }
+
+    /** Decode sharing state whose subscriptions refer to [items], the decoded items by ID. */
+    private fun decodeSharing(json: JsonObject, items: Map<String, Item>): Sharing {
+        val subscriptions = ArrayList<Subscription>()
+        val urls = HashSet<String>()
+        val opIds = HashSet<String>()
+        for (element in json.arr("subscriptions")) {
+            val row = element.asObject()
+            val url = row.str("url")
+            if (!urls.add(url)) throw JsonFormatException("Duplicate subscription.")
+            val known = LinkedHashMap<String, Item>()
+            for (id in row.arr("items")) {
+                val itemId = WireJson.id(id.asString())
+                known[itemId] = items[itemId] ?: throw JsonFormatException("Missing subscribed item.")
+            }
+            val subscription = Subscription(url, known)
+            for ((item, version) in row.obj("versions")) subscription.versions[WireJson.id(item)] = WireJson.id(version.asString())
+            subscription.cursor = optionalString(row, "cursor")
+            subscription.confirmed = if (row.isNull("confirmed")) null else WireJson.storedGraph(row.obj("confirmed"))
+            for (action in row.arr("pending")) {
+                val pending = WireJson.action(action.asObject())
+                if (!opIds.add(pending.opId())) throw JsonFormatException("Duplicate pending action.")
+                subscription.pending.add(pending)
+            }
+            for (draft in row.arr("drafts")) {
+                subscription.drafts.add(WireJson.action(draft.asObject()) as? SyncEdit ?: throw JsonFormatException("Invalid draft."))
+            }
+            subscription.refreshRequired = row.bool("refreshRequired")
+            subscriptions.add(subscription)
+        }
+        val outbox = WireJson.ids(json.arr("outbox"))
+        if (HashSet(outbox) != opIds) throw JsonFormatException("The outbox does not match the pending actions.")
+        return Sharing().also { it.restore(optionalString(json, "home"), outbox, subscriptions) }
+    }
+
+    /** Return the field [key], which must be present and a string or null. */
+    private fun optionalString(json: JsonObject, key: String): String? {
+        val value: JsonElement = json[key] ?: throw JsonFormatException("Missing field $key.")
+        return if (value is JsonNull) null else value.asString()
+    }
+}

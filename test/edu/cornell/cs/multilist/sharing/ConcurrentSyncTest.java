@@ -511,8 +511,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 
 		/** Reload the saved Android state, including its optimistic view and pending actions. */
 		Client reload() throws Exception {
-			String saved = Storage.model(model).toString();
-			return new Client(Storage.model(new JSONObject(saved)), subscription.url, root.id());
+			return new Client(Storage.model(Storage.modelText(model)), subscription.url, root.id());
 		}
 
 		Item get(Item fixtureItem) {

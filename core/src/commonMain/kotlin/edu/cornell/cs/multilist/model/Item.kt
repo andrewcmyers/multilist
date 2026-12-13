@@ -1,12 +1,7 @@
 package edu.cornell.cs.multilist.model
 
-import java.io.Serializable
-import java.util.ArrayDeque
-import java.util.Collections
-import java.util.IdentityHashMap
-import java.util.Locale
-import java.util.TreeSet
-import java.util.UUID
+import kotlin.jvm.JvmField
+import kotlin.jvm.JvmStatic
 
 /**
  * A checklist item. Every item can also have children, so it is a checklist as well. Items form a
@@ -15,7 +10,7 @@ import java.util.UUID
  * Invariant: an item is among this item's children if and only if this item is among its parents,
  * and the display order lists exactly the children.
  */
-class Item : Iterable<Item>, Serializable {
+class Item : Iterable<Item>, JavaSerializable {
     private var id: String? = null
     private var linkIds: MutableMap<String, String>? = null
     private var additionalLinkIds: MutableMap<String, MutableList<String>>? = null
@@ -38,23 +33,23 @@ class Item : Iterable<Item>, Serializable {
     @JvmField
     var removeOnFulfill = false
 
-    @Transient
+    @kotlin.jvm.Transient
     private var unfulfilledKids = false
 
-    @Transient
+    @kotlin.jvm.Transient
     private var unfulfilledKids_computed = false
 
     /** Make a new root item. */
     constructor() {
-        assert(invariant())
+        debugAssert { invariant() }
     }
 
     /** Make a new item named [name] as the last child of [parent]. */
     constructor(name: String, parent: Item) {
-        assert(parent.invariant())
+        debugAssert { parent.invariant() }
         this.name = name
         parent.addKid(this)
-        assert(invariant())
+        debugAssert { invariant() }
     }
 
     /** A recoverable problem with a requested change, with a message for the user. */
@@ -74,16 +69,16 @@ class Item : Iterable<Item>, Serializable {
     }
 
     /** Return an independent copy of this item and its descendants, preserving child order and shared descendants. */
-    fun copyChecklist(): Item = copyChecklist(IdentityHashMap(), newItems(), false)
+    fun copyChecklist(): Item = copyChecklist(HashMap(), newItems(), false)
 
     /** Return the stable item ID, assigning one when reading a legacy item. */
-    fun id(): String = id ?: UUID.randomUUID().toString().also { id = it }
+    fun id(): String = id ?: randomId().also { id = it }
 
     /** Return the ID of the link to the child [child], assigning one for legacy data. */
     fun linkId(child: Item): String {
         val ids = linkIds ?: HashMap<String, String>().also { linkIds = it }
         val childId = child.id()
-        return ids[childId] ?: UUID.randomUUID().toString().also { ids[childId] = it }
+        return ids[childId] ?: randomId().also { ids[childId] = it }
     }
 
     /**
@@ -111,7 +106,7 @@ class Item : Iterable<Item>, Serializable {
 
     /** Return the IDs of every link to the child [child], which one display row represents. */
     fun linkIds(child: Item): List<String> {
-        val extra = additionalLinkIds?.get(child.id()) ?: return Collections.singletonList(linkId(child))
+        val extra = additionalLinkIds?.get(child.id()) ?: return listOf(linkId(child))
         val result = ArrayList<String>()
         result.add(linkId(child))
         result.addAll(extra)
@@ -146,13 +141,13 @@ class Item : Iterable<Item>, Serializable {
      * version must then be non-null. It is null for an item the server has not confirmed.
      */
     fun completionIds(legacyVersion: String?): Set<String> {
-        completionIds?.let { return Collections.unmodifiableSet(it) }
-        return if (fulfilled) Collections.singleton(legacyVersion!!) else Collections.emptySet()
+        completionIds?.let { return it.toSet() }
+        return if (fulfilled) setOf(legacyVersion!!) else emptySet()
     }
 
     /** Replace the active completion IDs with [ids] and update the completion state to match. */
     fun applyCompletionIds(ids: Collection<String>) {
-        completionIds = TreeSet(ids)
+        completionIds = sortedIds(ids)
         val completed = !ids.isEmpty()
         if (fulfilled != completed) {
             fulfilled = completed
@@ -161,12 +156,12 @@ class Item : Iterable<Item>, Serializable {
     }
 
     /** Return the completion IDs the server last set, or null if a local change or no server set them. */
-    internal fun storedCompletionIds(): Set<String>? = completionIds?.let { Collections.unmodifiableSet(it) }
+    internal fun storedCompletionIds(): Set<String>? = completionIds?.toSet()
 
     /** Restore the saved completion state: [completed], with the server's completion IDs [ids] if not null. */
     internal fun restoreCompletion(completed: Boolean, ids: Collection<String>?) {
         fulfilled = completed
-        completionIds = ids?.let { TreeSet(it) }
+        completionIds = ids?.let { sortedIds(it) }
         invalidateAncestors(newItems())
     }
 
@@ -180,7 +175,7 @@ class Item : Iterable<Item>, Serializable {
      * Return a copy of this imported checklist with parent links rebuilt from child links. Links back
      * to an ancestor are dropped. Throws IllegalArgumentException if the stored item is malformed.
      */
-    fun copyChecklistForImport(): Item = copyChecklist(IdentityHashMap(), newItems(), true)
+    fun copyChecklistForImport(): Item = copyChecklist(HashMap(), newItems(), true)
 
     /** Copy this checklist into [copies], dropping links back to [ancestors] if [repairCycles] and otherwise rejecting them. */
     private fun copyChecklist(copies: MutableMap<Item, Item>, ancestors: MutableSet<Item>, repairCycles: Boolean): Item {
@@ -246,7 +241,7 @@ class Item : Iterable<Item>, Serializable {
 
     /** Attach [k] as the last child with the link ID [existingLinkId], or a new one if null. Return whether it was added. */
     private fun addKid(k: Item, existingLinkId: String?): Boolean {
-        assert(invariant())
+        debugAssert { invariant() }
         val result = kids.add(k)
         if (result) {
             kid_ordering.add(k)
@@ -259,7 +254,7 @@ class Item : Iterable<Item>, Serializable {
         }
         k.parents.add(this)
         if (result) invalidateAncestors(newItems())
-        assert(invariant())
+        debugAssert { invariant() }
         return result
     }
 
@@ -282,7 +277,7 @@ class Item : Iterable<Item>, Serializable {
      */
     @Throws(Warning::class)
     fun removeKid(k: Item): Boolean {
-        assert(invariant())
+        debugAssert { invariant() }
         checkRemoveKid(k)
         return detachKid(k)
     }
@@ -296,13 +291,13 @@ class Item : Iterable<Item>, Serializable {
     /** Remove the link to the child [k], which must be a child. Return true. */
     fun detachKid(k: Item): Boolean {
         val result = kids.remove(k)
-        assert(result)
+        debugAssert { result }
         kid_ordering.remove(k)
         k.parents.remove(this)
         linkIds?.remove(k.id())
         additionalLinkIds?.remove(k.id())
         invalidateAncestors(newItems())
-        assert(invariant())
+        debugAssert { invariant() }
         return result
     }
 
@@ -338,7 +333,7 @@ class Item : Iterable<Item>, Serializable {
         val remaining = ArrayDeque<Item>()
         remaining.add(this)
         while (!remaining.isEmpty()) {
-            val parent = remaining.remove()
+            val parent = remaining.removeFirst()
             if (!reachable.add(parent)) continue
             for (child in parent.kids) {
                 if (child !== target || !excludedParents.contains(parent)) remaining.add(child)
@@ -356,7 +351,7 @@ class Item : Iterable<Item>, Serializable {
         val remaining = ArrayDeque<Item>()
         remaining.add(this)
         while (!remaining.isEmpty()) {
-            val item = remaining.remove()
+            val item = remaining.removeFirst()
             if (!excluded.contains(item) && reachable.add(item)) remaining.addAll(item.kids)
         }
         return reachable
@@ -368,7 +363,7 @@ class Item : Iterable<Item>, Serializable {
         val remaining = ArrayDeque<Item>()
         remaining.add(this)
         while (!remaining.isEmpty()) {
-            val item = remaining.remove()
+            val item = remaining.removeFirst()
             if (!reachable.add(item)) continue
             for (child in item.kids) {
                 if (item !== parent || !children.contains(child)) remaining.add(child)
@@ -456,7 +451,7 @@ class Item : Iterable<Item>, Serializable {
 
     private fun comparator(order: SortOrder): Comparator<Item> = when (order) {
         SortOrder.ALPHABETIC -> Comparator { o1, o2 ->
-            o1.name().lowercase(Locale.getDefault()).compareTo(o2.name().lowercase(Locale.getDefault()))
+            o1.name().lowercase().compareTo(o2.name().lowercase())
         }
         SortOrder.DUE_DATE -> Comparator { o1, o2 ->
             val d1 = o1.dueDate()
@@ -472,7 +467,7 @@ class Item : Iterable<Item>, Serializable {
 
     /** Return the child at display position [i]. */
     internal fun get(i: Int): Item {
-        assert(i >= 0 && i < kids.size)
+        debugAssert { i >= 0 && i < kids.size }
         return kid_ordering[i]
     }
 
@@ -526,3 +521,6 @@ class Item : Iterable<Item>, Serializable {
         }
     }
 }
+
+/** Return a mutable copy of [ids] that iterates in sorted order, as the completion IDs are kept. */
+internal fun sortedIds(ids: Collection<String>): MutableSet<String> = ids.sorted().toCollection(LinkedHashSet())

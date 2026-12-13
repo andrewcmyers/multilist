@@ -1,15 +1,13 @@
-@file:Suppress("DEPRECATION") // java.util.Observable, which the Android app observes.
-
 package edu.cornell.cs.multilist.model
 
-import java.util.Observable
+import kotlin.jvm.JvmField
 
 /**
  * The current view of a [Model]: the item being shown, the path to it from the root, the item
- * being edited, and the items selected for copying. Observers are notified when the view's items
+ * being edited, and the items selected for copying. Listeners are notified when the view's items
  * change. This state is not saved with the model.
  */
-class Position(private val model: Model) : Observable() {
+class Position(private val model: Model) {
     /** The ancestors of [current], from the root down. */
     private val path = ArrayList<Item>()
     private var current: Item = model.root
@@ -18,9 +16,10 @@ class Position(private val model: Model) : Observable() {
     /** The child of [current] being edited, if [editing]. */
     private var edit_item: Item? = null
     private val copy_buffer: MutableSet<Item> = HashSet()
+    private val listeners = ArrayList<() -> Unit>()
 
     init {
-        assert(invariant())
+        debugAssert { invariant() }
     }
 
     /** Return the item being shown. */
@@ -31,17 +30,17 @@ class Position(private val model: Model) : Observable() {
 
     /** Check the class invariant with assertions, and return true. */
     fun invariant(): Boolean {
-        if (!current.isRoot()) assert(path[path.size - 1].hasKid(current))
-        for (i in 0 until path.size - 1) assert(path[i].hasKid(path[i + 1]))
-        if (isEditing()) assert(edit_item != null && current.hasKid(edit_item!!))
+        if (!current.isRoot()) debugAssert { path[path.size - 1].hasKid(current) }
+        for (i in 0 until path.size - 1) debugAssert { path[i].hasKid(path[i + 1]) }
+        if (isEditing()) debugAssert { edit_item != null && current.hasKid(edit_item!!) }
         return true
     }
 
     /** Show the parent of the current item, through which it was reached. Requires that the current item is not the root. */
     fun moveUp() {
-        assert(invariant())
+        debugAssert { invariant() }
         current = path.removeAt(path.size - 1)
-        assert(invariant())
+        debugAssert { invariant() }
     }
 
     /** Trim the current path at its first link that no longer exists. */
@@ -67,11 +66,11 @@ class Position(private val model: Model) : Observable() {
 
     /** Show [k], which must be a child of the current item. */
     fun moveDownTo(k: Item) {
-        assert(invariant())
-        assert(current.hasKid(k))
+        debugAssert { invariant() }
+        debugAssert { current.hasKid(k) }
         path.add(current)
         current = k
-        assert(invariant())
+        debugAssert { invariant() }
     }
 
     /** Return the current location as child display positions from the root. */
@@ -114,7 +113,7 @@ class Position(private val model: Model) : Observable() {
 
     /** Add [k] to the items selected for copying. Requires that no edit is active. */
     fun extendCopy(k: Item) {
-        assert(!isEditing())
+        debugAssert { !isEditing() }
         copy_buffer.add(k)
     }
 
@@ -152,21 +151,25 @@ class Position(private val model: Model) : Observable() {
 
     /** Finish the active edit by setting the edited item's name to [value]. */
     fun finishEditing(value: String) {
-        assert(editing)
+        debugAssert { editing }
         setName(edit_item!!, value)
         editing = false
     }
 
     /** Start editing [k], a child of the current item. Requires that no edit is active. */
     fun startEditing(k: Item) {
-        assert(!editing)
+        debugAssert { !editing }
         editing = true
         edit_item = k
     }
 
+    /** Call [listener] whenever the view's items change. */
+    fun addListener(listener: () -> Unit) {
+        listeners.add(listener)
+    }
+
     private fun notifyChanged() {
-        setChanged()
-        notifyObservers()
+        for (listener in ArrayList(listeners)) listener()
     }
 
     /** The earliest and latest due dates among an item's incomplete descendants, and the items that have them. */

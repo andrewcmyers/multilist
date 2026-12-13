@@ -1,6 +1,9 @@
 package edu.cornell.cs.multilist.model
 
 import edu.cornell.cs.multilist.model.Sharing.Snapshot
+import kotlin.jvm.JvmField
+import kotlin.jvm.JvmOverloads
+import kotlin.jvm.JvmStatic
 
 /**
  * A durable graph or field edit with its original IDs and values. Which fields are set depends on
