@@ -3,19 +3,24 @@ set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 usage() {
-    printf 'Usage: ./server/test.sh [--mysql] [--histories COUNT] [PATH_TO_ORG_JSON_JAR]\n'
+    printf 'Usage: ./server/test.sh [--mysql CONFIG_FILE] [--histories COUNT] [PATH_TO_ORG_JSON_JAR]\n'
     printf 'Run COUNT seeded convergence histories per topology (default: 24).\n'
-    printf 'Use --mysql to run the HTTP, restart, and convergence scenarios in an empty MySQL test database.\n'
+    printf 'Use --mysql to run the HTTP, restart, and convergence scenarios in the empty MySQL test database\n'
+    printf 'named by the mysql settings of CONFIG_FILE.\n'
 }
 
 history_arg=
 jar_arg=
-mysql=false
+mysql_config=
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --mysql)
-            mysql=true
-            shift
+            if [[ ! -f ${2:-} ]] || [[ -n "$mysql_config" ]]; then
+                usage >&2
+                exit 2
+            fi
+            mysql_config=$2
+            shift 2
             ;;
         --histories)
             if [[ ! ${2:-} =~ ^[1-9][0-9]*$ ]] || [[ -n "$history_arg" ]]; then
@@ -43,7 +48,12 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
-json_jar=${jar_arg:-${MULTILIST_JSON_JAR:-"$HOME/Library/Application Support/MultiLists/sharing/json-20250517.jar"}}
+if [[ -n "$jar_arg" ]]; then
+    json_jar=$jar_arg
+else
+    source server/json-jar.sh
+    json_jar=$(json_jar) || exit 1
+fi
 if [[ ! -f "$json_jar" ]]; then
     usage >&2
     exit 2
@@ -61,20 +71,13 @@ done < <(find src/edu/cornell/cs/multilist/model src/edu/cornell/cs/multilist/sh
 
 javac --release 17 -cp "$json_jar" -d "$stage/classes" "${sources[@]}"
 classpath="$stage/classes:$json_jar"
-if $mysql; then
-    if [[ ! -f ${MULTILIST_MYSQL_JAR:-} ]]; then
-        printf 'Set MULTILIST_MYSQL_JAR to the MySQL Connector/J JAR.\n' >&2
-        exit 2
-    fi
-    classpath+=":$MULTILIST_MYSQL_JAR"
-fi
 for test_class in IOTest model.CompletionTest model.SharingTest sharing.WireTest; do
     java -ea -cp "$classpath" "edu.cornell.cs.multilist.$test_class"
 done
 args=("$stage/state.json")
-if $mysql; then
-    args+=("${history_arg:-24}" --mysql)
+if [[ -n "$mysql_config" ]]; then
+    args+=("${history_arg:-24}" --mysql "$mysql_config")
 elif [[ -n "$history_arg" ]]; then
     args+=("$history_arg")
 fi
-java -ea -cp "$classpath" edu.cornell.cs.multilist.sharing.ConcurrentSyncTest "${args[@]}"
+java -ea -Djava.io.tmpdir="$stage" -cp "$classpath" edu.cornell.cs.multilist.sharing.ConcurrentSyncTest "${args[@]}"

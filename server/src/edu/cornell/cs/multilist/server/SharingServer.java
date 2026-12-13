@@ -16,6 +16,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.sql.SQLException;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -46,30 +48,30 @@ public final class SharingServer {
 
 	/** Start the server on loopback behind an optional HTTPS reverse proxy. */
 	public static void main(String[] args) throws IOException, SQLException {
-		boolean localDebug = args.length == 3 && args[2].equals("--local-debug");
-		if (args.length != 2 && !localDebug) {
-			throw new IllegalArgumentException("Usage: SharingServer PORT (STATE_FILE | --in-memory | --mysql) [--local-debug]");
+		boolean localDebug = args.length == 2 && args[1].equals("--local-debug");
+		if (args.length != 1 && !localDebug) {
+			throw new IllegalArgumentException("Usage: SharingServer CONFIG_FILE [--local-debug]");
 		}
-		String token = System.getenv("MULTILIST_PUBLISH_TOKEN");
-		if (localDebug) {
-			if (token == null || !token.matches("[0-9a-fA-F]{2}")) {
-				throw new IllegalArgumentException("Local debug publishing key must be two hex digits.");
-			}
-		} else if (token == null || token.length() < 32) {
-			throw new IllegalArgumentException("Set MULTILIST_PUBLISH_TOKEN to at least 32 random characters.");
+		ServerConfig config = ServerConfig.load(Path.of(args[0]));
+		// Local debugging needs no publishing key: every client may publish and edit.
+		String token = localDebug ? null : config.secret("publishing.key.file");
+		if (token != null && token.length() < 32) {
+			throw new IllegalArgumentException("The publishing key must have at least 32 random characters.");
 		}
-		PublicationStore store = switch (args[1]) {
-			case "--mysql" -> MySqlPublicationStore.fromEnvironment();
-			case "--in-memory" -> new LocalPublicationStore(null);
-			default -> new LocalPublicationStore(Path.of(args[1]));
+		PublicationStore store = switch (config.required("storage")) {
+			case "mysql" -> MySqlPublicationStore.fromConfig(config);
+			case "memory" -> new LocalPublicationStore(null);
+			case "file" -> new LocalPublicationStore(config.path("state.file"));
+			default -> throw new IllegalArgumentException("storage must be file, memory, or mysql.");
 		};
 		SharingServer state = new SharingServer(store, token, localDebug);
 		System.setProperty("sun.net.httpserver.maxReqTime", "10");
-		HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", Integer.parseInt(args[0])), 16);
+		HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", config.port()), 16);
 		server.createContext("/", state::handle);
 		server.setExecutor(Executors.newFixedThreadPool(4));
 		server.start();
 		System.out.println("MultiList sharing server listening on " + server.getAddress());
+		if (localDebug) System.out.println("Local debug: no publishing key is required. Do not expose this server.");
 	}
 
 	/** Request and storage limits for a published checklist. */
@@ -78,7 +80,7 @@ public final class SharingServer {
 	/** Serve publications using the selected transaction store. */
 	private SharingServer(PublicationStore store, String token, boolean localDebug) {
 		this.store = store;
-		credential = ("Bearer " + token).getBytes(StandardCharsets.UTF_8);
+		credential = token == null ? null : ("Bearer " + token).getBytes(StandardCharsets.UTF_8);
 		this.localDebug = localDebug;
 		publicationLimits = localDebug ? DEBUG_LIMITS : STANDARD_LIMITS;
 	}
@@ -100,11 +102,20 @@ public final class SharingServer {
 				String id = Wire.id(path[0]);
 				String auth = exchange.getRequestHeaders().getFirst("Authorization");
 				if (path.length == 1 && method.equals("PUT")) {
-					if (!authorized(credential, auth)) {
+					if (!authorized(auth)) {
 						send(exchange, 403, new JSONObject());
 					} else {
 						JSONObject payload = read(exchange, publicationLimits.bytes);
-						send(exchange, 200, store.transact(true, view -> publish(view, id, payload)));
+						String[] published = new String[1];
+						JSONObject reply = store.transact(true, view -> {
+							published[0] = null;
+							return publish(view, id, payload, published);
+						});
+						// Report only after the transaction commits, since a store may retry it.
+						if (published[0] != null) {
+							System.out.println(Instant.now().truncatedTo(ChronoUnit.SECONDS) + " " + published[0]);
+						}
+						send(exchange, 200, reply);
 					}
 				} else if (path.length == 1 && method.equals("GET")) {
 					send(exchange, 200, store.transact(false, view -> fetch(view, id)));
@@ -114,7 +125,7 @@ public final class SharingServer {
 					if (body.length() != (cursor == null ? 1 : 2)) throw new RequestFailure(400);
 					JSONArray batch = body.getJSONArray("operations");
 					send(exchange, 200, store.transact(!batch.isEmpty(),
-							view -> sync(view, id, batch, cursor, authorized(credential, auth))));
+							view -> sync(view, id, batch, cursor, authorized(auth))));
 				} else {
 					send(exchange, 404, new JSONObject());
 				}
@@ -150,10 +161,10 @@ public final class SharingServer {
 		}
 	}
 
-	/** Compare a provided bearer credential against the configured credential. */
-	private static boolean authorized(byte[] credential, String header) {
-		return credential != null && header != null
-				&& MessageDigest.isEqual(credential, header.getBytes(StandardCharsets.UTF_8));
+	/** Compare a provided bearer credential against the configured one. Without one, everything is authorized. */
+	private boolean authorized(String header) {
+		if (credential == null) return localDebug;
+		return header != null && MessageDigest.isEqual(credential, header.getBytes(StandardCharsets.UTF_8));
 	}
 
 	private static JSONObject read(HttpExchange exchange, int maxBytes) throws IOException, RequestFailure {
@@ -172,10 +183,15 @@ public final class SharingServer {
 		exchange.getResponseBody().write(bytes);
 	}
 
-	private JSONObject publish(View view, String id, JSONObject payload) throws SQLException, RequestFailure {
+	/**
+	 * Publish a new root, or return the existing publication unchanged. When a publication is
+	 * created, set report[0] to a line describing it.
+	 */
+	private JSONObject publish(View view, String id, JSONObject payload, String[] report)
+			throws SQLException, RequestFailure {
 		if (view.sourceOf(id) != null) return fetch(view, id);
 		if (view.rootCount() >= MAX_LISTS) throw new RequestFailure(429);
-		if (payload.isEmpty()) return publishExisting(view, id);
+		if (payload.isEmpty()) return publishExisting(view, id, report);
 		int count = payload.getJSONArray("items").length();
 		if (count > publicationLimits.items) {
 			throw new RequestFailure(413, "This checklist contains " + count + " items. The server allows "
@@ -189,11 +205,13 @@ public final class SharingServer {
 		JSONObject entry = new JSONObject().put("snapshot", stored).put("receipts", new JSONArray());
 		SyncJournal.initialize(entry);
 		view.create(id, entry);
+		report[0] = "Published " + id + " " + quoted(graph.items.get(id).name()) + " with " + count
+				+ (count == 1 ? " item." : " items.");
 		return stored;
 	}
 
 	/** Register a new root for an item already visible through a publication. */
-	private JSONObject publishExisting(View view, String id) throws SQLException, RequestFailure {
+	private JSONObject publishExisting(View view, String id, String[] report) throws SQLException, RequestFailure {
 		String source = view.itemOwners(Set.of(id)).get(id);
 		if (source == null) throw new RequestFailure(404);
 		JSONObject entry = view.load(source);
@@ -201,7 +219,21 @@ public final class SharingServer {
 		Item item = graph.items.get(id);
 		if (item == null || !reachable(graph, view.rootsOf(source), null).contains(item)) throw new RequestFailure(404);
 		view.registerRoot(id, source);
+		report[0] = "Published " + id + " " + quoted(item.name()) + " from the existing publication " + source + ".";
 		return snapshot(graph, id, entry.optJSONObject("retired"));
+	}
+
+	/** Quote a checklist name for one log line, escaping control characters and shortening long names. */
+	private static String quoted(String name) {
+		if (name == null) return "(unnamed)";
+		StringBuilder line = new StringBuilder("\"");
+		name.codePoints().limit(80).forEach(c -> {
+			if (c == '"' || c == '\\') line.append('\\').appendCodePoint(c);
+			else if (Character.isISOControl(c)) line.append(String.format("\\u%04x", c));
+			else line.appendCodePoint(c);
+		});
+		if (name.codePointCount(0, name.length()) > 80) line.append('…');
+		return line.append('"').toString();
 	}
 
 	/** Return the one stored graph backing this published root. */

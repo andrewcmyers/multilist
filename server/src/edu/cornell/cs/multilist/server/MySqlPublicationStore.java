@@ -3,7 +3,6 @@ package edu.cornell.cs.multilist.server;
 import edu.cornell.cs.multilist.server.SharingServer.RequestFailure;
 import java.io.IOException;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -15,7 +14,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Properties;
 import java.util.Set;
 import java.util.TreeSet;
 import org.json.JSONArray;
@@ -24,39 +22,27 @@ import org.json.JSONObject;
 /** InnoDB-backed publication transactions. Each request reconstructs its own working view. */
 final class MySqlPublicationStore implements PublicationStore {
 	private static final int MAX_ATTEMPTS = 4;
-	private final String url;
-	private final Properties credentials = new Properties();
+	private final MySqlConnector connector;
 
-	private MySqlPublicationStore(String url, String user, String password) {
-		this.url = url;
-		credentials.setProperty("user", user);
-		credentials.setProperty("password", password);
-		credentials.setProperty("connectTimeout", "5000");
-		credentials.setProperty("socketTimeout", "10000");
-		credentials.setProperty("rewriteBatchedStatements", "true");
+	private MySqlPublicationStore(MySqlConnector connector) {
+		this.connector = connector;
 	}
 
-	/** Read database settings and check the schema before accepting requests. */
-	static MySqlPublicationStore fromEnvironment() throws SQLException {
-		String url = System.getenv("MULTILIST_MYSQL_URL");
-		String user = System.getenv("MULTILIST_MYSQL_USER");
-		String password = System.getenv("MULTILIST_MYSQL_PASSWORD");
-		if (url == null || !url.startsWith("jdbc:mysql://") || user == null || user.isBlank() || password == null) {
-			throw new IllegalArgumentException("Set MULTILIST_MYSQL_URL, MULTILIST_MYSQL_USER, and MULTILIST_MYSQL_PASSWORD.");
-		}
-		MySqlPublicationStore store = new MySqlPublicationStore(url, user, password);
+	/** Connect with the configuration's MySQL settings and check the schema before accepting requests. */
+	static MySqlPublicationStore fromConfig(ServerConfig config) throws IOException, SQLException {
+		MySqlPublicationStore store = new MySqlPublicationStore(MySqlConnector.fromConfig(config));
 		try (Connection connection = store.connect();
 				PreparedStatement statement = connection.prepareStatement("SELECT source_id FROM graphs LIMIT 0")) {
 			statement.executeQuery().close();
 		} catch (SQLException e) {
-			throw new SQLException("Could not open MySQL storage. Check Connector/J, credentials, and server/mysql-schema.sql.",
-					e.getSQLState(), e.getErrorCode());
+			throw new SQLException("Could not open MySQL storage. Check the mysql settings, credentials, and server/mysql-schema.sql.",
+					e.getSQLState(), e.getErrorCode(), e);
 		}
 		return store;
 	}
 
 	private Connection connect() throws SQLException {
-		return DriverManager.getConnection(url, credentials);
+		return connector.connect();
 	}
 
 	@Override

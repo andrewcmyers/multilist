@@ -1,0 +1,23 @@
+# MultiLists sharing server configuration for ./server/run.sh CONFIG_FILE.
+# Relative paths are resolved against the directory that contains this file.
+# Secrets are kept out of this file. Each *.file setting names a file that holds
+# one secret and is readable only by its owner (chmod 600).
+
+# Loopback port. Put an HTTPS reverse proxy in front of the server.
+port=8765
+
+# At least 32 random characters, for example from: openssl rand -hex 24
+publishing.key.file=publishing-key
+
+# Storage: file, memory, or mysql.
+storage=mysql
+
+# For storage=file:
+#state.file=state.json
+
+# For storage=mysql. Apply server/mysql-schema.sql to the database first.
+mysql.url=jdbc:mysql://127.0.0.1:3306/multilist
+mysql.user=multilist
+mysql.password.file=mysql-password
+# MySQL Connector/J. The server loads the driver from this JAR.
+mysql.jar=/opt/multilist/mysql-connector-j.jar

@@ -3,16 +3,20 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: ./server/run.sh [--local-debug] [--in-memory | --mysql]
-       ./server/run.sh --print-publishing-key
-       ./server/run.sh PORT (STATE_FILE | --in-memory | --mysql) JSON_JAR
+Usage: ./server/run.sh [--data-dir DIR] [--local-debug] [--in-memory]
+       ./server/run.sh [--data-dir DIR] --print-publishing-key
+       ./server/run.sh [--local-debug] CONFIG_FILE
 
-With no arguments, run locally on port 8765 and connect a USB Android phone
-automatically. Set MULTILIST_SERVER_DIR to choose where local data is stored.
-Use --local-debug for a temporary two-digit hex publishing key.
+With no CONFIG_FILE, run locally on port 8765 and connect a USB Android phone
+automatically. Local data is stored in DIR, by default
+~/Library/Application Support/MultiLists/sharing.
+Use --local-debug to require no publishing key and allow larger publications.
 Use --in-memory to start empty and discard checklist data when the server exits.
-Use --mysql for a database configured with MULTILIST_MYSQL_URL, MULTILIST_MYSQL_USER,
-MULTILIST_MYSQL_PASSWORD, and MULTILIST_MYSQL_JAR.
+
+With CONFIG_FILE, run the server described by that properties file, for example
+behind an HTTPS reverse proxy or with MySQL storage. See server/server.properties.example.
+With --local-debug, the configured publishing key is ignored and a USB phone is
+connected as in local mode. Never use it with a server that others can reach.
 EOF
 }
 
@@ -38,7 +42,6 @@ find_adb() {
 
 connect_phone() {
     local adb=$1 endpoint="tcp:$port" serial linked_serial="" notice=""
-    unset MULTILIST_PUBLISH_TOKEN MULTILIST_MYSQL_PASSWORD
     printf 'Connect one Android phone over USB and approve USB debugging on the phone.\n'
     while :; do
         serial=$("$adb" -d get-serialno 2>/dev/null) || serial=""
@@ -76,58 +79,55 @@ cleanup() {
     rm -rf -- "$stage"
 }
 
-data_dir=${MULTILIST_SERVER_DIR:-"$HOME/Library/Application Support/MultiLists/sharing"}
-publishing_key="$data_dir/publishing-key"
-json_version=20250517
-json_hash=3ea61b2a06e31edf1c91134fe9106b0ebb16628be169f3db75bc7a2b06b45796
-local_setup=false
+# Write one setting of a Java properties file.
+property() {
+    printf '%s=%s\n' "$1" "${2//\\/\\\\}"
+}
+
+data_dir="$HOME/Library/Application Support/MultiLists/sharing"
+config_file=
 local_debug=false
-storage_mode=
+in_memory=false
+print_key=false
 
 while [[ $# -gt 0 ]]; do
     case $1 in
-        --local-debug) local_debug=true ;;
-        --in-memory|--mysql)
-            if [[ -n "$storage_mode" && "$storage_mode" != "$1" ]]; then usage >&2; exit 2; fi
-            storage_mode=$1
+        --data-dir)
+            [[ $# -ge 2 && -n $2 ]] || { usage >&2; exit 2; }
+            data_dir=$2
+            shift
             ;;
-        *) break ;;
+        --local-debug) local_debug=true ;;
+        --in-memory) in_memory=true ;;
+        --print-publishing-key) print_key=true ;;
+        --help|-h) usage; exit 0 ;;
+        -*) usage >&2; exit 2 ;;
+        *)
+            [[ -z "$config_file" ]] || { usage >&2; exit 2; }
+            config_file=$1
+            ;;
     esac
     shift
 done
-
-case $# in
-    0)
-        local_setup=true
-        port=8765
-        state_file=${storage_mode:-"$data_dir/state.json"}
-        json_jar="$data_dir/json-$json_version.jar"
-        ;;
-    1)
-        case $1 in
-            --help|-h) usage; exit 0 ;;
-            --print-publishing-key)
-                [[ -s "$publishing_key" ]] || fail "Start the local server once to create its publishing key."
-                cat "$publishing_key"
-                exit
-                ;;
-            *) usage >&2; exit 2 ;;
-        esac
-        ;;
-    3)
-        if $local_debug || [[ -n "$storage_mode" ]]; then usage >&2; exit 2; fi
-        port=$1
-        state_file=$2
-        json_jar=$3
-        ;;
-    *) usage >&2; exit 2 ;;
-esac
+[[ "$data_dir" == /* ]] || data_dir="$PWD/$data_dir"
+publishing_key="$data_dir/publishing-key"
+local_setup=true
+if [[ -n "$config_file" ]]; then
+    if $in_memory || $print_key; then usage >&2; exit 2; fi
+    [[ -f "$config_file" ]] || fail "No such configuration file: $config_file"
+    local_setup=false
+fi
+if $print_key; then
+    [[ -s "$publishing_key" ]] || fail "Start the local server once to create its publishing key."
+    cat "$publishing_key"
+    exit
+fi
+port=8765
 
 command -v javac >/dev/null && command -v java >/dev/null || fail "Install JDK 17 or newer."
-if [[ "$state_file" == --mysql && ! -f ${MULTILIST_MYSQL_JAR:-} ]]; then
-    fail "Set MULTILIST_MYSQL_JAR to the MySQL Connector/J JAR."
-fi
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+source "$repo/server/json-jar.sh"
+json_jar=$(json_jar) || fail "Could not get JSON-java $json_version."
 umask 077
 if $local_setup; then
     mkdir -p "$data_dir"
@@ -142,35 +142,29 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 if $local_setup; then
-    if $local_debug; then
-        publishing_token=$(openssl rand -hex 1)
-    else
+    if ! $local_debug; then
         if [[ ! -e "$publishing_key" ]]; then
             openssl rand -hex 24 > "$stage/publishing-key"
             ln "$stage/publishing-key" "$publishing_key" 2>/dev/null ||
                 [[ -s "$publishing_key" ]] || fail "Could not save the publishing key."
         fi
         [[ -s "$publishing_key" ]] || fail "The publishing key file is empty: $publishing_key"
+        chmod 600 "$publishing_key"
         publishing_token=$(cat "$publishing_key")
     fi
-
-    dependency="$json_jar"
-    if [[ ! -f "$dependency" ]]; then
-        dependency="$stage/json.jar"
-        printf 'Downloading JSON-java %s…\n' "$json_version"
-        curl --fail --silent --show-error --proto '=https' \
-            -o "$dependency" \
-            "https://repo.maven.apache.org/maven2/org/json/json/$json_version/json-$json_version.jar"
-    fi
-    printf '%s  %s\n' "$json_hash" "$dependency" | shasum -a 256 -c >/dev/null ||
-        fail "JSON-java failed its checksum: $dependency"
-    if [[ "$dependency" != "$json_jar" ]]; then
-        mv "$dependency" "$json_jar"
-    fi
-    if [[ "$state_file" == --in-memory ]]; then
+    config_file="$stage/server.properties"
+    {
+        property port "$port"
+        if ! $local_debug; then property publishing.key.file "$publishing_key"; fi
+        if $in_memory; then
+            property storage memory
+        else
+            property storage file
+            property state.file "$data_dir/state.json"
+        fi
+    } > "$config_file"
+    if $in_memory; then
         printf 'Server data: in memory (discarded when the server exits).\n'
-    elif [[ "$state_file" == --mysql ]]; then
-        printf 'Server data: MySQL.\n'
     else
         printf 'Server data: %s\n' "$data_dir"
     fi
@@ -183,29 +177,31 @@ javac --release 17 -cp "$json_jar" -d "$classes" \
     "$repo"/src/edu/cornell/cs/multilist/sharing/Wire.java \
     "$repo"/server/src/edu/cornell/cs/multilist/server/*.java
 classpath="$classes:$json_jar"
-if [[ "$state_file" == --mysql ]]; then classpath+=":$MULTILIST_MYSQL_JAR"; fi
-if ! $local_setup; then
-    java -cp "$classpath" edu.cornell.cs.multilist.server.SharingServer "$port" "$state_file"
+server_args=("$config_file")
+if $local_debug; then server_args+=(--local-debug); fi
+if ! $local_setup && ! $local_debug; then
+    java -cp "$classpath" edu.cornell.cs.multilist.server.SharingServer "${server_args[@]}"
     exit
 fi
 
-server_args=("$port" "$state_file")
-if $local_debug; then
-    server_args+=(--local-debug)
-fi
-MULTILIST_PUBLISH_TOKEN="$publishing_token" \
-    java -cp "$classpath" edu.cornell.cs.multilist.server.SharingServer "${server_args[@]}" &
+java -cp "$classpath" edu.cornell.cs.multilist.server.SharingServer "${server_args[@]}" &
 server_pid=$!
 
+# Find the port this server listens on, which a configuration file may choose.
+# Only forward the phone's port once this server owns the Mac's listener.
+port=
+until [[ -n "$port" ]]; do
+    if ! kill -0 "$server_pid" 2>/dev/null; then
+        wait "$server_pid"
+        exit
+    fi
+    sleep 0.2
+    # lsof fails until the server listens, which can take a while with MySQL.
+    port=$(/usr/sbin/lsof -a -p "$server_pid" -iTCP -sTCP:LISTEN -nP -Fn 2>/dev/null |
+        sed -n 's/^n.*:\([0-9][0-9]*\)$/\1/p' | head -n 1) || port=
+done
+
 if adb=$(find_adb); then
-    # Only forward the phone's port once this server owns the Mac's listener.
-    until /usr/sbin/lsof -a -p "$server_pid" -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; do
-        if ! kill -0 "$server_pid" 2>/dev/null; then
-            wait "$server_pid"
-            exit
-        fi
-        sleep 0.2
-    done
     connect_phone "$adb" &
     phone_pid=$!
 else
@@ -214,7 +210,7 @@ fi
 
 printf 'Phone server address: http://127.0.0.1:%s\n' "$port"
 if $local_debug; then
-    printf 'Local debug publishing key: %s\n' "$publishing_token"
+    printf 'Publishing key: none (local debug). Leave the key field empty.\n'
 elif [[ -t 1 ]]; then
     printf 'Publishing key: %s\n' "$publishing_token"
 else
