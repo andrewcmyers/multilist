@@ -14,7 +14,7 @@ class MilliDate(m: Long) : ItemDate, Serializable {
 
     override fun compareTo(d: ItemDate): Int = millis.compareTo((d as MilliDate).millis)
 
-    override fun plusDays(days: Int): ItemDate = MilliDate(millis + 86400L * 1000L)
+    override fun plusDays(days: Int): ItemDate = MilliDate(millis + days * 86400L * 1000L)
 
     /** Return the month and day, such as "March 14". */
     override fun toString(): String = SimpleDateFormat("MMMM d").format(Date(millis))
