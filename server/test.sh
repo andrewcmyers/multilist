@@ -71,7 +71,7 @@ done < <(find src/edu/cornell/cs/multilist/model src/edu/cornell/cs/multilist/sh
 
 javac --release 17 -cp "$json_jar" -d "$stage/classes" "${sources[@]}"
 classpath="$stage/classes:$json_jar"
-for test_class in IOTest model.CompletionTest model.SharingTest sharing.WireTest; do
+for test_class in IOTest FixtureTest model.CompletionTest model.SharingTest sharing.WireTest; do
     java -ea -cp "$classpath" "edu.cornell.cs.multilist.$test_class"
 done
 args=("$stage/state.json")

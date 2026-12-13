@@ -1,0 +1,136 @@
+root = @item#1
+
+@item#1 = Item {
+  additionalLinkIds = null
+  completionIds = null
+  due_date = null
+  fulfilled = Boolean(false)
+  id = null
+  kid_ordering = ArrayList [
+    @da1c0cd7-2e70-4a8d-862a-ea08ad4cc4a1#1
+    @06e1cdec-5e56-4a71-b122-22695063c4e0#1
+    @93a0485e-38ba-41e8-8778-0cdac662d919#1
+    @b8d97182-8075-40a2-aef1-1776665c41e5#1
+  ]
+  kids = HashSet [
+    @06e1cdec-5e56-4a71-b122-22695063c4e0#1
+    @93a0485e-38ba-41e8-8778-0cdac662d919#1
+    @b8d97182-8075-40a2-aef1-1776665c41e5#1
+    @da1c0cd7-2e70-4a8d-862a-ea08ad4cc4a1#1
+  ]
+  linkIds = HashMap {
+    "06e1cdec-5e56-4a71-b122-22695063c4e0" -> "89a51c2f-2871-48e1-bba2-e082e1ed43f3"
+    "93a0485e-38ba-41e8-8778-0cdac662d919" -> "f1f7a49c-cc9c-43e1-a47c-aa621cf6bd4d"
+    "b8d97182-8075-40a2-aef1-1776665c41e5" -> "18fde173-c844-46b5-9b39-68aafee1ce06"
+    "da1c0cd7-2e70-4a8d-862a-ea08ad4cc4a1" -> "2afb6aee-93fb-4e66-b60b-5c58f8ac1e32"
+  }
+  name = "Groceries"
+  note = ""
+  parents = HashSet []
+  quantity = Integer(1)
+  removeOnFulfill = Boolean(false)
+  showFulfilled = Boolean(true)
+}
+
+@da1c0cd7-2e70-4a8d-862a-ea08ad4cc4a1#1 = Item {
+  additionalLinkIds = null
+  completionIds = null
+  due_date = MilliDate {
+    millis = Long(1765000000000)
+  }
+  fulfilled = Boolean(true)
+  id = "da1c0cd7-2e70-4a8d-862a-ea08ad4cc4a1"
+  kid_ordering = ArrayList []
+  kids = HashSet []
+  linkIds = null
+  name = "Batteries"
+  note = ""
+  parents = HashSet [
+    @item#1
+  ]
+  quantity = Integer(1)
+  removeOnFulfill = Boolean(false)
+  showFulfilled = Boolean(true)
+}
+
+@06e1cdec-5e56-4a71-b122-22695063c4e0#1 = Item {
+  additionalLinkIds = null
+  completionIds = null
+  due_date = null
+  fulfilled = Boolean(false)
+  id = "06e1cdec-5e56-4a71-b122-22695063c4e0"
+  kid_ordering = ArrayList []
+  kids = HashSet []
+  linkIds = null
+  name = "Buy cake"
+  note = ""
+  parents = HashSet [
+    @item#1
+  ]
+  quantity = Integer(1)
+  removeOnFulfill = Boolean(true)
+  showFulfilled = Boolean(true)
+}
+
+@93a0485e-38ba-41e8-8778-0cdac662d919#1 = Item {
+  additionalLinkIds = null
+  completionIds = null
+  due_date = null
+  fulfilled = Boolean(true)
+  id = "93a0485e-38ba-41e8-8778-0cdac662d919"
+  kid_ordering = ArrayList []
+  kids = HashSet []
+  linkIds = null
+  name = "Milk"
+  note = "2%, one gallon\u000aAsk for the \"good\" kind"
+  parents = HashSet [
+    @item#1
+  ]
+  quantity = Integer(1)
+  removeOnFulfill = Boolean(false)
+  showFulfilled = Boolean(true)
+}
+
+@b8d97182-8075-40a2-aef1-1776665c41e5#1 = Item {
+  additionalLinkIds = null
+  completionIds = null
+  due_date = null
+  fulfilled = Boolean(true)
+  id = "b8d97182-8075-40a2-aef1-1776665c41e5"
+  kid_ordering = ArrayList [
+    @d7c75b59-fcd5-4f63-bc3c-a63f1a82a19e#1
+  ]
+  kids = HashSet [
+    @d7c75b59-fcd5-4f63-bc3c-a63f1a82a19e#1
+  ]
+  linkIds = HashMap {
+    "d7c75b59-fcd5-4f63-bc3c-a63f1a82a19e" -> "68995973-4b70-47cf-beaf-8be383652ca0"
+  }
+  name = "Recipes"
+  note = ""
+  parents = HashSet [
+    @item#1
+  ]
+  quantity = Integer(1)
+  removeOnFulfill = Boolean(false)
+  showFulfilled = Boolean(true)
+}
+
+@d7c75b59-fcd5-4f63-bc3c-a63f1a82a19e#1 = Item {
+  additionalLinkIds = null
+  completionIds = null
+  due_date = null
+  fulfilled = Boolean(true)
+  id = "d7c75b59-fcd5-4f63-bc3c-a63f1a82a19e"
+  kid_ordering = ArrayList []
+  kids = HashSet []
+  linkIds = null
+  name = "Pancakes"
+  note = "Double the eggs"
+  parents = HashSet [
+    @b8d97182-8075-40a2-aef1-1776665c41e5#1
+  ]
+  quantity = Integer(1)
+  removeOnFulfill = Boolean(false)
+  showFulfilled = Boolean(true)
+}
