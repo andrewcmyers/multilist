@@ -1,2 +1,6 @@
 /build/
 .*.sw?
+.DS_Store
+.gradle/
+.kotlin/
+*/build/

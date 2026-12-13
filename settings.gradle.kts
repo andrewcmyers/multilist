@@ -1,0 +1,24 @@
+rootProject.name = "multilist"
+
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        mavenCentral()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode = RepositoriesMode.FAIL_ON_PROJECT_REPOS
+    repositories {
+        mavenCentral()
+    }
+}
+
+// The shared model and sync rules, used by the server and every client.
+include(":core")
+// The sharing server.
+include(":server")
+// The plain-Java parts of the Android app that the JVM tests use.
+include(":client-jvm")
+// The model, file-format, and client-server tests.
+include(":tests")

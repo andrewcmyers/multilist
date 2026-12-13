@@ -45,6 +45,11 @@ done
 [[ -f "$keystore" && -r "$keystore" ]] || fail "Cannot read the signing keystore at $keystore."
 [[ -f "$password_file" && -r "$password_file" ]] || fail "Cannot read the signing password file at $password_file."
 
+./gradlew --quiet :core:androidLibs || fail "Could not build the shared core."
+libraries=(core/build/android-libs/*.jar)
+classpath="$android_jar"
+for library in "${libraries[@]}"; do classpath+=":$library"; done
+
 stage=$(mktemp -d "${TMPDIR:-/tmp}/multilist-apk.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 mkdir -p "$stage/classes" "$stage/dex" build
@@ -59,9 +64,9 @@ done < <(find src -type f -name '*.java' -print0)
     --replace-version --version-code "$version_code" --version-name "$version_name" \
     -o "$stage/unsigned.apk" "$stage/resources.zip"
 
-javac --release 8 -Xlint:-options -cp "$android_jar" -d "$stage/classes" "${sources[@]}"
+javac --release 8 -Xlint:-options -cp "$classpath" -d "$stage/classes" "${sources[@]}"
 jar cf "$stage/classes.jar" -C "$stage/classes" .
-"$build_tools/d8" --min-api 16 --lib "$android_jar" --output "$stage/dex" "$stage/classes.jar"
+"$build_tools/d8" --min-api 26 --lib "$android_jar" --output "$stage/dex" "$stage/classes.jar" "${libraries[@]}"
 zip -jq "$stage/unsigned.apk" "$stage"/dex/*.dex
 "$build_tools/zipalign" -f 4 "$stage/unsigned.apk" "$stage/aligned.apk"
 

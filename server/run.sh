@@ -124,10 +124,9 @@ if $print_key; then
 fi
 port=8765
 
-command -v javac >/dev/null && command -v java >/dev/null || fail "Install JDK 17 or newer."
+command -v java >/dev/null || fail "Install JDK 17 or newer."
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-source "$repo/server/json-jar.sh"
-json_jar=$(json_jar) || fail "Could not get JSON-java $json_version."
+"$repo/gradlew" --quiet -p "$repo" :server:installDist || fail "Could not build the server."
 umask 077
 if $local_setup; then
     mkdir -p "$data_dir"
@@ -170,13 +169,9 @@ if $local_setup; then
     fi
 fi
 
-classes="$stage/classes"
-mkdir "$classes"
-javac --release 17 -cp "$json_jar" -d "$classes" \
-    "$repo"/src/edu/cornell/cs/multilist/model/*.java \
-    "$repo"/src/edu/cornell/cs/multilist/sharing/Wire.java \
-    "$repo"/server/src/edu/cornell/cs/multilist/server/*.java
-classpath="$classes:$json_jar"
+# Run from a private copy, so that a later build cannot replace the JARs of a running server.
+cp -R "$repo/server/build/install/server/lib" "$stage/lib"
+classpath="$stage/lib/*"
 server_args=("$config_file")
 if $local_debug; then server_args+=(--local-debug); fi
 if ! $local_setup && ! $local_debug; then

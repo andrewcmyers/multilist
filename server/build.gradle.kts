@@ -1,0 +1,28 @@
+plugins {
+    java
+    application
+}
+
+tasks.withType<JavaCompile>().configureEach {
+    options.release = 17
+}
+
+sourceSets {
+    main {
+        java.setSrcDirs(listOf("src"))
+        resources.setSrcDirs(emptyList<String>())
+    }
+    test {
+        java.setSrcDirs(emptyList<String>())
+        resources.setSrcDirs(emptyList<String>())
+    }
+}
+
+dependencies {
+    implementation(project(":core"))
+    implementation(libs.json)
+}
+
+application {
+    mainClass = "edu.cornell.cs.multilist.server.SharingServer"
+}

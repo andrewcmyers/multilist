@@ -22,8 +22,10 @@ Andrew Myers, April 2017
 
 ## Build a signed APK
 
-Install a JDK, Android SDK Build-Tools 37.0.0, and the Android SDK platform
-listed in `project.properties`. Set `ANDROID_HOME` if the SDK is outside the
+Install JDK 17 or newer, Android SDK Build-Tools 37.0.0, and the Android SDK
+platform listed in `project.properties`. The script builds the shared core
+with Gradle, through the `./gradlew` wrapper, and includes it in the APK.
+The app runs on Android 8.0 (API 26) and later. Set `ANDROID_HOME` if the SDK is outside the
 default macOS location at `~/Library/Android/sdk`. Set
 `ANDROID_BUILD_TOOLS_VERSION` to use another installed Build-Tools version.
 
@@ -59,8 +61,8 @@ launcher forwards the port and shows the address and publishing key to
 enter in MultiLists. Leave the terminal open while testing and press Ctrl+C
 to stop the server.
 
-The first run downloads the pinned JSON-java dependency and creates a random
-publishing key. The key and checklist data stay in
+The first run builds the server with Gradle, which downloads its pinned
+dependencies, and creates a random publishing key. The key and checklist data stay in
 `~/Library/Application Support/MultiLists/sharing/` between runs. To retrieve
 the key from a separate command, use `./server/run.sh --print-publishing-key`.
 
@@ -134,7 +136,10 @@ The suite tests clients using the same published root and clients using
 different roots of an overlapping DAG. It defaults to 24 histories each.
 By default, randomized histories use the real HTTP server with in-memory
 storage, and the fixed scenarios use a temporary state file for restart and
-recovery.
+recovery. The script runs `./gradlew :tests:check`, which also runs the
+model, file-format, and wire-format tests. Their `test/fixtures` hold state
+recorded by the original Java model; `FixtureTest` checks that it still reads
+back identically.
 
 Run `./server/run.sh --in-memory` to start a local server with an empty
 checklist store that is discarded when the server exits. The launcher still
@@ -167,8 +172,7 @@ cp /path/to/multilist/server/server.properties.example server.properties
 
 Relative paths in the file are resolved against its own directory.
 `mysql.jar` names the MySQL Connector/J JAR, which the server loads itself.
-The launcher downloads the pinned JSON-java dependency into the user's cache
-directory on first use. A new database starts empty. Existing publications
+A new database starts empty. Existing publications
 in `state.json` remain accessible with `storage=file`.
 
 To verify a database setup, write a configuration whose `mysql.*` settings
@@ -177,3 +181,16 @@ name a dedicated empty test database with the schema applied, and run
 and randomized convergence scenarios through MySQL. The runner removes its
 fixtures between batches so the normal publication limit applies to each
 batch.
+
+## Project layout
+
+The project builds with Gradle (`./gradlew`) and needs JDK 17 or newer.
+
+| Module | Contents |
+|---|---|
+| `core` | The checklist model and the sharing rules and wire format, shared by the server and the apps |
+| `server` | The sharing server |
+| `client-jvm` | The Android app's file import and export and its HTTP client, built for the tests |
+| `tests` | Model, file-format, wire-format, and client-server tests, run by `./gradlew :tests:check` |
+
+The Android app itself is in `src` and `res` and is built by `build-apk.sh`.
