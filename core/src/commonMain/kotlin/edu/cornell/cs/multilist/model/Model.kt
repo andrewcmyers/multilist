@@ -20,17 +20,6 @@ class Model(@JvmField val root: Item) : JavaSerializable {
     /** Assign missing UUIDs in a model saved before sharing was available. Return whether any were assigned. */
     fun assignIdentifiers(): Boolean = root.assignIdentifiers(root.newItems())
 
-    /** Make the empty model into the example model. */
-    fun exampleModel() {
-        val grocery = Item("grocery", root)
-        val hardware = Item("hardware", root)
-        Item("carrots", grocery)
-        Item("hammer", hardware)
-        val detergent = Item("detergent", grocery)
-        hardware.addKid(detergent)
-        Item("nails", hardware)
-    }
-
     private companion object {
         private const val serialVersionUID = 8560376537976534311L
     }

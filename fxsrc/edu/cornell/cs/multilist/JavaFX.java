@@ -44,7 +44,7 @@ public class JavaFX extends Application {
 		if (filename == null) {
 			Item root = new Item();
 			model = new Model(root);
-			model.exampleModel();
+			addExampleLists(root);
 		} else {
 			try {
 				ObjectInputStream input = new MLObjectInputStream(new FileInputStream(filename));
@@ -121,4 +121,14 @@ public class JavaFX extends Application {
 		}
 	}
 
+	/** Add example lists under root, an empty root item. */
+	private static void addExampleLists(Item root) {
+		Item grocery = new Item("grocery", root);
+		Item hardware = new Item("hardware", root);
+		new Item("carrots", grocery);
+		new Item("hammer", hardware);
+		Item detergent = new Item("detergent", grocery);
+		hardware.addKid(detergent);
+		new Item("nails", hardware);
+	}
 }
