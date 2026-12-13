@@ -5,35 +5,77 @@ import edu.cornell.cs.multilist.model.ItemDate;
 import edu.cornell.cs.multilist.model.MilliDate;
 import edu.cornell.cs.multilist.model.MLObjectInputStream;
 import edu.cornell.cs.multilist.model.Model;
+import edu.cornell.cs.multilist.model.Storage;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InvalidClassException;
-import java.io.ObjectOutputStream;
 import java.io.ObjectStreamClass;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Set;
+import org.json.JSONException;
+import org.json.JSONObject;
 
-/// Reads and writes Multilist's serialized .mlist files.
+/// Reads and writes the saved device state and .mlist files, which are JSON documents in the
+/// format of Storage. Files exported by earlier versions, which used Java serialization, can
+/// still be imported, and the device state they saved can still be read once to migrate it.
 final class IO {
 	private IO() {}
+
+	/// Return the device state as JSON text. Throws IOException, and returns nothing to save, unless
+	/// the text reads back.
+	static String encodeState(Model model) throws IOException {
+		try {
+			String text = Storage.model(model).toString();
+			decodeState(text);
+			return text;
+		} catch (JSONException e) {
+			throw new IOException("Could not save the checklists: " + e.getMessage(), e);
+		} catch (RuntimeException e) {
+			throw new IOException("Could not save the checklists: " + e.getMessage(), e);
+		}
+	}
+
+	/// Read device state saved by encodeState.
+	static Model decodeState(String text) throws IOException {
+		try {
+			return Storage.model(new JSONObject(text));
+		} catch (JSONException e) {
+			throw new IOException("Invalid saved state: " + e.getMessage(), e);
+		} catch (RuntimeException | StackOverflowError e) {
+			throw new IOException("Invalid saved state: " + e.getMessage(), e);
+		}
+	}
+
+	/// Read device state saved with Java serialization by earlier versions.
+	static Model decodeLegacyState(byte[] bytes) throws IOException {
+		try (MLObjectInputStream in = new MLObjectInputStream(new ByteArrayInputStream(bytes))) {
+			Model model = (Model) in.readObject();
+			normalizeDates(model.root, new HashSet<Item>());
+			return model;
+		} catch (ClassNotFoundException | RuntimeException | StackOverflowError e) {
+			throw new IOException("Invalid saved state: " + e.getMessage(), e);
+		}
+	}
 
 	/// Write a model backup for a root item or a detached checklist for any other item.
 	/// Close the destination stream even if the export fails.
 	static void exportToFile(Item item, OutputStream stream) throws IOException {
 		try (OutputStream file = new BufferedOutputStream(stream)) {
 			Item checklist = item.copyChecklist();
-			try (ObjectOutputStream out = new ObjectOutputStream(file)) {
-				out.writeObject(item.isRoot() ? new Model(checklist) : checklist);
-			}
-		} catch (IllegalArgumentException | StackOverflowError e) {
+			JSONObject json = item.isRoot() ? Storage.model(new Model(checklist)) : Storage.checklist(checklist);
+			file.write(json.toString(1).getBytes(StandardCharsets.UTF_8));
+		} catch (JSONException | IllegalArgumentException | IllegalStateException | StackOverflowError e) {
 			throw new IOException("Invalid checklist.", e);
 		}
 	}
@@ -47,8 +89,44 @@ final class IO {
 		}
 	}
 
-	/// Read an acyclic Item or Model from a .mlist stream and close the stream.
+	/// Read an acyclic Item or Model from a .mlist stream and close the stream. The result has no
+	/// sharing state and its items have new IDs.
 	static Object importFromFile(InputStream stream) throws IOException {
+		byte[] contents = readAll(stream);
+		if (!isJson(contents)) return importLegacy(new ByteArrayInputStream(contents));
+		try {
+			JSONObject json = new JSONObject(new String(contents, StandardCharsets.UTF_8));
+			if (Storage.isModel(json)) return new Model(Storage.model(json).root.copyChecklistForImport());
+			return Storage.checklist(json).copyChecklistForImport();
+		} catch (JSONException e) {
+			throw new IOException("Invalid checklist file. " + e.getMessage(), e);
+		} catch (RuntimeException | StackOverflowError e) {
+			throw new IOException("Invalid checklist file.", e);
+		}
+	}
+
+	/// Read all of a stream and close it.
+	private static byte[] readAll(InputStream stream) throws IOException {
+		try (InputStream in = stream) {
+			ByteArrayOutputStream out = new ByteArrayOutputStream();
+			byte[] buffer = new byte[8192];
+			int read;
+			while ((read = in.read(buffer)) != -1) out.write(buffer, 0, read);
+			return out.toByteArray();
+		}
+	}
+
+	/// Return whether the contents start, after any white space, with a JSON object.
+	private static boolean isJson(byte[] contents) {
+		for (byte b : contents) {
+			if (b == '{') return true;
+			if (b != ' ' && b != '\t' && b != '\n' && b != '\r') return false;
+		}
+		return false;
+	}
+
+	/// Read a .mlist file written with Java serialization by an earlier version.
+	private static Object importLegacy(InputStream stream) throws IOException {
 		try (InputStream file = new BufferedInputStream(stream);
 				MLObjectInputStream in = new ChecklistInputStream(file)) {
 			Object data = in.readObject();

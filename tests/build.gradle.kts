@@ -33,6 +33,7 @@ val unitTests = mapOf(
     "completionTest" to "model.CompletionTest",
     "sharingTest" to "model.SharingTest",
     "wireTest" to "sharing.WireTest",
+    "storageTest" to "StorageTest",
 )
 
 val unitTestTasks = unitTests.map { (task, name) ->
@@ -41,7 +42,8 @@ val unitTestTasks = unitTests.map { (task, name) ->
         description = "Runs $name."
         mainClass = "edu.cornell.cs.multilist.$name"
         classpath = sourceSets.main.get().runtimeClasspath
-        jvmArgs("-ea")
+        // A legacy calendar date converts to milliseconds in the local time zone.
+        jvmArgs("-ea", "-Duser.timezone=UTC")
         workingDir = rootDir
     }
 }

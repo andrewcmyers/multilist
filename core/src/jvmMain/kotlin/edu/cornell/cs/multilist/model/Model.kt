@@ -9,6 +9,14 @@ class Model(@JvmField val root: Item) : Serializable {
     /** Return this device's shared subscriptions and durable upload queue, creating them if needed. */
     fun sharing(): Sharing = sharing ?: Sharing().also { sharing = it }
 
+    /** Return the sharing state, or null if this model has never had any. */
+    internal fun sharingIfPresent(): Sharing? = sharing
+
+    /** Install restored sharing state. */
+    internal fun restoreSharing(restored: Sharing) {
+        sharing = restored
+    }
+
     /** Assign missing UUIDs in a model saved before sharing was available. Return whether any were assigned. */
     fun assignIdentifiers(): Boolean = root.assignIdentifiers(root.newItems())
 

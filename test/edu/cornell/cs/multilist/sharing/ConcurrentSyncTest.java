@@ -2,8 +2,8 @@ package edu.cornell.cs.multilist.sharing;
 
 import com.sun.net.httpserver.HttpServer;
 import edu.cornell.cs.multilist.model.Item;
-import edu.cornell.cs.multilist.model.MLObjectInputStream;
 import edu.cornell.cs.multilist.model.Model;
+import edu.cornell.cs.multilist.model.Storage;
 import edu.cornell.cs.multilist.model.Position;
 import edu.cornell.cs.multilist.model.Sharing;
 import edu.cornell.cs.multilist.model.Sharing.Action;
@@ -15,11 +15,8 @@ import edu.cornell.cs.multilist.model.SyncEdit;
 import edu.cornell.cs.multilist.server.MySqlConnector;
 import edu.cornell.cs.multilist.server.ServerConfig;
 import java.io.BufferedReader;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.InputStreamReader;
 import java.io.IOException;
-import java.io.ObjectOutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -512,15 +509,10 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 			root = model.root.reachableItems().stream().filter(item -> item.id().equals(rootId)).findFirst().orElseThrow();
 		}
 
-		/** Reload the serialized Android model, including its optimistic view and pending actions. */
+		/** Reload the saved Android state, including its optimistic view and pending actions. */
 		Client reload() throws Exception {
-			ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-			try (ObjectOutputStream out = new ObjectOutputStream(bytes)) {
-				out.writeObject(model);
-			}
-			try (MLObjectInputStream in = new MLObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
-				return new Client((Model) in.readObject(), subscription.url, root.id());
-			}
+			String saved = Storage.model(model).toString();
+			return new Client(Storage.model(new JSONObject(saved)), subscription.url, root.id());
 		}
 
 		Item get(Item fixtureItem) {

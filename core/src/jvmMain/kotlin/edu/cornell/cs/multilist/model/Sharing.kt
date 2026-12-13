@@ -165,6 +165,20 @@ class Sharing : Serializable {
         }
     }
 
+    /** Return the confirmed server origin recorded when the last subscription was forgotten, or null. */
+    internal fun confirmedHome(): String? = confirmedHome
+
+    /** Return the operation IDs of all pending actions in the order the user made them. */
+    internal fun outbox(): List<String> = orderedActions().map { it.action.opId() }
+
+    /** Install restored state: [home], the confirmed server origin, the outbox order, and the subscriptions. */
+    internal fun restore(home: String?, outbox: List<String>, restored: List<Subscription>) {
+        confirmedHome = home
+        outboxOrder = ArrayList(outbox)
+        subscriptions.clear()
+        for (subscription in restored) subscriptions[subscription.url] = subscription
+    }
+
     /** Return the subscriptions that can be refreshed. */
     fun subscriptions(): Collection<Subscription> = ArrayList(subscriptions.values)
 

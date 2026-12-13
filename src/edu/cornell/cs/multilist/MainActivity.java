@@ -24,6 +24,7 @@ import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
+import android.util.AtomicFile;
 import android.view.*;
 import android.view.ContextMenu.ContextMenuInfo;
 import android.view.View.OnClickListener;
@@ -47,6 +48,7 @@ import edu.cornell.cs.multilist.sharing.SyncCadence;
 import edu.cornell.cs.multilist.sharing.Wire;
 
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Calendar;
@@ -98,8 +100,14 @@ public class MainActivity extends Activity {
 	private final SyncCadence syncCadence = new SyncCadence();
 	private final Runnable automaticSync = () -> syncShared(false);
 
-	static final String APP_STATE_KEY = "state";
+	/** The file in the app's files directory that holds the saved checklists. */
+	private static final String STATE_FILE = "checklists.json";
+	/** Where saved checklists that cannot be read are kept. */
+	private static final String UNREADABLE_STATE_FILE = "checklists-unreadable.json";
+	/** The preference that held the checklists before they moved to STATE_FILE. */
 	static final String PERSISTENT_STATE_KEY = "MultiList";
+	/** Where legacy checklists that cannot be read are kept. */
+	private static final String UNREADABLE_STATE_KEY = "MultiListUnreadable";
 	static final String ENCODING_CHARSET = "ISO-8859-1";
 	private static final String LAST_PUBLISH_SERVER_KEY = "lastPublishServer";
 	private static final String PENDING_EXPORT_KEY = "pendingExport";
@@ -127,7 +135,7 @@ public class MainActivity extends Activity {
 	@Override
 	protected void onCreate(Bundle savedInstanceState) {
 		super.onCreate(savedInstanceState);
-		restoreState(savedInstanceState);
+		restoreState();
 		boolean changed = model.assignIdentifiers();
 		changed |= model.sharing().pruneDetached(model.root);
 		if (changed) saveModel();
@@ -186,46 +194,52 @@ public class MainActivity extends Activity {
 		outer.requestApplyInsets();
 	}
 
-	private void restoreState(Bundle savedInstanceState) {
-		if (savedInstanceState == null) {
-			SharedPreferences prefs = getPreferences(MODE_PRIVATE);
-			String val = prefs.getString(PERSISTENT_STATE_KEY, null);
-			if (val != null) {
-				Item dummy = new Item();
-				model = new Model(dummy);
-				int where = 0;
-				try {
-					// System.err.println("read string: " + val);
-					byte[] bytes = ByteEncoder.decode(val);
-					// System.err.println(" -> " + bytes.length + " bytes");
-					// System.err.println("hash = " + md5(bytes));
-					ObjectInputStream os = new MLObjectInputStream(new ByteArrayInputStream(bytes));
-					model = (Model) os.readObject();
-					os.close();
-				} catch (StreamCorruptedException e) {
-					dummy.setNote("Stream corrupted recovering state: " + e.getMessage());
-				} catch (IOException e) {
-					dummy.setNote("I/O exception recovering state: (" + where + ")" + e.getMessage());
-				} catch (ClassNotFoundException e) {
-					dummy.setNote("Class cast exception recovering state: " + e.getMessage());
-				}
-			} else {
-				Item root = new Item();
-				model = new Model(root);
+	/**
+	 * Load the saved checklists. Earlier versions saved them with Java serialization in the
+	 * preferences; that state is read once and replaced by the JSON state file at the next save.
+	 * If the saved state cannot be read, it is kept in a separate file and the app starts with an
+	 * empty model whose note explains the problem.
+	 */
+	private void restoreState() {
+		AtomicFile file = stateFile();
+		if (file.getBaseFile().exists()) {
+			try {
+				model = IO.decodeState(new String(file.readFully(), StandardCharsets.UTF_8));
+			} catch (IOException e) {
+				model = unreadableState(e);
+				file.getBaseFile().renameTo(new File(getFilesDir(), UNREADABLE_STATE_FILE));
 			}
-		} else if (savedInstanceState.containsKey(APP_STATE_KEY)) {
-			Serializable s = savedInstanceState.getSerializable(APP_STATE_KEY);
-			model = (Model) s;
-		} else {
-			Item root = new Item();
-			root.setNote("Could not recover state from bundle!");
-			model = new Model(root);
+			return;
 		}
+		String legacy = getPreferences(MODE_PRIVATE).getString(PERSISTENT_STATE_KEY, null);
+		if (legacy == null) {
+			model = new Model(new Item());
+			return;
+		}
+		try {
+			model = IO.decodeLegacyState(ByteEncoder.decode(legacy));
+		} catch (IOException e) {
+			// The preferences keep the legacy state until a JSON save succeeds; move it aside.
+			model = unreadableState(e);
+			getPreferences(MODE_PRIVATE).edit().putString(UNREADABLE_STATE_KEY, legacy)
+					.remove(PERSISTENT_STATE_KEY).commit();
+		}
+	}
+
+	/** Return an empty model whose root note reports why the saved state could not be read. */
+	private static Model unreadableState(IOException e) {
+		Item root = new Item();
+		root.setNote("Could not read the saved checklists. They were kept on this device. " + e.getMessage());
+		return new Model(root);
+	}
+
+	/** Return the file that holds the saved checklists. */
+	private AtomicFile stateFile() {
+		return new AtomicFile(new File(getFilesDir(), STATE_FILE));
 	}
 
 	@Override
 	protected void onSaveInstanceState(Bundle savedState) {
-		savedState.putSerializable(APP_STATE_KEY, model);
 		savedState.putIntArray(LOCATION_KEY, pos.location());
 		if (pendingExport != null) savedState.putString(PENDING_EXPORT_KEY, pendingExport.getName());
 	}
@@ -271,29 +285,22 @@ public class MainActivity extends Activity {
 		super.onDestroy();
 	}
 
-	/** Save the current graph and the durable sharing queue together. */
-	private boolean saveModel() {
-		SharedPreferences.Editor edit = getPreferences(MODE_PRIVATE).edit();
-
-		ByteArrayOutputStream bout = new ByteArrayOutputStream();
+	/** Save the current graph and the durable sharing queue together. Return whether it was saved. */
+	private synchronized boolean saveModel() {
+		AtomicFile file = stateFile();
+		FileOutputStream out = null;
 		try {
-			ObjectOutputStream os = new ObjectOutputStream(bout);
-
-			os.writeObject(model);
-			os.close();
-
-			byte[] bytes = bout.toByteArray();
-			// System.err.println("Generated " + bytes.length + " bytes");
-			// System.err.println("hash = " + md5(bytes));
-
-			String enc = ByteEncoder.encode(bytes);
-			// System.err.println(" = " + enc.length() + " chars");
-			// System.err.println("output: " + enc);
-			edit.putString(PERSISTENT_STATE_KEY, enc);
-			return edit.commit();
+			byte[] state = IO.encodeState(model).getBytes(StandardCharsets.UTF_8);
+			out = file.startWrite();
+			out.write(state);
+			file.finishWrite(out);
 		} catch (IOException e) {
+			if (out != null) file.failWrite(out);
 			return false;
 		}
+		SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+		if (prefs.contains(PERSISTENT_STATE_KEY)) prefs.edit().remove(PERSISTENT_STATE_KEY).commit();
+		return true;
 	}
 
 	/** Return whether this item belongs to a publication. */

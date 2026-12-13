@@ -160,6 +160,16 @@ class Item : Iterable<Item>, Serializable {
         }
     }
 
+    /** Return the completion IDs the server last set, or null if a local change or no server set them. */
+    internal fun storedCompletionIds(): Set<String>? = completionIds?.let { Collections.unmodifiableSet(it) }
+
+    /** Restore the saved completion state: [completed], with the server's completion IDs [ids] if not null. */
+    internal fun restoreCompletion(completed: Boolean, ids: Collection<String>?) {
+        fulfilled = completed
+        completionIds = ids?.let { TreeSet(it) }
+        invalidateAncestors(newItems())
+    }
+
     private fun invalidateAncestors(seen: MutableSet<Item>) {
         if (!seen.add(this)) return
         unfulfilledKids_computed = false

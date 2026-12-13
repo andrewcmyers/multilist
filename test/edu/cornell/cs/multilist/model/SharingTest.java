@@ -5,11 +5,8 @@ import edu.cornell.cs.multilist.model.Sharing.Publication;
 import edu.cornell.cs.multilist.model.Sharing.Snapshot;
 import edu.cornell.cs.multilist.model.Sharing.Subscription;
 import edu.cornell.cs.multilist.sharing.Wire;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
 import java.io.IOException;
-import java.io.ObjectOutputStream;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
@@ -432,13 +429,7 @@ public final class SharingTest {
 	}
 
 	/** Round-trip the device state as the Android activity does. */
-	private static Model restart(Model model) throws IOException, ClassNotFoundException {
-		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-		try (ObjectOutputStream out = new ObjectOutputStream(bytes)) {
-			out.writeObject(model);
-		}
-		try (MLObjectInputStream in = new MLObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
-			return (Model) in.readObject();
-		}
+	private static Model restart(Model model) {
+		return Storage.model(new JSONObject(Storage.model(model).toString()));
 	}
 }

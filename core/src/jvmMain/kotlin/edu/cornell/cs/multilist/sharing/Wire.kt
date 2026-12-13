@@ -201,7 +201,7 @@ object Wire {
      * Require that [root] has no parent and that a topological traversal from the parentless items
      * visits every item: from [root] alone, unless the graph is [stored].
      */
-    private fun validateGraph(root: String, outgoing: Map<String, Map<String, String>>, stored: Boolean) {
+    internal fun validateGraph(root: String, outgoing: Map<String, Map<String, String>>, stored: Boolean) {
         val incoming = HashMap<String, Int>()
         for (item in outgoing.keys) incoming[item] = 0
         for (links in outgoing.values) {
@@ -341,7 +341,7 @@ object Wire {
     }
 
     /** Read a list of distinct canonical UUIDs, in order. */
-    private fun ids(json: JSONArray): List<String> {
+    internal fun ids(json: JSONArray): List<String> {
         val ids = ArrayList<String>()
         val seen = HashSet<String>()
         for (i in 0 until json.length()) {

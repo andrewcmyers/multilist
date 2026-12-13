@@ -1,0 +1,360 @@
+{
+ "format": "multilist",
+ "items": [
+  {
+   "children": [
+    {
+     "id": "19ca74c2-728b-48aa-b6d7-fb090f166c6e",
+     "itemId": "22207e16-3c13-4678-a83c-5194cf47d926"
+    },
+    {
+     "id": "5ae7267f-2d18-446b-9e86-3ddf0eca6fdc",
+     "itemId": "93ecc036-e337-4da2-9e33-797e4a56d97e"
+    },
+    {
+     "id": "4c05b99e-296b-4f32-acff-44e3586618dc",
+     "itemId": "d5db093a-1f69-4538-a3e9-583d9a119864"
+    }
+   ],
+   "completed": true,
+   "due": null,
+   "id": "cd380fde-4b4b-4d67-a31f-58dc40838458",
+   "name": "ALL",
+   "note": "",
+   "oneShot": false,
+   "showCompleted": true
+  },
+  {
+   "children": [
+    {
+     "id": "341ef0a3-ce8b-4eaa-a146-77a9511863c4",
+     "itemId": "46ed26c0-aa43-4adb-bd6e-f81eb554f8bd"
+    },
+    {
+     "id": "ab623c60-b862-47f6-a6fd-2c772837a856",
+     "itemId": "a8d2dff5-466e-4c13-8b98-7281175243ba"
+    },
+    {
+     "id": "0edfe980-ab32-48ae-aa6a-e5b34818b861",
+     "itemId": "5c8465a7-04db-4c58-8096-85cc782fab6f"
+    }
+   ],
+   "completed": false,
+   "completionIds": [],
+   "due": null,
+   "id": "d5db093a-1f69-4538-a3e9-583d9a119864",
+   "name": "Camping",
+   "note": "",
+   "oneShot": false,
+   "showCompleted": true
+  },
+  {
+   "children": [
+    {
+     "id": "b3e5b14e-c66c-4c76-9680-130fe48bcfa9",
+     "itemId": "c62b301b-40e0-4f49-adfd-564023b18b6f"
+    }
+   ],
+   "completed": false,
+   "completionIds": [],
+   "due": null,
+   "id": "46ed26c0-aa43-4adb-bd6e-f81eb554f8bd",
+   "name": "Big tent",
+   "note": "",
+   "oneShot": false,
+   "showCompleted": true
+  },
+  {
+   "children": [],
+   "completed": false,
+   "completionIds": [],
+   "due": null,
+   "id": "c62b301b-40e0-4f49-adfd-564023b18b6f",
+   "name": "Stakes",
+   "note": "",
+   "oneShot": false,
+   "showCompleted": true
+  },
+  {
+   "children": [],
+   "completed": false,
+   "completionIds": [],
+   "due": null,
+   "id": "a8d2dff5-466e-4c13-8b98-7281175243ba",
+   "name": "Stove",
+   "note": "",
+   "oneShot": true,
+   "showCompleted": true
+  },
+  {
+   "children": [],
+   "completed": false,
+   "due": 1765100000000,
+   "id": "5c8465a7-04db-4c58-8096-85cc782fab6f",
+   "name": "Lantern",
+   "note": "",
+   "oneShot": false,
+   "showCompleted": true
+  },
+  {
+   "children": [
+    {
+     "id": "6a5c2f3f-475e-45cb-af5c-009e1e243f82",
+     "itemId": "23dbe019-6158-4481-b1e4-82b1732e5531"
+    }
+   ],
+   "completed": true,
+   "due": null,
+   "id": "bdd19db3-8c59-4f8b-95b1-c19a1e3d140b",
+   "name": "Recipes",
+   "note": "",
+   "oneShot": false,
+   "showCompleted": true
+  },
+  {
+   "children": [],
+   "completed": true,
+   "due": null,
+   "id": "23dbe019-6158-4481-b1e4-82b1732e5531",
+   "name": "Pancakes",
+   "note": "Double the eggs",
+   "oneShot": false,
+   "showCompleted": true
+  },
+  {
+   "children": [
+    {
+     "id": "f52b8ca5-a4e8-4092-938f-06e1deeed102",
+     "itemId": "ebf53cf2-71bc-457d-ab96-656d6c732974"
+    },
+    {
+     "id": "c7d95adb-9833-4535-b73c-d2b64c14cd50",
+     "itemId": "9aa069e5-1084-4fee-943e-4eed4328985f"
+    },
+    {
+     "id": "2365f952-de60-4cde-a027-48b5c95ca777",
+     "itemId": "b89ca608-d1df-4e3f-a562-8561473d8817"
+    },
+    {
+     "id": "01f7268f-2e4e-452f-9970-bb9a2b33d1c3",
+     "itemId": "bdd19db3-8c59-4f8b-95b1-c19a1e3d140b"
+    }
+   ],
+   "completed": false,
+   "due": null,
+   "id": "22207e16-3c13-4678-a83c-5194cf47d926",
+   "name": "Groceries",
+   "note": "",
+   "oneShot": false,
+   "showCompleted": true
+  },
+  {
+   "children": [
+    {
+     "id": "2998c47b-5352-4571-a3a0-5b295c5e7f9a",
+     "itemId": "ebf53cf2-71bc-457d-ab96-656d6c732974"
+    },
+    {
+     "id": "cf61289c-b6a2-488f-9543-35d565577e7b",
+     "itemId": "72e50435-693d-40f2-9a9a-d8bc022acea1"
+    },
+    {
+     "id": "9c7c96b5-2619-4c19-8404-e169bb2b3c54",
+     "itemId": "1efed41a-143b-4fa7-93e6-1a6c4204c111"
+    }
+   ],
+   "completed": false,
+   "due": null,
+   "id": "93ecc036-e337-4da2-9e33-797e4a56d97e",
+   "name": "Hardware",
+   "note": "",
+   "oneShot": false,
+   "showCompleted": false
+  },
+  {
+   "children": [],
+   "completed": true,
+   "due": 1765000000000,
+   "id": "ebf53cf2-71bc-457d-ab96-656d6c732974",
+   "name": "Batteries",
+   "note": "",
+   "oneShot": false,
+   "showCompleted": true
+  },
+  {
+   "children": [],
+   "completed": false,
+   "due": null,
+   "id": "9aa069e5-1084-4fee-943e-4eed4328985f",
+   "name": "Buy cake",
+   "note": "",
+   "oneShot": true,
+   "showCompleted": true
+  },
+  {
+   "children": [],
+   "completed": true,
+   "due": null,
+   "id": "b89ca608-d1df-4e3f-a562-8561473d8817",
+   "name": "Milk",
+   "note": "2%, one gallon\nAsk for the \"good\" kind",
+   "oneShot": false,
+   "showCompleted": true
+  },
+  {
+   "children": [],
+   "completed": false,
+   "due": null,
+   "id": "72e50435-693d-40f2-9a9a-d8bc022acea1",
+   "name": "Tape",
+   "note": "",
+   "oneShot": false,
+   "showCompleted": true
+  },
+  {
+   "children": [],
+   "completed": true,
+   "due": 1805068740000,
+   "id": "1efed41a-143b-4fa7-93e6-1a6c4204c111",
+   "name": "Renew passport",
+   "note": "",
+   "oneShot": false,
+   "showCompleted": true
+  }
+ ],
+ "kind": "model",
+ "root": "cd380fde-4b4b-4d67-a31f-58dc40838458",
+ "sharing": {
+  "home": "https://lists.example",
+  "outbox": ["bdefa900-d137-42f1-af4a-e27ca43893fa","6b0e3f1b-7372-4971-a309-bdde9850292b","51f68c53-04a5-4b21-a938-17b765fcd35b"],
+  "subscriptions": [
+   {
+    "confirmed": {
+     "items": [
+      {
+       "children": [
+        {
+         "id": "341ef0a3-ce8b-4eaa-a146-77a9511863c4",
+         "itemId": "46ed26c0-aa43-4adb-bd6e-f81eb554f8bd"
+        },
+        {
+         "id": "ab623c60-b862-47f6-a6fd-2c772837a856",
+         "itemId": "a8d2dff5-466e-4c13-8b98-7281175243ba"
+        }
+       ],
+       "completed": false,
+       "completionIds": [],
+       "due": null,
+       "id": "d5db093a-1f69-4538-a3e9-583d9a119864",
+       "name": "Camping",
+       "note": "",
+       "oneShot": false,
+       "version": "d5db093a-1f69-4538-a3e9-583d9a119864"
+      },
+      {
+       "children": [
+        {
+         "id": "b3e5b14e-c66c-4c76-9680-130fe48bcfa9",
+         "itemId": "c62b301b-40e0-4f49-adfd-564023b18b6f"
+        }
+       ],
+       "completed": true,
+       "completionIds": ["46ed26c0-aa43-4adb-bd6e-f81eb554f8bd"],
+       "due": null,
+       "id": "46ed26c0-aa43-4adb-bd6e-f81eb554f8bd",
+       "name": "Tent",
+       "note": "",
+       "oneShot": false,
+       "version": "46ed26c0-aa43-4adb-bd6e-f81eb554f8bd"
+      },
+      {
+       "children": [],
+       "completed": true,
+       "completionIds": ["c62b301b-40e0-4f49-adfd-564023b18b6f"],
+       "due": null,
+       "id": "c62b301b-40e0-4f49-adfd-564023b18b6f",
+       "name": "Stakes",
+       "note": "",
+       "oneShot": false,
+       "version": "c62b301b-40e0-4f49-adfd-564023b18b6f"
+      },
+      {
+       "children": [],
+       "completed": false,
+       "completionIds": [],
+       "due": null,
+       "id": "a8d2dff5-466e-4c13-8b98-7281175243ba",
+       "name": "Stove",
+       "note": "",
+       "oneShot": true,
+       "version": "a8d2dff5-466e-4c13-8b98-7281175243ba"
+      }
+     ],
+     "root": "d5db093a-1f69-4538-a3e9-583d9a119864"
+    },
+    "cursor": "d52aaf8c-4dbe-4ebd-a8b3-e4e31fb8bc28",
+    "drafts": [
+     {
+      "after": 1765200000000,
+      "before": null,
+      "itemId": "a8d2dff5-466e-4c13-8b98-7281175243ba",
+      "opId": "c056ef2d-3353-4c47-9aa3-9805607287f1",
+      "type": "setDueDate"
+     }
+    ],
+    "items": ["d5db093a-1f69-4538-a3e9-583d9a119864","46ed26c0-aa43-4adb-bd6e-f81eb554f8bd","c62b301b-40e0-4f49-adfd-564023b18b6f","a8d2dff5-466e-4c13-8b98-7281175243ba","5c8465a7-04db-4c58-8096-85cc782fab6f"],
+    "pending": [
+     {
+      "itemId": "c62b301b-40e0-4f49-adfd-564023b18b6f",
+      "observedCompletionIds": ["c62b301b-40e0-4f49-adfd-564023b18b6f"],
+      "opId": "bdefa900-d137-42f1-af4a-e27ca43893fa",
+      "type": "openItem"
+     },
+     {
+      "after": "Big tent",
+      "before": "Tent",
+      "field": "name",
+      "itemId": "46ed26c0-aa43-4adb-bd6e-f81eb554f8bd",
+      "opId": "6b0e3f1b-7372-4971-a309-bdde9850292b",
+      "type": "editContent"
+     },
+     {
+      "initialValues": {
+       "due": 1765100000000,
+       "name": "Lantern",
+       "note": "",
+       "oneShot": false
+      },
+      "itemId": "5c8465a7-04db-4c58-8096-85cc782fab6f",
+      "linkId": "0edfe980-ab32-48ae-aa6a-e5b34818b861",
+      "opId": "51f68c53-04a5-4b21-a938-17b765fcd35b",
+      "parentId": "d5db093a-1f69-4538-a3e9-583d9a119864",
+      "type": "createItem"
+     }
+    ],
+    "refreshRequired": false,
+    "url": "https://lists.example/multilist/d5db093a-1f69-4538-a3e9-583d9a119864",
+    "versions": {
+     "46ed26c0-aa43-4adb-bd6e-f81eb554f8bd": "46ed26c0-aa43-4adb-bd6e-f81eb554f8bd",
+     "a8d2dff5-466e-4c13-8b98-7281175243ba": "a8d2dff5-466e-4c13-8b98-7281175243ba",
+     "c62b301b-40e0-4f49-adfd-564023b18b6f": "c62b301b-40e0-4f49-adfd-564023b18b6f",
+     "d5db093a-1f69-4538-a3e9-583d9a119864": "d5db093a-1f69-4538-a3e9-583d9a119864"
+    }
+   },
+   {
+    "confirmed": null,
+    "cursor": null,
+    "drafts": [],
+    "items": ["bdd19db3-8c59-4f8b-95b1-c19a1e3d140b","23dbe019-6158-4481-b1e4-82b1732e5531"],
+    "pending": [],
+    "refreshRequired": true,
+    "url": "https://lists.example/multilist/bdd19db3-8c59-4f8b-95b1-c19a1e3d140b",
+    "versions": {
+     "23dbe019-6158-4481-b1e4-82b1732e5531": "23dbe019-6158-4481-b1e4-82b1732e5531",
+     "bdd19db3-8c59-4f8b-95b1-c19a1e3d140b": "bdd19db3-8c59-4f8b-95b1-c19a1e3d140b"
+    }
+   }
+  ]
+ },
+ "version": 1
+}

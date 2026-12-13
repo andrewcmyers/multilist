@@ -41,6 +41,12 @@ Android installs it alongside the existing MultiList app with separate
 checklist data. To copy checklists between them, export a `.mlist` file from
 MultiList and import it into MultiLists.
 
+MultiLists saves its checklists, and exports `.mlist` files, as JSON in the
+format that `core/.../model/Storage.kt` describes. It still imports `.mlist`
+files from earlier versions, which used Java serialization, and the first
+launch after an upgrade converts the saved checklists. The original MultiList
+app cannot import the JSON files.
+
 Signing reads `multilist-local.p12` (alias `multilist-local`) and `password`
 from `~/.android/multilist-local-signing/`. Set `MULTILIST_SIGNING_DIR` if you
 keep those two files elsewhere. Keep both files outside the repository. The
@@ -139,7 +145,8 @@ storage, and the fixed scenarios use a temporary state file for restart and
 recovery. The script runs `./gradlew :tests:check`, which also runs the
 model, file-format, and wire-format tests. Their `test/fixtures` hold state
 recorded by the original Java model; `FixtureTest` checks that it still reads
-back identically.
+back identically, and `StorageTest` checks that the saved state converts to
+`state.json` and reads back the same.
 
 Run `./server/run.sh --in-memory` to start a local server with an empty
 checklist store that is discarded when the server exits. The launcher still

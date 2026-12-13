@@ -18,6 +18,8 @@ public class IOTest {
 		roundTripsSharedItemsWithoutExportingOtherLists();
 		repairsCyclesAndRebuildsParentLinks();
 		readsExistingBackup();
+		importsLegacyChecklists();
+		migratesSavedState();
 		rejectsInvalidFiles();
 	}
 
@@ -47,6 +49,7 @@ public class IOTest {
 		assert "Walking shoes".equals(importedShared.note());
 		assert importedShared.dueDate().getTimeMillis() == 100;
 		assert !new String(export(trip), "ISO-8859-1").contains("Other list");
+		assert new String(export(trip), "UTF-8").startsWith("{");
 
 		Model backup = (Model) IO.importFromFile(new ByteArrayInputStream(export(root)));
 		assert backup.root.isRoot() && backup.root.numKids() == 2;
@@ -105,9 +108,39 @@ public class IOTest {
 		assert backup.root.isRoot() && backup.root.numKids() > 0;
 	}
 
+	/** A checklist exported with Java serialization by an earlier version still imports. */
+	private static void importsLegacyChecklists() throws IOException {
+		Item root = new Item();
+		Item trip = new Item("Trip", root);
+		new Item("Tent", trip);
+		Item imported = (Item) IO.importFromFile(new ByteArrayInputStream(serialize(trip.copyChecklist())));
+		assert imported.name().equals("Trip") && imported.orderedKids().iterator().next().name().equals("Tent");
+	}
+
+	/** State saved with Java serialization migrates to JSON state that reads back the same. */
+	private static void migratesSavedState() throws IOException {
+		Model legacy = IO.decodeLegacyState(java.nio.file.Files.readAllBytes(java.nio.file.Path.of("test/fixtures/state.ser")));
+		String saved = IO.encodeState(legacy);
+		Model restored = IO.decodeState(saved);
+		assert IO.encodeState(restored).equals(saved);
+		assert restored.sharing().subscriptions().size() == 2 && restored.sharing().hasPending();
+		try {
+			IO.decodeState("{}");
+		} catch (IOException expected) {
+			return;
+		}
+		throw new AssertionError("Expected invalid saved state to be rejected");
+	}
+
 	private static void rejectsInvalidFiles() throws IOException {
 		expectInvalid(new byte[] {1, 2, 3});
 		expectInvalid(serialize(new java.util.Date(0)));
+		expectInvalid("{\"format\": \"multilist\"}".getBytes("UTF-8"));
+		Item root = new Item();
+		new Item("List", root);
+		String newer = new String(export(root), "UTF-8").replaceFirst("\"version\": *1", "\"version\": 2");
+		assert newer.contains("\"version\": 2") || newer.contains("\"version\":2");
+		expectInvalid(newer.getBytes("UTF-8"));
 	}
 
 	private static void expectInvalid(byte[] contents) throws IOException {
