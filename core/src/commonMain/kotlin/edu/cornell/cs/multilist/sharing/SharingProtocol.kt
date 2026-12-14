@@ -16,7 +16,7 @@ import kotlinx.serialization.json.put
 open class SharingException(message: String) : Exception(message)
 
 /** The server says an established checklist no longer exists. */
-class ChecklistUnavailable : SharingException("This published checklist is unavailable.")
+class ChecklistUnavailable : SharingException("This shared list is unavailable.")
 
 /**
  * An HTTP request to a checklist server. The request asks for a JSON response. A [body], if
@@ -122,7 +122,7 @@ object SharingProtocol {
         when {
             status == 401 || status == 403 -> throw SharingException("The server did not authorize this action.")
             status == 404 || status == 410 -> throw ChecklistUnavailable()
-            status == 409 -> throw SharingException(serverMessage(body, "The server's copy of this checklist has changed. Sync and try again."))
+            status == 409 -> throw SharingException(serverMessage(body, "The server's copy of this list has changed. Sync and try again."))
             status == 413 -> throw SharingException(serverMessage(body, "The request exceeds the server's size limits."))
             status == 429 -> throw SharingException("The server is busy. Try syncing again shortly.")
             status < 200 || status >= 300 -> throw SharingException("The server rejected the request ($status).")
@@ -177,7 +177,7 @@ object SharingProtocol {
             val https = scheme.equals("https", ignoreCase = true)
             val local = scheme.equals("http", ignoreCase = true) &&
                 (host == "10.0.2.2" || host == "127.0.0.1" || host == "localhost")
-            if (!https && !local) throw SharingException("Use HTTPS for a remote checklist server.")
+            if (!https && !local) throw SharingException("Use HTTPS for a remote sharing server.")
             val defaultPort = if (https) 443 else 80
             return (if (https) "https://" else "http://") + host + if (port == -1 || port == defaultPort) "" else ":$port"
         }

@@ -110,7 +110,7 @@ public final class ProtocolTest {
 			boolean https = "https".equalsIgnoreCase(scheme);
 			boolean local = "http".equalsIgnoreCase(scheme)
 					&& (host.equals("10.0.2.2") || host.equals("127.0.0.1") || host.equals("localhost"));
-			if (!https && !local) throw new IOException("Use HTTPS for a remote checklist server.");
+			if (!https && !local) throw new IOException("Use HTTPS for a remote sharing server.");
 			int port = uri.getPort();
 			return (https ? "https://" : "http://") + host
 					+ (port == -1 || port == (https ? 443 : 80) ? "" : ":" + port);

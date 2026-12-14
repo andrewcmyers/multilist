@@ -18,6 +18,8 @@ dependencyResolutionManagement {
 include(":core")
 // The sharing server.
 include(":server")
+// The web app, which the sharing server serves.
+include(":web")
 // The plain-Java parts of the Android app that the JVM tests use.
 include(":client-jvm")
 // The model, file-format, and client-server tests.

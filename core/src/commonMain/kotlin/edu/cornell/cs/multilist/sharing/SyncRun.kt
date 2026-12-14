@@ -137,10 +137,10 @@ class SyncReport(
     fun warning(manual: Boolean): String? = when {
         conflict -> "Some shared edits were rejected. Review saved edits from the menu."
         manual && error != null -> error
-        manual && unavailable -> "A shared checklist is unavailable. Its local copy was kept."
+        manual && unavailable -> "A shared list is unavailable. Its local copy was kept."
         else -> null
     }
 
     /** Return a brief confirmation to show the user, or null if there is none. [manual] is whether the user asked for the sync. */
-    fun notice(manual: Boolean): String? = if (manual && warning(manual) == null) "Shared checklists synced." else null
+    fun notice(manual: Boolean): String? = if (manual && warning(manual) == null) "Shared lists synced." else null
 }

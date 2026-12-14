@@ -29,6 +29,13 @@ class Item : Iterable<Item>, JavaSerializable {
     /** Whether to show completed children. */
     internal var showFulfilled = true
 
+    /**
+     * How the children are shown, or null for the order in which they were added. Kept on this
+     * device in its JSON state, and absent from the legacy Java serialized form.
+     */
+    @kotlin.jvm.Transient
+    internal var sortOrder: SortOrder? = null
+
     /** Whether completing this item removes it from its parents. */
     @JvmField
     var removeOnFulfill = false
@@ -184,7 +191,7 @@ class Item : Iterable<Item>, JavaSerializable {
         if (missing(name) || missing(note) || quantity < 1 || missing(kids) || missing(kid_ordering) ||
             kids.size != kid_ordering.size || kids != HashSet(kid_ordering) || members.contains(null)
         ) {
-            throw IllegalArgumentException("Invalid checklist item.")
+            throw IllegalArgumentException("Invalid list item.")
         }
         val copy = Item()
         copy.name = name
@@ -193,12 +200,13 @@ class Item : Iterable<Item>, JavaSerializable {
         copy.due_date = due_date
         copy.fulfilled = fulfilled
         copy.showFulfilled = showFulfilled
+        copy.sortOrder = sortOrder
         copy.removeOnFulfill = removeOnFulfill
         copies[this] = copy
         ancestors.add(this)
         for (kid in kid_ordering) {
             if (ancestors.contains(kid)) {
-                if (!repairCycles) throw IllegalArgumentException("Checklist contains a cycle.")
+                if (!repairCycles) throw IllegalArgumentException("List contains a cycle.")
                 continue
             }
             copy.addKid(kid.copyChecklist(copies, ancestors, repairCycles))
@@ -448,6 +456,17 @@ class Item : Iterable<Item>, JavaSerializable {
     fun sortKids(order: SortOrder) {
         kid_ordering = ArrayList(kids.sortedWith(comparator(order)))
     }
+
+    /** Return how the children are shown, or null if in the order they were added. */
+    fun sortOrder(): SortOrder? = sortOrder
+
+    /** Show the children sorted by [order], or in the order they were added if it is null. */
+    fun setSortOrder(order: SortOrder?) {
+        sortOrder = order
+    }
+
+    /** Return the children in the order they are shown: by [sortOrder], with ties in the order added. */
+    fun shownKids(): List<Item> = sortOrder?.let { kid_ordering.sortedWith(comparator(it)) } ?: kid_ordering
 
     private fun comparator(order: SortOrder): Comparator<Item> = when (order) {
         SortOrder.ALPHABETIC -> Comparator { o1, o2 ->

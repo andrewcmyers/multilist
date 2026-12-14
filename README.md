@@ -30,12 +30,18 @@ default macOS location at `~/Library/Android/sdk`. Set
 `ANDROID_BUILD_TOOLS_VERSION` to use another installed Build-Tools version.
 
 ```sh
-./build-apk.sh 10 1.0.9
+./gradlew apk
 ```
 
-The arguments are Android's integer version code and the displayed version
-name. Use a higher version code when updating an installed MultiLists build.
-The example writes `build/MultiLists-1.0.9-10.apk`. This build appears as
+This runs `build-apk.sh` with the version in `gradle.properties`:
+`multilist.versionCode`, Android's integer version code, and
+`multilist.versionName`, the displayed version name. Raise the version code
+for each build you will install over an earlier one. With version 1.3.0 and
+code 21, it writes `build/MultiLists-1.3.0-21.apk`. `./gradlew build` builds the
+app too, along with everything else, when the SDK and the signing files below
+are installed; elsewhere it skips the app with a warning. The script also runs
+on its own, as `./build-apk.sh` for the version in `gradle.properties` or
+`./build-apk.sh 10 1.0.9` for another. This build appears as
 **MultiLists** and uses the application ID `edu.cornell.cs.multilist.shared`.
 Android installs it alongside the existing MultiList app with separate
 checklist data. To copy checklists between them, export a `.mlist` file from
@@ -63,21 +69,21 @@ Server.command** in Finder or run this command from the repository.
 
 The launcher finds Android Platform-Tools and waits for one Android phone
 over USB. Enable USB debugging and approve the prompt on the phone. The
-launcher forwards the port and shows the address and publishing key to
+launcher forwards the port and shows the address and sharing key to
 enter in MultiLists. Leave the terminal open while testing and press Ctrl+C
 to stop the server.
 
 The first run builds the server with Gradle, which downloads its pinned
-dependencies, and creates a random publishing key. The key and checklist data stay in
+dependencies, and creates a random sharing key. The key and checklist data stay in
 `~/Library/Application Support/MultiLists/sharing/` between runs. To retrieve
-the key from a separate command, use `./server/run.sh --print-publishing-key`.
+the key from a separate command, use `./server/run.sh --print-sharing-key`.
 
 For local Mac or USB debugging, double-click **Start MultiLists Debug
 Server.command** or run `./server/run.sh --local-debug`. The server then
-requires no publishing key, so leave the key field empty when publishing. It
+requires no sharing key, so leave the key field empty when sharing. It
 uses the same checklist data. Add `--local-debug` before a configuration file,
 as in `./server/run.sh --local-debug server.properties`, to debug with that
-file's storage, such as MySQL. Its publishing key is then ignored, so never
+file's storage, such as MySQL. Its sharing key is then ignored, so never
 use debug mode on a server that others can reach.
 Debug mode accepts checklists of up to 2,000 items, 12,000 links, and
 2 MiB, counting everything a checklist contains. If a limit is exceeded, the server window shows which
@@ -93,16 +99,16 @@ were shared separately.
 Open `/multilist/` in a browser to check that requests reach the sharing
 server. It replies with “MultiLists sharing server is running.”
 
-On the first device, open a checklist and pick **Publish
-checklist…**. Enter the server address and publishing key. On the second
-device, open the private checklist where the shared checklist should appear,
-pick **Open shared checklist…**, and paste the copied link. The private
+On the first device, open a list and pick **Share
+list…**. Enter the server address and sharing key. On the second
+device, open the private list where the shared list should appear,
+pick **Open shared list…**, and paste the copied link. The private
 attachment stays on the device.
 
-A checklist that contains shared checklists can be published too. The server
+A list that contains shared lists can be shared too. The server
 keeps one copy of the shared items, which then sync through either link. The
 server stores every item once, by its ID, in one graph; a link is simply a way
-in. Sync the shared checklists first: publishing waits until their pending
+in. Sync the shared lists first: sharing waits until their pending
 edits have reached the server.
 
 The HTTP API has JSON Schemas for the
@@ -115,7 +121,7 @@ Shared edits are saved locally and sent when the app can reach the server.
 Automatic sync runs in the foreground for shared items at or below the
 current view, at least five seconds apart. It backs off during inactivity
 up to a five-minute interval.
-Choose **Sync shared checklists** to sync all subscriptions immediately.
+Choose **Sync shared lists** to sync all subscriptions immediately.
 Each check-off has its own ID.
 Reopening clears the completion IDs the device observed, so an unseen
 check-off survives. The server applies the action to its current graph,
@@ -126,7 +132,7 @@ the same action cannot repeat its cleanup. The prototype keeps cleared
 completion IDs so that retries remain safe after receipt compaction.
 Update the server and both apps together to use the new actions.
 
-Choose **Publish checklist…** on an already-shared child to give it a link
+Choose **Share list…** on an already-shared child to give it a link
 of its own. Its URL uses its existing UUID and exposes the child and its
 descendants. Edits sync through both URLs, and the child's own URL still
 works after its link under the parent is removed.
@@ -135,11 +141,11 @@ after confirmation when children or edits would be lost. A server response
 that the checklist is unavailable also stops sync and keeps the cached
 checklist as a local copy.
 
-Use **+1** or **+∞** inside a shared checklist to add an item. Long-press a
+Use **+1** or **+∞** inside a shared list to add an item. Long-press a
 row to edit its name or remove its attachment. Select an item and paste it
-elsewhere in the same shared checklist to add another attachment. Open the
+elsewhere in the same shared list to add another attachment. Open the
 item to edit its note or due date. Creating items, adding links, and growing
-text require the publishing key, which you can enter under **Shared editing
+text require the sharing key, which you can enter under **Sharing
 key…**. **Review shared edits…** shows rejected edits saved on the device.
 
 The prototype uses one server and retains detached items for possible
@@ -161,7 +167,23 @@ back identically, and `StorageTest` checks that the saved state converts to
 
 Run `./server/run.sh --in-memory` to start a local server with an empty
 checklist store that is discarded when the server exits. The launcher still
-uses its usual publishing key and Java dependency.
+uses its usual sharing key and Java dependency.
+
+### Web app
+
+The sharing server also serves a web version of MultiLists at `/app/`, for
+example `http://127.0.0.1:8765/app/` with the local server. It does what the
+Android app does, with the same core: private checklists, which stay in the
+browser's storage, plus sharing, opening shared lists, and syncing.
+Opening a share link in a browser leads to the web app, which offers to add
+that checklist. An HTTPS reverse proxy must forward `/app/` as well as
+`/multilist/`.
+
+The page talks only to the server it came from: it can publish there and open
+that server's share links, but not reach other servers. It keeps publishing
+keys in the browser's local storage, where any script running on the page could
+read them; the server sends a Content Security Policy that lets the page run
+only its own scripts. Use a private browser profile on a shared computer.
 
 ### MySQL storage
 
@@ -175,7 +197,7 @@ mysql --user=admin --password multilist < server/mysql-schema.sql
 Give the server's database user `SELECT`, `INSERT`, `UPDATE`, and `DELETE`
 access to that database. Then describe the server in a properties file,
 starting from [server.properties.example](server/server.properties.example).
-The file holds no secrets. The publishing key and the database password each
+The file holds no secrets. The sharing key (`publishing.key.file`) and the database password each
 go in their own file, readable only by its owner, which the configuration
 names. The server refuses to start if group or others can read them.
 
@@ -215,6 +237,7 @@ JavaScript build and tests of the core also need Node.js with npm.
 | `core` | The checklist model, the sharing rules, and the JSON formats, shared by the server and the apps |
 | `server` | The sharing server |
 | `client-jvm` | The Android app's file import and export and its HTTP client, built for the tests |
+| `web` | The web app, which the server serves at `/app/` |
 | `tests` | Model, file-format, wire-format, and client-server tests, run by `./gradlew :tests:check` |
 
 The Android app itself is in `src` and `res` and is built by `build-apk.sh`.
@@ -234,3 +257,14 @@ functions for JavaScript and `web.MultiListApp`, the API that the web app uses.
 module with TypeScript definitions in `core/build/dist/js/productionLibrary`.
 `core/src/jsLibraryTest` uses the module from JavaScript, and runs as part of
 `./gradlew :core:check`.
+
+The web app is `web/src`: a page, its style sheet, and `app.ts`, which draws
+the views of `MultiListApp`, turns input into its actions, saves its state in
+the browser, and sends the requests it asks for. `./gradlew :web:site`
+type-checks and compiles it with the TypeScript compiler pinned in
+`kotlin-js-store/package-lock.json`, and assembles it with the core library in
+`web/build/site`; the server's build includes that site. `web/test/check-page.mjs`
+drives the page in headless Chrome against a local server, with two browsers
+sharing a checklist. It runs with `./gradlew :tests:check` when Chrome or
+Chromium is installed (set `CHROME` to its path if it is elsewhere), and is
+skipped with a warning otherwise.

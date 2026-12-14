@@ -62,7 +62,7 @@ start.sync.receive(200, JSON.stringify({
 assert.equal(start.sync.next(), null);
 const result = start.sync.finish(true);
 assert.equal(result.warning, null);
-assert.equal(result.notice, 'Shared checklists synced.');
+assert.equal(result.notice, 'Shared lists synced.');
 
 // Export and import.
 app.up();

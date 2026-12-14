@@ -4,18 +4,18 @@ set -euo pipefail
 usage() {
     cat <<'EOF'
 Usage: ./server/run.sh [--data-dir DIR] [--local-debug] [--in-memory]
-       ./server/run.sh [--data-dir DIR] --print-publishing-key
+       ./server/run.sh [--data-dir DIR] --print-sharing-key
        ./server/run.sh [--local-debug] CONFIG_FILE
 
 With no CONFIG_FILE, run locally on port 8765 and connect a USB Android phone
 automatically. Local data is stored in DIR, by default
 ~/Library/Application Support/MultiLists/sharing.
-Use --local-debug to require no publishing key and allow larger publications.
+Use --local-debug to require no sharing key and allow larger lists.
 Use --in-memory to start empty and discard checklist data when the server exits.
 
 With CONFIG_FILE, run the server described by that properties file, for example
 behind an HTTPS reverse proxy or with MySQL storage. See server/server.properties.example.
-With --local-debug, the configured publishing key is ignored and a USB phone is
+With --local-debug, the configured sharing key is ignored and a USB phone is
 connected as in local mode. Never use it with a server that others can reach.
 EOF
 }
@@ -99,7 +99,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         --local-debug) local_debug=true ;;
         --in-memory) in_memory=true ;;
-        --print-publishing-key) print_key=true ;;
+        --print-sharing-key|--print-publishing-key) print_key=true ;;
         --help|-h) usage; exit 0 ;;
         -*) usage >&2; exit 2 ;;
         *)
@@ -118,7 +118,7 @@ if [[ -n "$config_file" ]]; then
     local_setup=false
 fi
 if $print_key; then
-    [[ -s "$publishing_key" ]] || fail "Start the local server once to create its publishing key."
+    [[ -s "$publishing_key" ]] || fail "Start the local server once to create its sharing key."
     cat "$publishing_key"
     exit
 fi
@@ -145,9 +145,9 @@ if $local_setup; then
         if [[ ! -e "$publishing_key" ]]; then
             openssl rand -hex 24 > "$stage/publishing-key"
             ln "$stage/publishing-key" "$publishing_key" 2>/dev/null ||
-                [[ -s "$publishing_key" ]] || fail "Could not save the publishing key."
+                [[ -s "$publishing_key" ]] || fail "Could not save the sharing key."
         fi
-        [[ -s "$publishing_key" ]] || fail "The publishing key file is empty: $publishing_key"
+        [[ -s "$publishing_key" ]] || fail "The sharing key file is empty: $publishing_key"
         chmod 600 "$publishing_key"
         publishing_token=$(cat "$publishing_key")
     fi
@@ -204,12 +204,13 @@ else
 fi
 
 printf 'Phone server address: http://127.0.0.1:%s\n' "$port"
+printf 'Web app: http://127.0.0.1:%s/app/\n' "$port"
 if $local_debug; then
-    printf 'Publishing key: none (local debug). Leave the key field empty.\n'
+    printf 'Sharing key: none (local debug). Leave the key field empty.\n'
 elif [[ -t 1 ]]; then
-    printf 'Publishing key: %s\n' "$publishing_token"
+    printf 'Sharing key: %s\n' "$publishing_token"
 else
-    printf 'Run ./server/run.sh --print-publishing-key to read the publishing key.\n'
+    printf 'Run ./server/run.sh --print-sharing-key to read the sharing key.\n'
 fi
 printf 'Leave this window open while testing. Press Ctrl+C to stop.\n'
 wait "$server_pid"

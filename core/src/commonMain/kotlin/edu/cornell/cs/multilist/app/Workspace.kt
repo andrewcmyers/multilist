@@ -34,7 +34,7 @@ interface KeyStore {
 }
 
 /** An edit needs the publishing key of the server at [origin], and none is saved. */
-class KeyRequired(val origin: String) : Item.Warning("Enter the publishing key for this server.")
+class KeyRequired(val origin: String) : Item.Warning("Enter the sharing key for this server.")
 
 /**
  * What the user can do with their checklists, independent of how they are shown: the editing
@@ -104,12 +104,18 @@ class Workspace(model: Model, private val keys: KeyStore) {
     inner class Attach internal constructor(
         private val link: String,
         private val parent: Item,
+        private val view: Subscription?,
         request: HttpRequest,
     ) : Exchange(request) {
         override fun apply(status: Int, body: String) {
             val snapshot = SharingProtocol.snapshot(status, body)
             val root = sharing().open(model.root, link, snapshot)!!
-            sharing().attach(parent, root)
+            if (view == null) {
+                sharing().attach(parent, root)
+            } else if (!parent.hasKid(root)) {
+                if (!sharing().canLink(view, parent, root)) throw Item.Warning(CANNOT_LINK)
+                sharing().queueEdit(view, SyncEdit.add(randomId(), parent.id(), root.id(), randomId()))
+            }
             if (position.current() === parent) position.moveDownTo(root)
         }
     }
@@ -133,14 +139,14 @@ class Workspace(model: Model, private val keys: KeyStore) {
 
     /** Return the publishing key for the server of the shared checklists. */
     private fun requireKey(): String {
-        val home = sharing().home() ?: throw Item.Warning("Open or publish a shared checklist first.")
+        val home = sharing().home() ?: throw Item.Warning("Open or share a list first.")
         return keys.key(home) ?: throw KeyRequired(home)
     }
 
     /** Save [key] as the publishing key for the server of the shared checklists. */
     @Throws(Item.Warning::class)
     fun saveStorageKey(key: String) {
-        val home = sharing().home() ?: throw Item.Warning("Open or publish a shared checklist first.")
+        val home = sharing().home() ?: throw Item.Warning("Open or share a list first.")
         keys.saveKey(home, key)
     }
 
@@ -304,9 +310,7 @@ class Workspace(model: Model, private val keys: KeyStore) {
         val subscription = view(parent)
         val children = ArrayList(position.copyBuffer())
         for (child in children) {
-            if (!subscription.knows(child) || child.reachableItems().contains(parent)) {
-                throw Item.Warning("Select items from the same shared checklist that can be attached here.")
-            }
+            if (!sharing().canLink(subscription, parent, child)) throw Item.Warning(CANNOT_LINK)
         }
         requireKey()
         for (child in children) {
@@ -348,10 +352,10 @@ class Workspace(model: Model, private val keys: KeyStore) {
         remove(ArrayList(position.copyBuffer()), confirmed)
     }
 
-    /** Sort the children of the current item by [order]. */
+    /** Show the current item's children sorted by [order] on this device, or in the order added if already sorted so. */
     fun sort(order: SortOrder) {
         finishEditing()
-        position.sortKids(order)
+        position.setSortOrder(if (position.current().sortOrder() == order) null else order)
     }
 
     /** Toggle whether the current item shows its completed children. */
@@ -381,16 +385,16 @@ class Workspace(model: Model, private val keys: KeyStore) {
      */
     @Throws(Item.Warning::class)
     fun readImport(text: String): Any {
-        if (isShared(position.current())) throw Item.Warning("Open a private checklist to import a file.")
+        if (isShared(position.current())) throw Item.Warning("Open a private list to import a file.")
         finishEditing()
         try {
             val json = Json.parseToJsonElement(text) as? JsonObject ?: throw JsonFormatException("Expected a JSON object.")
             return if (StorageJson.isModel(json)) Model(StorageJson.model(json).root.copyChecklistForImport())
             else StorageJson.checklist(json).copyChecklistForImport()
         } catch (e: JsonFormatException) {
-            throw Item.Warning("This is not a MultiLists checklist file. " + (e.message ?: ""))
+            throw Item.Warning("This is not a MultiLists file. " + (e.message ?: ""))
         } catch (e: kotlinx.serialization.SerializationException) {
-            throw Item.Warning("This is not a MultiLists checklist file.")
+            throw Item.Warning("This is not a MultiLists file.")
         }
     }
 
@@ -429,14 +433,14 @@ class Workspace(model: Model, private val keys: KeyStore) {
         checkIdle()
         finishEditing()
         val item = position.current()
-        if (publishedLink() != null) throw Item.Warning("This checklist is already published.")
+        if (publishedLink() != null) throw Item.Warning("This list is already shared.")
         if (isShared(item)) {
             val link = SharingProtocol.link(sharing().home()!!, item.id())
             return Publish(link, SharingProtocol.publishExisting(link, requireKey())) { snapshot ->
                 sharing().open(model.root, link, snapshot)
             }
         }
-        if (item === model.root) throw Item.Warning("Open the checklist you want to publish.")
+        if (item === model.root) throw Item.Warning("Open the list you want to share.")
         val site = SharingProtocol.origin(server)
         sharing().checkServer(site)
         val local = sharing().preparePublish(item)
@@ -448,16 +452,20 @@ class Workspace(model: Model, private val keys: KeyStore) {
         }
     }
 
-    /** Attach the shared checklist at the share link [input] under the current item, which must be private, and show it. */
+    /**
+     * Attach the shared list at the share link [input] under the current item, and show it. Under a
+     * shared item, the link is queued for the server, so everyone who shares that item sees it.
+     */
     @Throws(Item.Warning::class, SharingException::class)
     fun attach(input: String): Attach {
         checkIdle()
         finishEditing()
         val parent = position.current()
-        if (isShared(parent)) throw Item.Warning("Open a private checklist where you want to attach the shared checklist.")
+        val view = if (isShared(parent)) view(parent) else null
         val link = SharingProtocol.canonicalLink(input)
         sharing().checkServer(SharingProtocol.originOfLink(link))
-        return Attach(link, parent, SharingProtocol.fetch(link))
+        if (view != null) requireKey()
+        return Attach(link, parent, view, SharingProtocol.fetch(link))
     }
 
     /** Note that the user interacted with the app at [now], a monotonic time in milliseconds, so that syncing resumes promptly. */
@@ -488,7 +496,7 @@ class Workspace(model: Model, private val keys: KeyStore) {
         val eligible = if (manual) sharing().subscriptions() else sharing().subscriptionsInView(position.current())
         val requests = sharing().syncPlan(eligible, SYNC_LIMIT)
         if (requests.isEmpty()) {
-            if (manual) throw Item.Warning("No shared checklists yet.")
+            if (manual) throw Item.Warning("No shared lists yet.")
             return null
         }
         cadence.attempted(now)
@@ -533,6 +541,9 @@ class Workspace(model: Model, private val keys: KeyStore) {
     companion object {
         /** The most pending actions sent in one sync. */
         private const val SYNC_LIMIT = 64
+
+        private const val CANNOT_LINK =
+            "Only shared items can be added to a shared list, and not inside themselves."
 
         private val pretty = Json { prettyPrint = true }
 

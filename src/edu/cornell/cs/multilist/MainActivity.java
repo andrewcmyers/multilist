@@ -232,7 +232,7 @@ public class MainActivity extends Activity {
 	/** Return an empty model whose root note reports why the saved state could not be read. */
 	private static Model unreadableState(IOException e) {
 		Item root = new Item();
-		root.setNote("Could not read the saved checklists. They were kept on this device. " + e.getMessage());
+		root.setNote("Could not read the saved lists. They were kept on this device. " + e.getMessage());
 		return new Model(root);
 	}
 
@@ -354,11 +354,11 @@ public class MainActivity extends Activity {
 			return;
 		}
 		if (item == model.root) {
-			warn("Open the checklist you want to publish.");
+			warn("Open the list you want to share.");
 			return;
 		}
 		EditText address = sharingField("Server address", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-		EditText credential = sharingField("Publishing key",
+		EditText credential = sharingField("Sharing key",
 				InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
 		SharedPreferences preferences = getPreferences(MODE_PRIVATE);
 		String home = model.sharing().home();
@@ -368,10 +368,10 @@ public class MainActivity extends Activity {
 		LinearLayout fields = new LinearLayout(this);
 		fields.setOrientation(LinearLayout.VERTICAL);
 		add(fields, address, credential);
-		new AlertDialog.Builder(this).setTitle("Publish checklist")
-				.setMessage("Publishes this checklist and its descendants.")
+		new AlertDialog.Builder(this).setTitle("Share list")
+				.setMessage("Anyone with the link can see and change this list.")
 				.setView(fields).setNegativeButton(android.R.string.cancel, null)
-				.setPositiveButton("Publish", (dialog, button) -> {
+				.setPositiveButton("Share", (dialog, button) -> {
 					try {
 						String site = SharingClient.origin(address.getText().toString());
 						preferences.edit().putString(LAST_PUBLISH_SERVER_KEY, site).apply();
@@ -382,7 +382,7 @@ public class MainActivity extends Activity {
 						model.sharing().checkServer(site);
 						Publication local = model.sharing().preparePublish(item);
 						String link = SharingClient.link(site, item.id());
-						if (!saveModel()) throw new IOException("Could not save the checklist on this device.");
+						if (!saveModel()) throw new IOException("Could not save the list on this device.");
 						String key = credential.getText().toString().trim();
 						submitSharing(() -> SharingClient.publish(link, key, local.snapshot), snapshot -> {
 							model.sharing().acceptPublication(link, local, snapshot);
@@ -418,16 +418,20 @@ public class MainActivity extends Activity {
 		}, true, true);
 	}
 
-	/** Open a shared checklist as a child of the current private checklist. */
+	/**
+	 * Open a shared list as a child of the current list. Under a shared list, the link is queued
+	 * for the server, so everyone who shares that list sees it.
+	 */
 	private void openSharedChecklist() {
 		finishEditing();
 		Item parent = pos.current();
-		if (shared(parent)) {
-			warn("Open a private checklist where you want to attach the shared checklist.");
+		Subscription view = shared(parent) ? pos.sharingView(parent) : null;
+		if (shared(parent) && view == null) {
+			warn("The shared item is no longer available.");
 			return;
 		}
-		EditText input = sharingField("Checklist URL", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-		new AlertDialog.Builder(this).setTitle("Open shared checklist").setView(input)
+		EditText input = sharingField("Link", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+		new AlertDialog.Builder(this).setTitle("Open shared list").setView(input)
 				.setNegativeButton(android.R.string.cancel, null)
 				.setPositiveButton("Open", (dialog, button) -> {
 					if (sharingBusy) {
@@ -440,8 +444,14 @@ public class MainActivity extends Activity {
 						String link = SharingClient.link(site, entered.substring(entered.lastIndexOf('/') + 1));
 						model.sharing().checkServer(site);
 						submitSharing(() -> SharingClient.fetch(link), snapshot -> {
-						Item root = model.sharing().open(model.root, link, snapshot);
-							model.sharing().attach(parent, root);
+							Item root = model.sharing().open(model.root, link, snapshot);
+							if (view == null) {
+								model.sharing().attach(parent, root);
+							} else if (!parent.hasKid(root)) {
+								if (!model.sharing().canLink(view, parent, root)) throw new Warning(CANNOT_LINK);
+								model.sharing().queueEdit(view, SyncEdit.add(UUID.randomUUID().toString(),
+										parent.id(), root.id(), UUID.randomUUID().toString()));
+							}
 							if (!saveModel()) throw new IOException("Could not save the attachment on this device.");
 							pos.moveDownTo(root);
 							setup();
@@ -455,8 +465,8 @@ public class MainActivity extends Activity {
 	/** Place the share URL on the clipboard. */
 	private void copyShareLink(String link) {
 		ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-		clipboard.setPrimaryClip(ClipData.newPlainText("MultiList checklist", link));
-		Toast.makeText(this, "Checklist link copied.", Toast.LENGTH_SHORT).show();
+		clipboard.setPrimaryClip(ClipData.newPlainText("MultiLists link", link));
+		Toast.makeText(this, "List link copied.", Toast.LENGTH_SHORT).show();
 	}
 
 	/**
@@ -509,12 +519,12 @@ public class MainActivity extends Activity {
 	private void requestStorageKey(Runnable edit) {
 		String origin = model.sharing().home();
 		if (origin == null) {
-			warn("Open or publish a shared checklist first.");
+			warn("Open or share a list first.");
 			return;
 		}
-		EditText field = sharingField("Publishing key", InputType.TYPE_CLASS_TEXT
+		EditText field = sharingField("Sharing key", InputType.TYPE_CLASS_TEXT
 				| InputType.TYPE_TEXT_VARIATION_PASSWORD);
-		new AlertDialog.Builder(this).setTitle("Shared editing key").setView(field)
+		new AlertDialog.Builder(this).setTitle("Sharing key").setView(field)
 				.setNegativeButton(android.R.string.cancel, null)
 				.setPositiveButton("Save", (dialog, button) -> {
 					String key = field.getText().toString().trim();
@@ -586,13 +596,16 @@ public class MainActivity extends Activity {
 		}
 	}
 
-	/** Attach the selected items from the same publication. */
+	private static final String CANNOT_LINK =
+			"Only shared items can be added to a shared list, and not inside themselves.";
+
+	/** Link the selected shared items, from this or another shared list, under the shared [parent]. */
 	private void addSharedLinks(Item parent, Collection<Item> children) {
 		Subscription subscription = pos.sharingView(parent);
 		if (subscription == null) return;
 		for (Item child : children) {
-			if (!subscription.knows(child) || child.reachableItems().contains(parent)) {
-				warn("Select items from the same shared checklist that can be attached here.");
+			if (!model.sharing().canLink(subscription, parent, child)) {
+				warn(CANNOT_LINK);
 				return;
 			}
 		}
@@ -683,7 +696,7 @@ public class MainActivity extends Activity {
 				: model.sharing().subscriptionsInView(pos.current());
 		List<SyncBatch> requests = model.sharing().syncPlan(eligible, 64);
 		if (requests.isEmpty()) {
-			if (manual) Toast.makeText(this, "No shared checklists yet.", Toast.LENGTH_SHORT).show();
+			if (manual) Toast.makeText(this, "No shared lists yet.", Toast.LENGTH_SHORT).show();
 			return;
 		}
 		syncCadence.attempted(now);
@@ -699,7 +712,7 @@ public class MainActivity extends Activity {
 			if (report.changed) {
 				boolean viewChanged = pos.reconcileSharedChanges();
 				if (!saveModel() && manual && !report.conflict) {
-					warning = "Could not save the synced checklists on this device.";
+					warning = "Could not save the synced lists on this device.";
 				}
 				if (viewChanged || (!pos.isEditing() && !notes.hasFocus())) setup();
 			}
@@ -1112,7 +1125,8 @@ public class MainActivity extends Activity {
 			cb.setText(k.name());
 			add(checkbox_area, cb);
 		}
-		cb.setChecked(!k.isComplete());
+		// A ticked box means the item is complete, as in the web app.
+		cb.setChecked(k.isComplete());
 
 		ViewGroup buttons = new LinearLayout(this);
 
@@ -1185,7 +1199,7 @@ public class MainActivity extends Activity {
 			scheduleAutomaticSync();
 			setup();
 		} catch (SharedRemovalWarning e) {
-			new AlertDialog.Builder(this).setTitle("Remove shared checklist?")
+			new AlertDialog.Builder(this).setTitle("Remove shared list?")
 					.setMessage(e.getMessage()).setNegativeButton(android.R.string.cancel, null)
 					.setPositiveButton("Remove", (dialog, button) -> removeLocalItems(parent, children, true))
 					.show();
@@ -1227,7 +1241,7 @@ public class MainActivity extends Activity {
 					return;					
 				}
 				Item viewedItem = pos.current();
-				boolean completed = (shared(k) && k.removeWhenComplete() && k.isComplete()) || !cb.isChecked();
+				boolean completed = (shared(k) && k.removeWhenComplete() && k.isComplete()) || cb.isChecked();
 				boolean removed = setItemCompleted(k, completed);
 				if (removed || !pos.showCompleted()) {
 					finishEditing(viewedItem);
@@ -1338,17 +1352,30 @@ public class MainActivity extends Activity {
 	public boolean onCreateOptionsMenu(Menu menu) {
 		menu.add("new");
 		menu.add("hide/show completed");
-		menu.add("sort by name");
-		menu.add("sort by date");
+		menu.add("sort by name").setCheckable(true);
+		menu.add("sort by date").setCheckable(true);
 		menu.add("select all");
 		menu.add("import...");
 		menu.add("export...");
-		menu.add("Publish checklist…");
-		menu.add("Open shared checklist…");
-		menu.add("Sync shared checklists");
-		menu.add("Shared editing key…");
+		menu.add("Share list…");
+		menu.add("Open shared list…");
+		menu.add("Sync shared lists");
+		menu.add("Sharing key…");
 		menu.add("Review shared edits…");
 		return true;
+	}
+
+	/** Check the sort order of the open list. */
+	@Override
+	public boolean onPrepareOptionsMenu(Menu menu) {
+		SortOrder order = pos.current().sortOrder();
+		for (int i = 0; i < menu.size(); i++) {
+			MenuItem item = menu.getItem(i);
+			String op = item.getTitle().toString();
+			if (op.equals("sort by name")) item.setChecked(order == SortOrder.ALPHABETIC);
+			else if (op.equals("sort by date")) item.setChecked(order == SortOrder.DUE_DATE);
+		}
+		return super.onPrepareOptionsMenu(menu);
 	}
 	
 	@Override
@@ -1368,16 +1395,16 @@ public class MainActivity extends Activity {
 			import_items();
 		} else if (op.equals("export...")) {
 			export_items();
-		} else if (op.equals("Publish checklist…")) {
+		} else if (op.equals("Share list…")) {
 			publishChecklist();
 			return true;
-		} else if (op.equals("Open shared checklist…")) {
+		} else if (op.equals("Open shared list…")) {
 			openSharedChecklist();
 			return true;
-		} else if (op.equals("Sync shared checklists")) {
+		} else if (op.equals("Sync shared lists")) {
 			syncShared(true);
 			return true;
-		} else if (op.equals("Shared editing key…")) {
+		} else if (op.equals("Sharing key…")) {
 			requestStorageKey(() -> {});
 			return true;
 		} else if (op.equals("Review shared edits…")) {
@@ -1407,14 +1434,14 @@ public class MainActivity extends Activity {
 			startActivityForResult(picker, EXPORT_DOCUMENT);
 		} catch (IOException | SecurityException | ActivityNotFoundException e) {
 			clearPendingExport();
-			warn("Could not export checklist. " + e.getMessage());
+			warn("Could not export list. " + e.getMessage());
 		}
 	}
 
 	/// Start selecting a checklist or backup to import.
 	private void import_items() {
 		if (shared(pos.current())) {
-			warn("Open a private checklist to import a file.");
+			warn("Open a private list to import a file.");
 			return;
 		}
 		finishEditing();
@@ -1457,7 +1484,7 @@ public class MainActivity extends Activity {
 				applyImport(IO.importFromFile(in));
 			}
 		} catch (IOException | SecurityException e) {
-			warn((exporting ? "Could not export checklist. " : "Could not import checklist. ")
+			warn((exporting ? "Could not export list. " : "Could not import list. ")
 					+ e.getMessage());
 		} finally {
 			if (exporting) clearPendingExport();
@@ -1478,7 +1505,7 @@ public class MainActivity extends Activity {
 		path.setSingleLine(true);
 		path.setHint("File path");
 		new AlertDialog.Builder(this)
-				.setTitle(exporting ? "Export checklist" : "Import checklist")
+				.setTitle(exporting ? "Export list" : "Import list")
 				.setView(path)
 				.setNegativeButton(android.R.string.cancel, null)
 				.setPositiveButton(exporting ? "Export" : "Import", (dialog, which) -> {
@@ -1498,7 +1525,7 @@ public class MainActivity extends Activity {
 							applyImport(IO.importFromFile(new FileInputStream(filename)));
 						}
 					} catch (IOException | SecurityException e) {
-						warn((exporting ? "Could not export checklist. " : "Could not import checklist. ")
+						warn((exporting ? "Could not export list. " : "Could not import list. ")
 								+ e.getMessage());
 					}
 				}).show();
@@ -1509,7 +1536,7 @@ public class MainActivity extends Activity {
 		if (imported instanceof Model) {
 			new AlertDialog.Builder(this)
 					.setTitle("Import Multilist backup")
-					.setMessage("Add the checklists from this file to the list you have open.")
+					.setMessage("Add the lists from this file to the list you have open.")
 					.setNegativeButton(android.R.string.cancel, null)
 					.setNeutralButton("Restore backup", (dialog, which) -> restoreBackup((Model) imported))
 					.setPositiveButton("Add", (dialog, which) -> {
@@ -1524,9 +1551,9 @@ public class MainActivity extends Activity {
 			// Older versions exported the root as an Item named ALL.
 			new AlertDialog.Builder(this)
 					.setTitle("Import legacy Multilist export")
-					.setMessage("Restore the full collection or add it as a single checklist.")
+					.setMessage("Restore the full collection or add it as a single list.")
 					.setNegativeButton(android.R.string.cancel, null)
-					.setNeutralButton("Add as checklist", (dialog, which) -> addImportedChecklist(checklist))
+					.setNeutralButton("Add as list", (dialog, which) -> addImportedChecklist(checklist))
 					.setPositiveButton("Restore backup", (dialog, which) -> restoreBackup(new Model(checklist)))
 					.show();
 		} else {
@@ -1544,7 +1571,7 @@ public class MainActivity extends Activity {
 	private void restoreBackup(final Model backup) {
 		new AlertDialog.Builder(this)
 				.setTitle("Restore Multilist backup?")
-				.setMessage("This will replace your current checklists.")
+				.setMessage("This will replace your current lists.")
 				.setNegativeButton(android.R.string.cancel, null)
 				.setPositiveButton("Restore", (dialog, which) -> {
 					model = backup;
@@ -1561,14 +1588,17 @@ public class MainActivity extends Activity {
 	}
 
 	private void sort_by_date() {
-		finishEditing();
-		pos.sortKids(SortOrder.DUE_DATE);
-		setup();
+		sortBy(SortOrder.DUE_DATE);
 	}
 
 	private void sort_by_name() {
+		sortBy(SortOrder.ALPHABETIC);
+	}
+
+	/** Show the open list sorted by [order] on this device, or in the order added if it already is. */
+	private void sortBy(SortOrder order) {
 		finishEditing();
-		pos.sortKids(SortOrder.ALPHABETIC);
+		pos.setSortOrder(pos.current().sortOrder() == order ? null : order);
 		setup();
 	}
 

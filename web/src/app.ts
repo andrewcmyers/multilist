@@ -1,0 +1,652 @@
+// The MultiLists web page. The core (multilist-core) does everything that the Android app does;
+// this page draws its views, turns input into its actions, keeps its state in this browser, and
+// sends the HTTP requests it asks for.
+
+import { MultiListApp, type Outcome, type Request, type Row, type Started, type View } from './core/multilist-core.mjs';
+
+const STATE = 'multilist.state';
+const UNREADABLE = 'multilist.state.unreadable';
+const KEY_PREFIX = 'multilist.key:';
+const LAST_SERVER = 'multilist.lastServer';
+const LOCATION = 'multilist.location';
+
+function element<T extends HTMLElement>(id: string): T {
+  const found = document.getElementById(id);
+  if (!found) throw new Error(`The page has no #${id}.`);
+  return found as T;
+}
+
+const keys = {
+  get: (origin: string): string | null => localStorage.getItem(KEY_PREFIX + origin),
+  set: (origin: string, key: string): void => localStorage.setItem(KEY_PREFIX + origin, key),
+};
+
+/** Start from the saved state, keeping a copy of state this version cannot read instead of discarding it. */
+function load(): MultiListApp {
+  const saved = localStorage.getItem(STATE);
+  try {
+    return new MultiListApp(saved, keys.get, keys.set);
+  } catch (error) {
+    if (saved != null) localStorage.setItem(UNREADABLE, saved);
+    queueMicrotask(() => warn(`${messageOf(error)} They were set aside, and MultiLists started empty.`));
+    return new MultiListApp(null, keys.get, keys.set);
+  }
+}
+
+let app = load();
+restoreLocation();
+/** The ID of the row whose name is being edited, if any. */
+let editing: string | null = null;
+/** The ID of the row whose actions are shown, if any. */
+let rowMenu: string | null = null;
+let syncing = false;
+let syncTimer: number | undefined;
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Show the item shown when the page was last saved, as far as it still exists. */
+function restoreLocation(): void {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(LOCATION) ?? '[]');
+    if (Array.isArray(saved) && saved.every((index) => Number.isInteger(index))) app.restoreLocation(Int32Array.from(saved));
+  } catch {
+    // Start at the root.
+  }
+}
+
+function persist(): void {
+  try {
+    localStorage.setItem(LOCATION, JSON.stringify(Array.from(app.location())));
+    localStorage.setItem(STATE, app.save());
+  } catch (error) {
+    warn(`Could not save the lists in this browser: ${messageOf(error)}`);
+  }
+}
+
+// Messages
+
+function show(text: string, warning: boolean): void {
+  const messages = element('messages');
+  for (const earlier of Array.from(messages.children)) if (earlier.querySelector('span')?.textContent === text) earlier.remove();
+  const line = document.createElement('p');
+  if (warning) line.className = 'warning';
+  const span = document.createElement('span');
+  span.textContent = text;
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.textContent = '✕';
+  close.setAttribute('aria-label', 'Dismiss');
+  close.addEventListener('click', () => line.remove());
+  line.append(span, close);
+  messages.append(line);
+  while (messages.children.length > 3) messages.firstElementChild?.remove();
+  if (!warning) setTimeout(() => line.remove(), 4000);
+}
+
+function warn(text: string): void { show(text, true); }
+function notify(text: string): void { show(text, false); }
+
+// Dialogs
+
+interface Field { name: string; label: string; value?: string; type?: string }
+interface Choice { value: string; label: string; primary?: boolean }
+
+/** Show a dialog, and return the chosen action's value with the fields' values, or null if it was cancelled. */
+function ask(title: string, message: string, fields: Field[], choices: Choice[], list: string[] = []):
+    Promise<{ choice: string; values: Record<string, string> } | null> {
+  const dialog = element<HTMLDialogElement>('dialog');
+  element('dialog-title').textContent = title;
+  element('dialog-message').textContent = message;
+  const fieldArea = element('dialog-fields');
+  fieldArea.replaceChildren();
+  if (list.length > 0) {
+    const items = document.createElement('ul');
+    for (const text of list) {
+      const item = document.createElement('li');
+      item.textContent = text;
+      items.append(item);
+    }
+    fieldArea.append(items);
+  }
+  const inputs: HTMLInputElement[] = [];
+  for (const field of fields) {
+    const label = document.createElement('label');
+    label.textContent = field.label;
+    const input = document.createElement('input');
+    input.name = field.name;
+    input.type = field.type ?? 'text';
+    input.value = field.value ?? '';
+    input.autocomplete = 'off';
+    label.append(input);
+    fieldArea.append(label);
+    inputs.push(input);
+  }
+  const actions = element('dialog-actions');
+  actions.replaceChildren();
+  for (const choice of [{ value: 'cancel', label: 'Cancel' }, ...choices]) {
+    const button = document.createElement('button');
+    button.value = choice.value;
+    button.textContent = choice.label;
+    if ('primary' in choice && choice.primary) button.autofocus = true;
+    actions.append(button);
+  }
+  dialog.returnValue = 'cancel';
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => {
+      const values: Record<string, string> = {};
+      for (const input of inputs) values[input.name] = input.value;
+      resolve(dialog.returnValue === 'cancel' || dialog.returnValue === '' ? null : { choice: dialog.returnValue, values });
+    }, { once: true });
+    dialog.showModal();
+    (inputs[0] ?? dialog.querySelector<HTMLButtonElement>('button[autofocus]'))?.focus();
+  });
+}
+
+async function confirmed(message: string, action: string): Promise<boolean> {
+  return (await ask('Are you sure?', message, [], [{ value: 'ok', label: action, primary: true }])) != null;
+}
+
+/** Ask for the publishing key of the server at origin, save it, and return whether one was saved. */
+async function askKey(origin: string | null | undefined, reason: string | null | undefined): Promise<boolean> {
+  const answer = await ask('Sharing key', reason ?? `Enter the sharing key of ${origin ?? 'the server'}.`,
+    [{ name: 'key', label: 'Sharing key', type: 'password' }], [{ value: 'save', label: 'Save', primary: true }]);
+  // A local debug server needs no key, so an empty one is allowed.
+  if (!answer) return false;
+  const saved = app.saveKey(answer.values.key.trim());
+  if (saved.warning) warn(saved.warning);
+  return saved.ok;
+}
+
+// Actions
+
+/**
+ * Run action, which is told whether the user confirmed it. Ask for confirmation or a publishing
+ * key when the outcome calls for one and run it again; then save and redraw. Return whether the
+ * action happened.
+ */
+async function perform(action: (confirmed: boolean) => Outcome): Promise<boolean> {
+  app.interacted(performance.now());
+  let sure = false;
+  let outcome = action(sure);
+  if (outcome.confirm) {
+    if (!(await confirmed(outcome.confirm, 'Remove'))) return false;
+    sure = true;
+    outcome = action(sure);
+  }
+  if (outcome.keyRequired) {
+    if (!(await askKey(outcome.keyOrigin, outcome.warning))) return false;
+    outcome = action(sure);
+  }
+  if (outcome.warning) {
+    warn(outcome.warning);
+    render();
+    return false;
+  }
+  persist();
+  render();
+  scheduleSync();
+  return true;
+}
+
+/** Send a request that the core asks for, and return the response. Throws if the server cannot be reached. */
+async function send(request: Request): Promise<{ status: number; body: string }> {
+  const headers: Record<string, string> = {};
+  if (request.body != null) headers['Content-Type'] = 'application/json';
+  if (request.authorization != null) headers.Authorization = `Bearer ${request.authorization}`;
+  let response: Response;
+  try {
+    response = await fetch(request.url, { method: request.method, headers, body: request.body ?? undefined, cache: 'no-store' });
+  } catch (error) {
+    const origin = new URL(request.url, location.href).origin;
+    if (origin !== location.origin) {
+      throw new Error(`Could not reach ${origin}. This page can reach only the server it came from, ${location.origin}.`);
+    }
+    throw new Error(`Could not reach ${origin}. Check the connection and try again.`);
+  }
+  return { status: response.status, body: await response.text() };
+}
+
+/** Finish a started publication or attachment, and return whether it succeeded. */
+async function complete(started: Started): Promise<boolean> {
+  if (started.outcome.warning) {
+    warn(started.outcome.warning);
+    return false;
+  }
+  const pending = started.pending;
+  if (pending) {
+    let outcome: Outcome;
+    try {
+      const response = await send(pending.request);
+      outcome = pending.finish(response.status, response.body);
+    } catch (error) {
+      pending.abandon();
+      warn(messageOf(error));
+      return false;
+    }
+    if (outcome.warning) {
+      warn(outcome.warning);
+      render();
+      return false;
+    }
+  }
+  persist();
+  render();
+  scheduleSync();
+  return true;
+}
+
+// Syncing
+
+/** Sync shared checklists: all of them if manual, and otherwise those in view, when due. */
+async function sync(manual: boolean): Promise<void> {
+  if (syncing) {
+    if (manual) notify('Already syncing.');
+    return;
+  }
+  syncing = true;
+  try {
+    const start = app.startSync(manual, performance.now());
+    if (start.outcome.warning) {
+      if (manual) warn(start.outcome.warning);
+      return;
+    }
+    const run = start.sync;
+    if (!run) {
+      if (manual) notify('There are no shared lists to sync.');
+      return;
+    }
+    for (let request = run.next(); request; request = run.next()) {
+      try {
+        const response = await send(request);
+        run.receive(response.status, response.body);
+      } catch {
+        run.fail();
+      }
+    }
+    const result = run.finish(manual);
+    persist();
+    if (result.changed || manual) render();
+    if (result.warning) warn(result.warning);
+    if (result.notice) notify(result.notice);
+  } finally {
+    syncing = false;
+    scheduleSync();
+  }
+}
+
+/** Schedule the next automatic sync while the page is visible. */
+function scheduleSync(): void {
+  window.clearTimeout(syncTimer);
+  syncTimer = undefined;
+  if (document.hidden) return;
+  const delay = app.automaticSyncDelay(performance.now());
+  if (delay != null) syncTimer = window.setTimeout(() => { void sync(false); }, Math.max(0, delay));
+}
+
+// Drawing
+
+/** Return the value for a datetime-local input showing the time millis in this browser's time zone. */
+function localInput(millis: number): string {
+  const date = new Date(millis);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function button(label: string, onClick: () => void, className?: string): HTMLButtonElement {
+  const result = document.createElement('button');
+  result.type = 'button';
+  result.textContent = label;
+  if (className) result.className = className;
+  result.addEventListener('click', onClick);
+  return result;
+}
+
+function drawRow(row: Row): HTMLLIElement {
+  const item = document.createElement('li');
+  item.className = 'row';
+  item.dataset.id = row.id;
+  if (row.completed) item.classList.add('completed');
+  if (row.selected) item.classList.add('selected');
+
+  const check = document.createElement('input');
+  check.type = 'checkbox';
+  check.checked = row.completed;
+  check.setAttribute('aria-label', row.hasIncompleteKids ? `Open ${row.name}` : `Complete ${row.name}`);
+  check.addEventListener('click', (event) => {
+    event.preventDefault();
+    void perform(() => app.tap(row.id));
+  });
+  item.append(check);
+
+  if (editing === row.id) {
+    const input = document.createElement('input');
+    input.className = 'edit';
+    input.value = row.name;
+    input.setAttribute('aria-label', 'Name');
+    let done = false;
+    const finish = (save: boolean) => {
+      if (done) return;
+      done = true;
+      editing = null;
+      if (save && input.value.trim() !== '' && input.value !== row.name) {
+        void perform(() => app.rename(row.id, input.value.trim()));
+      } else {
+        render();
+      }
+    };
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') finish(true);
+      else if (event.key === 'Escape') finish(false);
+    });
+    input.addEventListener('blur', () => finish(true));
+    item.append(input);
+    queueMicrotask(() => { input.focus(); input.select(); });
+  } else {
+    item.append(button(row.name, () => { void perform(() => app.open(row.id)); }, 'name'));
+  }
+  if (row.oneShot) {
+    const badge = document.createElement('span');
+    badge.className = 'badge';
+    badge.textContent = 'one-shot';
+    badge.title = 'Removed when complete';
+    item.append(badge);
+  }
+  if (row.hasIncompleteKids) {
+    const opens = document.createElement('span');
+    opens.className = 'opens';
+    opens.textContent = '›';
+    opens.setAttribute('aria-hidden', 'true');
+    item.append(opens);
+  }
+  if (rowMenu === row.id) {
+    const actions = document.createElement('span');
+    actions.className = 'row-menu';
+    actions.append(
+      button('Edit', () => { rowMenu = null; editing = row.id; render(); }),
+      button(row.selected ? 'Deselect' : 'Select', () => { rowMenu = null; void perform(() => app.toggleSelected(row.id)); }),
+      button('Remove', () => { rowMenu = null; void perform((sure) => app.remove(row.id, sure)); }),
+    );
+    item.append(actions);
+  }
+  const more = button('⋯', () => { rowMenu = rowMenu === row.id ? null : row.id; render(); }, 'more');
+  more.setAttribute('aria-label', `Actions for ${row.name}`);
+  item.append(more);
+  return item;
+}
+
+function render(): void {
+  const view: View = app.view();
+  const title = element('title');
+  title.textContent = view.isRoot ? 'MultiLists' : view.title;
+  title.classList.toggle('selected', view.selected);
+  document.title = view.isRoot ? 'MultiLists' : `${view.title} – MultiLists`;
+  element<HTMLButtonElement>('up').disabled = view.isRoot;
+  element('show-completed').textContent = view.showCompleted ? 'Hide completed' : 'Show completed';
+  for (const item of document.querySelectorAll<HTMLElement>('[data-sort]')) {
+    item.setAttribute('aria-checked', String(item.dataset.sort === view.sort));
+  }
+
+  element('details').hidden = view.isRoot;
+  const note = element<HTMLTextAreaElement>('note');
+  if (document.activeElement !== note) note.value = view.note;
+  element('due-controls').hidden = !view.showDue;
+  const due = element<HTMLInputElement>('due');
+  if (document.activeElement !== due) due.value = view.due == null ? '' : localInput(view.due);
+  due.dataset.shown = view.due == null ? '' : String(view.due);
+  element<HTMLButtonElement>('clear-due').disabled = view.due == null;
+  const dueNotes = element('due-notes');
+  dueNotes.replaceChildren();
+  for (const dueNote of [view.firstDue, view.lastDue]) {
+    if (!dueNote) continue;
+    const line = document.createElement('span');
+    line.textContent = `${dueNote.label}: ${dueNote.name}, ${dueNote.date}. `;
+    if (dueNote.late) line.className = 'late';
+    dueNotes.append(line);
+  }
+
+  element('selection-bar').hidden = view.selection == null;
+  element('selection-text').textContent = view.selection == null ? '' : `Selected: ${view.selection}`;
+
+  const drafts = app.drafts();
+  const banner = element('drafts');
+  banner.hidden = drafts.length === 0;
+  banner.textContent = drafts.length === 1 ? 'The server rejected a shared edit. Review it from the menu.'
+    : `The server rejected ${drafts.length} shared edits. Review them from the menu.`;
+  element('menu').querySelector<HTMLButtonElement>('[data-command="drafts"]')!.hidden = drafts.length === 0;
+
+  const rows = element('rows');
+  rows.replaceChildren(...view.rows.map(drawRow));
+  element('empty').hidden = view.rows.length > 0;
+}
+
+// Commands
+
+async function publish(): Promise<void> {
+  const existing = app.view().publishedLink;
+  if (existing != null) {
+    await showLink(existing, 'This list is already shared.');
+    return;
+  }
+  const server = app.publishingServer(localStorage.getItem(LAST_SERVER) ?? location.origin);
+  const answer = await ask('Share list', 'Anyone with the link can see and change this list.', [
+    { name: 'server', label: 'Server', value: server, type: 'url' },
+    { name: 'key', label: 'Sharing key', value: app.savedKeyFor(server), type: 'password' },
+  ], [{ value: 'publish', label: 'Share', primary: true }]);
+  if (!answer) return;
+  const started = app.publish(answer.values.server.trim(), answer.values.key.trim());
+  if (await complete(started)) {
+    localStorage.setItem(LAST_SERVER, answer.values.server.trim());
+    if (started.link) await showLink(started.link, 'The list is shared.');
+  }
+}
+
+async function showLink(link: string, message: string): Promise<void> {
+  const answer = await ask('Share link', `${message}\n\n${link}`, [], [{ value: 'copy', label: 'Copy link', primary: true }]);
+  if (answer) await copy(link);
+}
+
+async function copy(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    notify('Link copied.');
+  } catch {
+    warn('Could not copy the link. Select it and copy it instead.');
+  }
+}
+
+async function attach(link?: string): Promise<void> {
+  let address = link;
+  if (address == null) {
+    const answer = await ask('Open shared list', 'Paste the link of a shared list to add it here.',
+      [{ name: 'link', label: 'Link', type: 'url' }], [{ value: 'open', label: 'Open', primary: true }]);
+    if (!answer) return;
+    address = answer.values.link.trim();
+  }
+  await complete(app.attach(onThisServer(address)));
+}
+
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * Return link with this page's origin if it names this computer by another loopback name, such
+ * as 127.0.0.1 for a page at localhost: the same server, which the page could not otherwise reach.
+ */
+function onThisServer(link: string): string {
+  let url: URL;
+  try {
+    url = new URL(link);
+  } catch {
+    return link;
+  }
+  const here = new URL(location.href);
+  if (url.origin === here.origin || !LOOPBACK.has(url.hostname) || !LOOPBACK.has(here.hostname)
+      || url.protocol !== here.protocol || url.port !== here.port) return link;
+  return here.origin + url.pathname;
+}
+
+async function importFile(file: File): Promise<void> {
+  const result = app.readImport(await file.text());
+  if (result.outcome.warning || !result.file) {
+    warn(result.outcome.warning ?? 'Could not read the file.');
+    return;
+  }
+  const imported = result.file;
+  if (imported.isBackup) {
+    const answer = await ask('Import backup', `${file.name} is a backup of all lists.`, [], [
+      { value: 'add', label: 'Add its lists here', primary: true },
+      { value: 'restore', label: 'Replace all lists' },
+    ]);
+    if (!answer) return;
+    if (answer.choice === 'restore' && !(await confirmed('Replace all lists in this browser with the backup?', 'Replace'))) return;
+    applyImport(() => (answer.choice === 'restore' ? imported.restore() : imported.add()));
+  } else {
+    applyImport(() => imported.add());
+  }
+}
+
+function applyImport(action: () => void): void {
+  try {
+    action();
+  } catch (error) {
+    warn(messageOf(error));
+    return;
+  }
+  persist();
+  render();
+  scheduleSync();
+}
+
+function exportFile(): void {
+  const file = app.export();
+  const url = URL.createObjectURL(new Blob([file.text], { type: 'application/json' }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = file.name;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function reviewDrafts(): Promise<void> {
+  const drafts = app.drafts();
+  if (drafts.length === 0) return;
+  const answer = await ask('Rejected shared edits', 'The server did not accept these edits, so they are not in the shared lists.',
+    [], [{ value: 'discard', label: 'Discard them' }], Array.from(drafts));
+  if (answer?.choice === 'discard') {
+    app.clearDrafts();
+    persist();
+    render();
+  }
+}
+
+async function command(name: string): Promise<void> {
+  switch (name) {
+    case 'sort-name': await perform(() => app.sortByName()); break;
+    case 'sort-date': await perform(() => app.sortByDate()); break;
+    case 'select-all': await perform(() => app.selectAll()); break;
+    case 'import': element<HTMLInputElement>('import-file').click(); break;
+    case 'export': exportFile(); break;
+    case 'publish': await publish(); break;
+    case 'attach': await attach(); break;
+    case 'sync': await sync(true); break;
+    case 'key': await askKey(null, 'Enter the sharing key of the server of your shared lists.'); break;
+    case 'drafts': await reviewDrafts(); break;
+    case 'paste': await perform(() => app.paste()); break;
+    case 'complete-selected': await perform(() => app.setSelectedCompleted(true)); break;
+    case 'reopen-selected': await perform(() => app.setSelectedCompleted(false)); break;
+    case 'remove-selected': await perform((sure) => app.removeSelected(sure)); break;
+    case 'clear-selection': await perform(() => app.clearSelection()); break;
+    default: throw new Error(`Unknown command ${name}`);
+  }
+}
+
+// Wiring
+
+function setMenuOpen(open: boolean): void {
+  element('menu').hidden = !open;
+  element('menu-button').setAttribute('aria-expanded', String(open));
+}
+
+function start(): void {
+  element('up').addEventListener('click', () => { void perform(() => app.up()); });
+  element('show-completed').addEventListener('click', () => { void perform(() => app.toggleShowCompleted()); });
+  element('menu-button').addEventListener('click', () => setMenuOpen(element('menu').hidden));
+  document.addEventListener('click', (event) => {
+    const target = event.target as HTMLElement;
+    const commandButton = target.closest<HTMLElement>('[data-command]');
+    if (commandButton) {
+      setMenuOpen(false);
+      void command(commandButton.dataset.command!);
+    } else if (!target.closest('.menu') || target.closest('#menu a')) {
+      setMenuOpen(false);
+    }
+  });
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') setMenuOpen(false); });
+
+  element('new-item').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const name = element<HTMLInputElement>('new-name');
+    const oneShot = (event as SubmitEvent).submitter?.id === 'add-one-shot';
+    if (name.value.trim() === '') return;
+    void perform(() => app.newItem(oneShot, name.value.trim())).then((added) => {
+      if (added) name.value = '';
+      name.focus();
+    });
+  });
+  const note = element<HTMLTextAreaElement>('note');
+  note.addEventListener('change', () => { void perform(() => app.setNote(note.value)); });
+  const due = element<HTMLInputElement>('due');
+  due.addEventListener('change', () => {
+    const shown = due.dataset.shown ? Number(due.dataset.shown) : null;
+    const chosen = due.value === '' ? null : new Date(due.value).getTime();
+    void perform(() => app.setDueDate(shown, chosen));
+  });
+  element('clear-due').addEventListener('click', () => {
+    const shown = due.dataset.shown ? Number(due.dataset.shown) : null;
+    void perform(() => app.setDueDate(shown, null));
+  });
+  element<HTMLInputElement>('import-file').addEventListener('change', (event) => {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (file) void importFile(file);
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) app.interacted(performance.now());
+    scheduleSync();
+  });
+  // Another tab saved: continue from its state, which already includes this tab's saved changes.
+  window.addEventListener('storage', (event) => {
+    if (event.key !== STATE || event.newValue == null) return;
+    try {
+      const here = app.location();
+      app = new MultiListApp(event.newValue, keys.get, keys.set);
+      app.restoreLocation(here);
+      editing = null;
+      render();
+      scheduleSync();
+    } catch (error) {
+      warn(messageOf(error));
+    }
+  });
+
+  render();
+  app.interacted(performance.now());
+  scheduleSync();
+  // A shared link opened in the browser arrives as #open=ITEM: offer to add that checklist.
+  const opened = /^#open=([0-9a-f-]{36})$/.exec(location.hash);
+  if (opened) {
+    history.replaceState(null, '', location.pathname);
+    const link = `${location.origin}/multilist/${opened[1]}`;
+    void ask('Open shared list', `Add the shared list at ${link} to your lists?`, [],
+      [{ value: 'open', label: 'Add it', primary: true }]).then((answer) => {
+      if (!answer) return;
+      while (!app.view().isRoot) app.up();
+      return attach(link);
+    });
+  }
+}
+
+start();

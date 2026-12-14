@@ -3,6 +3,7 @@ package edu.cornell.cs.multilist.app
 import edu.cornell.cs.multilist.model.Item
 import edu.cornell.cs.multilist.model.Model
 import edu.cornell.cs.multilist.model.Position
+import edu.cornell.cs.multilist.model.SortOrder
 import edu.cornell.cs.multilist.model.randomId
 import edu.cornell.cs.multilist.sharing.ChecklistUnavailable
 import edu.cornell.cs.multilist.sharing.SharingException
@@ -75,6 +76,38 @@ class WorkspaceTest {
 
         val restored = Workspace.load(workspace.save(), Keys())
         assertEquals(listOf("Groceries", "Hardware"), restored.position.current().orderedKids().map { it.name() })
+    }
+
+    /** Sorting is a setting of each list on this device: new items follow it, and choosing it again turns it off. */
+    @Test
+    fun sortAsAView() {
+        val workspace = Workspace.load(null, Keys())
+        workspace.newItem(false, "Fruit")
+        workspace.open(child(workspace, "Fruit"))
+        workspace.newItem(false, "Pears")
+        workspace.newItem(false, "Apples")
+        fun shown() = workspace.position.items().map { it.name() }
+        workspace.sort(SortOrder.ALPHABETIC)
+        assertEquals(listOf("Apples", "Pears"), shown())
+        workspace.newItem(false, "Figs")
+        assertEquals(listOf("Apples", "Figs", "Pears"), shown())
+        assertEquals(listOf("Pears", "Apples", "Figs"), workspace.position.current().orderedKids().map { it.name() })
+
+        val restored = Workspace.load(workspace.save(), Keys())
+        restored.open(child(restored, "Fruit"))
+        assertEquals(SortOrder.ALPHABETIC, restored.position.current().sortOrder())
+        assertEquals(listOf("Apples", "Figs", "Pears"), restored.position.items().map { it.name() })
+
+        // Sharing a sorted list gives the server the order added, so every device starts the same.
+        val publish = restored.publish("$server/", "key")
+        publish.finish(200, publish.request.body!!)
+        val reader = Workspace.load(null, Keys())
+        reader.attach(publish.link).finish(200, publish.request.body!!)
+        assertEquals(listOf("Pears", "Apples", "Figs"), reader.position.items().map { it.name() })
+
+        workspace.sort(SortOrder.ALPHABETIC)
+        assertEquals(listOf("Pears", "Apples", "Figs"), shown())
+        assertFalse(workspace.save().contains("\"sort\""), "No setting is saved when unsorted.")
     }
 
     /** A one-shot item disappears from its parents when completed. */
@@ -192,7 +225,7 @@ class WorkspaceTest {
         run.receive(404, "")
         val report = author.finishSync(run)
         assertTrue(report.unavailable && report.changed)
-        assertEquals("A shared checklist is unavailable. Its local copy was kept.", report.warning(true))
+        assertEquals("A shared list is unavailable. Its local copy was kept.", report.warning(true))
         assertNull(author.publishedLink())
         assertFalse(author.isShared(author.position.current()))
         assertFailsWith<Item.Warning> { author.startSync(true, 0) }

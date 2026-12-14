@@ -53,7 +53,7 @@ final class WorkspaceSyncTest {
 		assert child(reader, "Tent").isComplete();
 		assert reader.storageKey().equals(key);
 		SyncReport sent = sync(reader);
-		assert sent.warning(true) == null && "Shared checklists synced.".equals(sent.notice(true));
+		assert sent.warning(true) == null && "Shared lists synced.".equals(sent.notice(true));
 
 		sync(author);
 		assert child(author, "Lantern") != null && child(author, "Tent").isComplete();
@@ -74,6 +74,54 @@ final class WorkspaceSyncTest {
 		sync(reader);
 		sync(author);
 		assert child(author, "Camp lantern") != null;
+
+		// A shared list opened inside another one is linked on the server, so readers see it.
+		author.up();
+		author.newItem(false, "Gear");
+		author.open(child(author, "Gear"));
+		author.newItem(false, "Rope");
+		Workspace.Publish gear = author.publish(origin + "/", key);
+		finish(gear);
+		author.up();
+		author.open(child(author, "Trip"));
+		finish(author.attach(gear.link));
+		assert author.getPosition().current().name().equals("Gear");
+		author.up();
+		assert author.isShared(child(author, "Gear"));
+		sync(author);
+		sync(reader);
+		reader.open(child(reader, "Gear"));
+		assert child(reader, "Rope") != null : "The nested shared list reached the reader.";
+		reader.up();
+
+		// Pasting a shared list into another links it too, but not inside itself or a private item.
+		author.up();
+		author.newItem(false, "Food");
+		author.open(child(author, "Food"));
+		author.newItem(false, "Rice");
+		finish(author.publish(origin + "/", key));
+		author.up();
+		author.toggleSelected(child(author, "Food"));
+		author.open(child(author, "Trip"));
+		author.paste();
+		author.clearSelection();
+		assert author.isShared(child(author, "Food"));
+		author.up();
+		author.newItem(false, "Notes");
+		author.toggleSelected(child(author, "Notes"));
+		author.toggleSelected(child(author, "Trip"));
+		author.open(child(author, "Trip"));
+		try {
+			author.paste();
+			throw new AssertionError("A private item or a cycle cannot be linked in a shared list.");
+		} catch (Item.Warning expected) {
+			assert expected.getMessage().startsWith("Only shared items");
+		}
+		author.clearSelection();
+		sync(author);
+		sync(reader);
+		reader.open(child(reader, "Food"));
+		assert child(reader, "Rice") != null : "The pasted shared list reached the reader.";
 		System.out.println("Two workspaces shared a checklist through the protocol.");
 	}
 

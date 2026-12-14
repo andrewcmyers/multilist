@@ -105,7 +105,7 @@ object WireJson {
         put("children", links(item))
     }
 
-    /** Encode the child links of [item] in display order. */
+    /** Encode the child links of [item] in the order they were added, whatever the device's sort setting. */
     internal fun links(item: Item): JsonArray = buildJsonArray {
         for (child in item.orderedKids()) {
             for (link in item.linkIds(child)) {
@@ -133,7 +133,7 @@ object WireJson {
         val delta = reply.obj("delta")
         val root = id(delta.str("root"))
         if (baseline == null || root != baseline.root || !baseline.items.containsKey(root)) {
-            throw JsonFormatException("Missing confirmed checklist for incremental sync.")
+            throw JsonFormatException("Missing confirmed list for incremental sync.")
         }
         val updates = delta.arr("items")
         val removed = delta.optBool("removed")
@@ -196,7 +196,7 @@ object WireJson {
         val outgoing = readRecords(json.arr("items"), items, versions)
         val removed = json.optBool("removed")
         if (removed == items.containsKey(root) || (removed && !stored && !items.isEmpty())) {
-            throw JsonFormatException("Invalid checklist root.")
+            throw JsonFormatException("Invalid list root.")
         }
         validateGraph(root, outgoing, stored)
         link(items, outgoing)
@@ -273,7 +273,7 @@ object WireJson {
             }
         }
         if (root != null && incoming.containsKey(root) && incoming[root] != 0) {
-            throw JsonFormatException("Checklist root has a parent.")
+            throw JsonFormatException("List root has a parent.")
         }
         val ready = ArrayDeque<String>()
         if (stored) {
@@ -291,7 +291,7 @@ object WireJson {
                 if (remaining == 0) ready.add(child)
             }
         }
-        if (visited != outgoing.size) throw JsonFormatException("Checklist has a cycle or unreachable items.")
+        if (visited != outgoing.size) throw JsonFormatException("List has a cycle or unreachable items.")
     }
 
     /** Encode an ordered batch of actions with their original operation IDs. */

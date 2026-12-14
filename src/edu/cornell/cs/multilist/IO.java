@@ -39,7 +39,7 @@ final class IO {
 			decodeState(text);
 			return text;
 		} catch (RuntimeException e) {
-			throw new IOException("Could not save the checklists: " + e.getMessage(), e);
+			throw new IOException("Could not save the lists: " + e.getMessage(), e);
 		}
 	}
 
@@ -73,7 +73,7 @@ final class IO {
 			String json = item.isRoot() ? Storage.backupText(new Model(checklist)) : Storage.checklistText(checklist);
 			file.write(json.getBytes(StandardCharsets.UTF_8));
 		} catch (IllegalArgumentException | IllegalStateException | StackOverflowError e) {
-			throw new IOException("Invalid checklist.", e);
+			throw new IOException("Invalid list.", e);
 		}
 	}
 
@@ -96,9 +96,9 @@ final class IO {
 			if (document instanceof Model) return new Model(((Model) document).root.copyChecklistForImport());
 			return ((Item) document).copyChecklistForImport();
 		} catch (JSONException e) {
-			throw new IOException("Invalid checklist file. " + e.getMessage(), e);
+			throw new IOException("Invalid list file. " + e.getMessage(), e);
 		} catch (RuntimeException | StackOverflowError e) {
-			throw new IOException("Invalid checklist file.", e);
+			throw new IOException("Invalid list file.", e);
 		}
 	}
 
@@ -129,14 +129,14 @@ final class IO {
 			Object data = in.readObject();
 			Item item = data instanceof Model ? ((Model) data).root
 					: data instanceof Item ? (Item) data : null;
-			if (item == null) throw new IOException("This file does not contain a checklist.");
+			if (item == null) throw new IOException("This file does not contain a list.");
 			Item checklist = item.copyChecklistForImport();
 			normalizeDates(checklist, new HashSet<Item>());
 			return data instanceof Model ? new Model(checklist) : checklist;
 		} catch (ClassNotFoundException | NoClassDefFoundError e) {
-			throw new IOException("This checklist uses a format this version cannot read.", e);
+			throw new IOException("This list uses a format this version cannot read.", e);
 		} catch (RuntimeException | StackOverflowError e) {
-			throw new IOException("Invalid checklist file.", e);
+			throw new IOException("Invalid list file.", e);
 		}
 	}
 
@@ -167,12 +167,12 @@ final class IO {
 					|| name.equals("edu.cornell.cs.multilist.model.LocalItemDate")) {
 				return super.resolveClass(descriptor);
 			}
-			throw new InvalidClassException(name, "Unexpected class in checklist file");
+			throw new InvalidClassException(name, "Unexpected class in list file");
 		}
 
 		@Override
 		protected Class<?> resolveProxyClass(String[] interfaces) throws IOException {
-			throw new InvalidClassException("Unexpected proxy in checklist file");
+			throw new InvalidClassException("Unexpected proxy in list file");
 		}
 	}
 }

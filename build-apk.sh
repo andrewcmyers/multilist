@@ -2,8 +2,10 @@
 set -euo pipefail
 
 usage() {
-    printf 'Usage: %s VERSION_CODE VERSION_NAME\n' "${0##*/}"
+    printf 'Usage: %s [--core-built] [VERSION_CODE VERSION_NAME]\n' "${0##*/}"
     printf 'Example: %s 10 1.0.9\n' "${0##*/}"
+    printf 'Without a version, use multilist.versionCode and multilist.versionName from gradle.properties.\n'
+    printf 'With --core-built, use the core that Gradle has already built instead of building it.\n'
 }
 
 fail() {
@@ -15,17 +17,25 @@ if [[ "${1:-}" == "--help" ]]; then
     usage
     exit 0
 fi
-if [[ $# -ne 2 ]]; then
+build_core=true
+if [[ "${1:-}" == "--core-built" ]]; then
+    build_core=false
+    shift
+fi
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+if [[ $# -eq 2 ]]; then
+    version_code=$1
+    version_name=$2
+elif [[ $# -eq 0 ]]; then
+    version_code=$(sed -n 's/^multilist\.versionCode=//p' gradle.properties)
+    version_name=$(sed -n 's/^multilist\.versionName=//p' gradle.properties)
+else
     usage >&2
     exit 2
 fi
-
-version_code=$1
-version_name=$2
 [[ "$version_code" =~ ^[1-9][0-9]*$ ]] || fail "VERSION_CODE must be a positive integer."
 [[ "$version_name" =~ ^[[:alnum:]][[:alnum:]._-]*$ ]] || fail "VERSION_NAME must be safe to use in a filename."
 
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 sdk_dir=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-"$HOME/Library/Android/sdk"}}
 build_tools="$sdk_dir/build-tools/${ANDROID_BUILD_TOOLS_VERSION:-37.0.0}"
 platform=$(sed -n 's/^target=//p' project.properties)
@@ -45,7 +55,9 @@ done
 [[ -f "$keystore" && -r "$keystore" ]] || fail "Cannot read the signing keystore at $keystore."
 [[ -f "$password_file" && -r "$password_file" ]] || fail "Cannot read the signing password file at $password_file."
 
-./gradlew --quiet :core:androidLibs || fail "Could not build the shared core."
+if $build_core; then
+    ./gradlew --quiet :core:androidLibs || fail "Could not build the shared core."
+fi
 libraries=(core/build/android-libs/*.jar)
 classpath="$android_jar"
 for library in "${libraries[@]}"; do classpath+=":$library"; done

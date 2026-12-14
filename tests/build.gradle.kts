@@ -76,6 +76,8 @@ val concurrentSyncTest by tasks.registering(JavaExec::class) {
 tasks.named("check") {
     // The core's own tests, which run on the JVM and in Node.js.
     dependsOn(":core:check")
+    // The web app, in a browser if one is installed.
+    dependsOn(":web:check")
     dependsOn(unitTestTasks)
     dependsOn(concurrentSyncTest)
 }

@@ -249,7 +249,7 @@ class Sharing : JavaSerializable {
     @Throws(Item.Warning::class)
     fun checkServer(origin: String) {
         val home = home()
-        if (home != null && home != origin) throw Item.Warning("This prototype connects to one checklist server.")
+        if (home != null && home != origin) throw Item.Warning("This prototype connects to one sharing server.")
     }
 
     /** Return the publication backing [item], including through private attachments, or null if there is none. */
@@ -258,6 +258,18 @@ class Sharing : JavaSerializable {
     /** Return the subscription whose URL names exactly [item], or null if there is none. */
     fun publishedRoot(item: Item): Subscription? =
         subscriptions.values.firstOrNull { it.publishes(item) && it.knows(item) }
+
+    /**
+     * Return whether a shared link from [parent], reached through [subscription], to [child] can be
+     * queued: the server must already have [child], through this or another shared list, and the
+     * link must not make a cycle.
+     */
+    fun canLink(subscription: Subscription, parent: Item, child: Item): Boolean =
+        (subscription.knows(child) || confirmedItem(child.id()) === child) && !child.reachableItems().contains(parent)
+
+    /** Return the local instance of a server item that some subscription has confirmed, or null. */
+    private fun confirmedItem(id: String): Item? =
+        subscriptions.values.firstOrNull { it.versions.containsKey(id) }?.items?.get(id)
 
     /** Return the local instance of a server item already known through any subscription, or null. */
     private fun knownItem(id: String): Item? {
@@ -316,12 +328,12 @@ class Sharing : JavaSerializable {
      */
     @Throws(Item.Warning::class)
     fun preparePublish(root: Item): Publication {
-        if (subscription(root) != null) throw Item.Warning("This checklist is already shared.")
+        if (subscription(root) != null) throw Item.Warning("This list is already shared.")
         val items = LinkedHashMap<String, Item>()
         val referenced = LinkedHashSet<String>()
         collect(root, items, referenced)
         if (referenced.isNotEmpty() && hasPending()) {
-            throw Item.Warning("Sync the shared checklists in this checklist before publishing it.")
+            throw Item.Warning("Sync the shared lists in this list before sharing it.")
         }
         val detached = LinkedHashMap<String, Item>()
         val versions = LinkedHashMap<String, String>()
@@ -358,14 +370,14 @@ class Sharing : JavaSerializable {
     fun acceptPublication(url: String, local: Publication, snapshot: Snapshot) {
         checkServer(originOf(url))
         checkRoot(url, snapshot)
-        val differs = "The published checklist differs from the local draft. Open its shared URL to attach it."
+        val differs = "The shared list differs from the local draft. Open its link to add it."
         if (local.snapshot.root != snapshot.root) throw Item.Warning(differs)
         if (local.referenced.isEmpty() && local.snapshot.items.keys != snapshot.items.keys) throw Item.Warning(differs)
         for (draft in local.snapshot.items.values) {
             if (draft.id() in local.referenced) continue
             val item = snapshot.items[draft.id()] ?: throw Item.Warning(differs)
             if (item.removeWhenComplete() != draft.removeWhenComplete() || !sameChildLinks(item, draft)) {
-                throw Item.Warning("The published checklist has different child links. Open its shared URL to attach it.")
+                throw Item.Warning("The shared list has different child links. Open its link to add it.")
             }
         }
         val subscription = Subscription(url, local.items)
@@ -396,7 +408,7 @@ class Sharing : JavaSerializable {
     fun open(localRoot: Item?, url: String, snapshot: Snapshot): Item? {
         checkServer(originOf(url))
         checkRoot(url, snapshot)
-        if (snapshot.items.isEmpty()) throw Item.Warning("This published item was removed.")
+        if (snapshot.items.isEmpty()) throw Item.Warning("This shared item was removed.")
         subscriptions[url]?.let { return it.items[snapshot.root] }
 
         val items = LinkedHashMap(snapshot.items)
@@ -472,10 +484,14 @@ class Sharing : JavaSerializable {
      */
     @Throws(Item.Warning::class)
     fun queueEdit(subscription: Subscription, edit: SyncEdit): Item? {
-        if (!isSubscribed(subscription)) throw Item.Warning("The shared checklist is unavailable.")
+        if (!isSubscribed(subscription)) throw Item.Warning("The shared list is unavailable.")
+        if (edit.kind == SyncEdit.Kind.ADD && !subscription.items.containsKey(edit.itemId!!)) {
+            // An item of another shared list: the server links it by ID.
+            confirmedItem(edit.itemId)?.let { subscription.items[edit.itemId] = it }
+        }
         val previewed = previewEdit(subscription, edit, HashSet(), null)
         if (!previewed && edit.kind != SyncEdit.Kind.CONTENT && edit.kind != SyncEdit.Kind.DUE) {
-            throw Item.Warning("This edit cannot be applied to the current checklist.")
+            throw Item.Warning("This edit cannot be applied to the current list.")
         }
         enqueue(subscription, edit)
         rememberVisibleItems()
@@ -712,7 +728,7 @@ class Sharing : JavaSerializable {
         /** Throw Warning unless [snapshot] is of the root that ends [url]. */
         private fun checkRoot(url: String, snapshot: Snapshot) {
             if (snapshot.root != url.substring(url.lastIndexOf('/') + 1)) {
-                throw Item.Warning("The server returned a different checklist.")
+                throw Item.Warning("The server returned a different list.")
             }
         }
 

@@ -90,7 +90,7 @@ class Position(private val model: Model) {
     }
 
     /** Return the children of the current item in display order. */
-    fun items(): Iterable<Item> = current.orderedKids()
+    fun items(): Iterable<Item> = current.shownKids()
 
     /** Return the subscription through which the user reached [item], or null if it is not shared. */
     fun sharingView(item: Item): Sharing.Subscription? {
@@ -334,9 +334,9 @@ class Position(private val model: Model) {
         notifyChanged()
     }
 
-    /** Sort the current item's children by [order]. */
-    fun sortKids(order: SortOrder) {
-        current.sortKids(order)
+    /** Show the current item's children sorted by [order], or in the order they were added if it is null. */
+    fun setSortOrder(order: SortOrder?) {
+        current.sortOrder = order
         notifyChanged()
     }
 

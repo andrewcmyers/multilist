@@ -145,6 +145,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 		Client interrupted;
 		try {
 			checkStatusPage();
+			checkWebApp();
 			for (boolean aFirst : new boolean[] {true, false}) {
 				completionRace(aFirst);
 				replaceLink(aFirst);
@@ -191,6 +192,37 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 				.timeout(Duration.ofSeconds(5)).POST(HttpRequest.BodyPublishers.noBody()).build();
 		assert client.send(post, HttpResponse.BodyHandlers.discarding()).statusCode() == 405;
 		System.out.println("The server status page is reachable without a checklist URL.");
+	}
+
+	/** The server serves the web app, and a share link opened in a browser leads to it. */
+	private void checkWebApp() throws Exception {
+		HttpClient client = HttpClient.newHttpClient();
+		HttpResponse<String> page = client.send(HttpRequest.newBuilder(URI.create(origin + "/app/"))
+				.timeout(Duration.ofSeconds(5)).build(), HttpResponse.BodyHandlers.ofString());
+		assert page.statusCode() == 200 && page.body().contains("<script type=\"module\" src=\"app.js\">");
+		assert page.headers().firstValue("Content-Type").orElse("").startsWith("text/html");
+		assert page.headers().firstValue("Content-Security-Policy").orElse("").contains("script-src 'self'");
+		for (String path : List.of("/app/app.js", "/app/core/multilist-core.mjs")) {
+			HttpResponse<Void> script = client.send(HttpRequest.newBuilder(URI.create(origin + path))
+					.timeout(Duration.ofSeconds(5)).build(), HttpResponse.BodyHandlers.discarding());
+			assert script.statusCode() == 200 && script.headers().firstValue("Content-Type").orElse("").startsWith("text/javascript")
+					: path;
+		}
+		for (String path : List.of("/app/missing.js", "/app/../server.properties", "/app/.hidden.js", "/app/core/x.json")) {
+			HttpResponse<Void> missing = client.send(HttpRequest.newBuilder(URI.create(origin + path))
+					.timeout(Duration.ofSeconds(5)).build(), HttpResponse.BodyHandlers.discarding());
+			assert missing.statusCode() == 404 : path;
+		}
+		String link = SharingClient.link(origin, id());
+		HttpResponse<Void> opened = client.send(HttpRequest.newBuilder(URI.create(link)).timeout(Duration.ofSeconds(5))
+				.header("Sec-Fetch-Mode", "navigate").header("Sec-Fetch-Dest", "document").build(),
+				HttpResponse.BodyHandlers.discarding());
+		assert opened.statusCode() == 303;
+		assert opened.headers().firstValue("Location").orElse("").equals("/app/#open=" + link.substring(link.lastIndexOf('/') + 1));
+		HttpResponse<Void> fetched = client.send(HttpRequest.newBuilder(URI.create(link)).timeout(Duration.ofSeconds(5)).build(),
+				HttpResponse.BodyHandlers.discarding());
+		assert fetched.statusCode() == 404 : "A client's request gets the checklist, not the page";
+		System.out.println("The server serves the web app, and share links opened in a browser lead to it.");
 	}
 
 	/** Both share URLs address the same item, and the child URL grants access only to what the child reaches. */

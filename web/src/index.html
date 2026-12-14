@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MultiLists</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <button type="button" id="up" class="icon" aria-label="Up" title="Up">▲</button>
+  <h1 id="title">MultiLists</h1>
+  <button type="button" id="show-completed">Hide completed</button>
+  <div class="menu">
+    <button type="button" id="menu-button" class="icon" aria-label="Menu" aria-haspopup="menu" aria-expanded="false">☰</button>
+    <div id="menu" role="menu" hidden>
+      <button type="button" role="menuitemcheckbox" aria-checked="false" data-command="sort-name" data-sort="name">Sort by name</button>
+      <button type="button" role="menuitemcheckbox" aria-checked="false" data-command="sort-date" data-sort="date">Sort by date</button>
+      <button type="button" role="menuitem" data-command="select-all">Select all</button>
+      <hr>
+      <button type="button" role="menuitem" data-command="import">Import…</button>
+      <button type="button" role="menuitem" data-command="export">Export…</button>
+      <hr>
+      <button type="button" role="menuitem" data-command="publish">Share list…</button>
+      <button type="button" role="menuitem" data-command="attach">Open shared list…</button>
+      <button type="button" role="menuitem" data-command="sync">Sync shared lists</button>
+      <button type="button" role="menuitem" data-command="key">Sharing key…</button>
+      <button type="button" role="menuitem" data-command="drafts">Review shared edits…</button>
+      <hr>
+      <a role="menuitem" href="https://play.google.com/store/apps/details?id=edu.cornell.cs.multilist" target="_blank" rel="noopener noreferrer">Get the Android app</a>
+    </div>
+  </div>
+</header>
+<main>
+  <div id="messages" aria-live="polite"></div>
+  <p id="drafts" class="banner" hidden></p>
+  <section id="details" hidden>
+    <label class="note">Note <textarea id="note" rows="2"></textarea></label>
+    <div id="due-controls" class="due">
+      <label>Due <input type="datetime-local" id="due"></label>
+      <button type="button" id="clear-due">Clear</button>
+    </div>
+    <p id="due-notes"></p>
+  </section>
+  <div id="selection-bar" class="banner" hidden>
+    <span id="selection-text"></span>
+    <button type="button" data-command="paste">Add here</button>
+    <button type="button" data-command="complete-selected">Complete</button>
+    <button type="button" data-command="reopen-selected">Reopen</button>
+    <button type="button" data-command="remove-selected">Remove from here</button>
+    <button type="button" data-command="clear-selection">Clear</button>
+  </div>
+  <ul id="rows"></ul>
+  <p id="empty" hidden>No items yet.</p>
+  <form id="new-item">
+    <input id="new-name" autocomplete="off" placeholder="New item" aria-label="New item">
+    <!-- Enter adds an ordinary item: the first submit button. -->
+    <button type="submit" id="add-item" title="Add an item that stays when completed" aria-label="Add item">+∞</button>
+    <button type="submit" id="add-one-shot" title="Add a one-shot item, removed when completed" aria-label="Add one-shot item">+1</button>
+  </form>
+</main>
+<dialog id="dialog">
+  <form method="dialog" id="dialog-form">
+    <h2 id="dialog-title"></h2>
+    <p id="dialog-message"></p>
+    <div id="dialog-fields"></div>
+    <div id="dialog-actions"></div>
+  </form>
+</dialog>
+<input type="file" id="import-file" accept=".mlist,application/json" hidden>
+<noscript>MultiLists needs JavaScript.</noscript>
+</body>
+</html>

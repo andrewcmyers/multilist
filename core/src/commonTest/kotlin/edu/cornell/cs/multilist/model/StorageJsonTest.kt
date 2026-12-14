@@ -88,6 +88,7 @@ class StorageJsonTest {
         rejects(valid.withItem(b.id()) { it.with("children", JsonArray(listOf(link(randomId())))) })
         rejects(valid.withItem(b.id()) { it.with("completed", JsonPrimitive(true)).with("completionIds", JsonArray(emptyList())) })
         rejects(valid.withItem(b.id()) { JsonObject(it - "showCompleted") })
+        rejects(valid.withItem(b.id()) { it.with("sort", JsonPrimitive("size")) })
         rejects(valid.withItem(b.id()) { it.with("due", JsonPrimitive(1.5)) })
         rejects(valid.withItem(b.id()) { it.with("name", JsonPrimitive(3)) })
         assertFailsWith<JsonFormatException> { StorageJson.checklist(valid) }

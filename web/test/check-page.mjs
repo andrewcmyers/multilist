@@ -1,0 +1,328 @@
+// Drives the web app in headless Chrome against a local debug server: two browsers with separate
+// storage keep checklists, share one through the server, and sync each other's changes.
+// Usage: node check-page.mjs SERVER_LIB_DIR [CHROME]
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const [libDir, chromeArgument] = process.argv.slice(2);
+const chrome = chromeArgument ?? findChrome();
+if (!libDir || !chrome) {
+  console.error('Usage: node check-page.mjs SERVER_LIB_DIR [CHROME]');
+  process.exit(2);
+}
+
+function findChrome() {
+  for (const path of [
+    process.env.CHROME,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+  ]) {
+    if (path && existsSync(path)) return path;
+  }
+  return null;
+}
+
+const scratch = mkdtempSync(join(tmpdir(), 'multilist-page-'));
+const processes = [];
+
+/** Start a process and resolve with it and the first match of pattern in its output. */
+function launch(command, args, pattern, label) {
+  const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  processes.push(child);
+  return new Promise((resolve, reject) => {
+    let output = '';
+    const timer = setTimeout(() => reject(new Error(`${label} did not start:\n${output}`)), 30000);
+    const read = (chunk) => {
+      output += chunk;
+      const match = pattern.exec(output);
+      if (match) {
+        clearTimeout(timer);
+        resolve(match[1]);
+      }
+    };
+    child.stdout.on('data', read);
+    child.stderr.on('data', read);
+    child.on('exit', (code) => reject(new Error(`${label} exited with ${code}:\n${output}`)));
+  });
+}
+
+/** A Chrome DevTools Protocol connection to the browser. */
+class Browser {
+  constructor(socket) {
+    this.socket = socket;
+    this.next = 1;
+    this.waiting = new Map();
+    this.listeners = [];
+    socket.addEventListener('message', (event) => {
+      const message = JSON.parse(event.data);
+      if (message.id && this.waiting.has(message.id)) {
+        const { resolve, reject } = this.waiting.get(message.id);
+        this.waiting.delete(message.id);
+        if (message.error) reject(new Error(message.error.message));
+        else resolve(message.result);
+      } else if (message.method) {
+        for (const listener of this.listeners) listener(message);
+      }
+    });
+  }
+
+  static async connect(url) {
+    const socket = new WebSocket(url);
+    await new Promise((resolve, reject) => {
+      socket.addEventListener('open', resolve, { once: true });
+      socket.addEventListener('error', reject, { once: true });
+    });
+    return new Browser(socket);
+  }
+
+  send(method, params = {}, sessionId) {
+    const id = this.next++;
+    this.socket.send(JSON.stringify({ id, method, params, sessionId }));
+    return new Promise((resolve, reject) => this.waiting.set(id, { resolve, reject }));
+  }
+
+  /** Open a page in a new browser context, which has its own storage. */
+  async page(name) {
+    const { browserContextId } = await this.send('Target.createBrowserContext');
+    const { targetId } = await this.send('Target.createTarget', { url: 'about:blank', browserContextId });
+    const { sessionId } = await this.send('Target.attachToTarget', { targetId, flatten: true });
+    const page = new Page(this, sessionId, name);
+    await page.send('Runtime.enable');
+    await page.send('Page.enable');
+    return page;
+  }
+}
+
+class Page {
+  constructor(browser, sessionId, name) {
+    this.browser = browser;
+    this.sessionId = sessionId;
+    this.name = name;
+    this.errors = [];
+    browser.listeners.push((message) => {
+      if (message.sessionId !== sessionId) return;
+      if (message.method === 'Runtime.exceptionThrown') {
+        this.errors.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text);
+      } else if (message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') {
+        this.errors.push(message.params.args.map((arg) => arg.value ?? arg.description).join(' '));
+      } else if (message.method === 'Log.entryAdded' && message.params.entry.level === 'error') {
+        this.errors.push(`${message.params.entry.text} ${message.params.entry.url ?? ''}`.trim());
+      }
+    });
+  }
+
+  send(method, params = {}) {
+    return this.browser.send(method, params, this.sessionId);
+  }
+
+  async open(url) {
+    await this.send('Log.enable');
+    await this.send('Page.navigate', { url });
+    await this.until('document.readyState === "complete" && document.getElementById("rows") != null');
+    await sleep(200);
+  }
+
+  /** Return the value of the expression in the page. */
+  async eval(expression) {
+    const result = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (result.exceptionDetails) {
+      throw new Error(`${this.name}: ${result.exceptionDetails.exception?.description ?? result.exceptionDetails.text}`);
+    }
+    return result.result.value;
+  }
+
+  /** Wait until the expression is true in the page. */
+  async until(expression, what = expression) {
+    for (let i = 0; i < 100; i++) {
+      if (await this.eval(`Boolean(${expression})`)) return;
+      await sleep(50);
+    }
+    throw new Error(`${this.name}: timed out waiting for ${what}. Messages: ${await this.messages()}`);
+  }
+
+  messages() {
+    return this.eval('Array.from(document.querySelectorAll("#messages span"), (m) => m.textContent).join(" | ")');
+  }
+
+  rows() {
+    return this.eval('Array.from(document.querySelectorAll("#rows .row"), (r) => ({ name: (r.querySelector(".name") ?? r.querySelector(".edit")).textContent || r.querySelector(".edit")?.value, done: r.querySelector("input[type=checkbox]").checked }))');
+  }
+
+  title() {
+    return this.eval('document.getElementById("title").textContent');
+  }
+
+  click(selector) {
+    return this.eval(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  }
+
+  /** Click the row named name, on its name or its check box. */
+  async clickRow(name, part = '.name') {
+    await this.until(`Array.from(document.querySelectorAll("#rows .row")).some((r) => r.querySelector(".name")?.textContent === ${JSON.stringify(name)})`, `row ${name}`);
+    await this.eval(`Array.from(document.querySelectorAll("#rows .row")).find((r) => r.querySelector(".name")?.textContent === ${JSON.stringify(name)}).querySelector(${JSON.stringify(part)}).click()`);
+    await sleep(100);
+  }
+
+  async add(name, oneShot = false) {
+    await this.eval(`(() => {
+      document.getElementById("new-name").value = ${JSON.stringify(name)};
+      const form = document.getElementById("new-item");
+      if (${oneShot}) form.requestSubmit(document.getElementById("add-one-shot"));
+      else form.requestSubmit();
+    })()`);
+    await this.until(`document.getElementById("new-name").value === ""`, `adding ${name}`);
+  }
+
+  /** Choose the menu command name. */
+  async menu(name) {
+    await this.click('#menu-button');
+    await this.click(`[data-command="${name}"]`);
+  }
+
+  async command(name) {
+    await this.click('#menu-button');
+    await this.click(`[data-command="${name}"]`);
+    await this.until('document.getElementById("dialog").open', `the ${name} dialog`);
+  }
+
+  /** In the open dialog, fill the fields and press the button labeled choice. */
+  async answer(choice, fields = {}) {
+    await this.until('document.getElementById("dialog").open', 'a dialog');
+    await this.eval(`(() => {
+      const fields = ${JSON.stringify(fields)};
+      for (const [name, value] of Object.entries(fields)) document.querySelector('#dialog-fields input[name="' + name + '"]').value = value;
+      Array.from(document.querySelectorAll('#dialog-actions button')).find((b) => b.textContent === ${JSON.stringify(choice)}).click();
+    })()`);
+    await sleep(100);
+  }
+
+  dialogMessage() {
+    return this.eval('document.getElementById("dialog-message").textContent');
+  }
+
+  async screenshot(path) {
+    const { data } = await this.send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(path, Buffer.from(data, 'base64'));
+  }
+}
+
+try {
+  const config = join(scratch, 'server.properties');
+  writeFileSync(config, 'port=0\nstorage=memory\n');
+  const port = await launch('java', ['-cp', join(libDir, '*'), 'edu.cornell.cs.multilist.server.SharingServer', config, '--local-debug'],
+    /listening on \/127\.0\.0\.1:(\d+)/, 'The server');
+  const origin = `http://127.0.0.1:${port}`;
+  const socketUrl = await launch(chrome, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${join(scratch, 'chrome')}`,
+    '--no-first-run', '--no-default-browser-check', 'about:blank'], /DevTools listening on (ws:\/\/\S+)/, 'Chrome');
+  const browser = await Browser.connect(socketUrl);
+
+  // A keeps private checklists, which survive a reload.
+  const a = await browser.page('Browser A');
+  await a.open(`${origin}/app/`);
+  assert.equal(await a.title(), 'MultiLists');
+  await a.add('Groceries');
+  await a.add('Trip');
+  await a.clickRow('Groceries');
+  assert.equal(await a.title(), 'Groceries');
+  await a.add('Milk');
+  await a.add('Bread', true);
+  await a.clickRow('Milk', 'input[type=checkbox]');
+  assert.deepEqual(await a.rows(), [{ name: 'Milk', done: true }, { name: 'Bread', done: false }]);
+  await a.click('#show-completed');
+  assert.deepEqual(await a.rows(), [{ name: 'Bread', done: false }], 'Completed items are hidden');
+  assert.equal(await a.eval('document.getElementById("show-completed").textContent'), 'Show completed');
+  await a.click('#show-completed');
+  assert.equal((await a.rows()).length, 2);
+  // Sorting is a setting of the list: it shows a check mark, and choosing it again turns it off.
+  await a.menu('sort-name');
+  assert.deepEqual((await a.rows()).map((row) => row.name), ['Bread', 'Milk']);
+  assert.equal(await a.eval('document.querySelector(\'[data-command="sort-name"]\').getAttribute("aria-checked")'), 'true');
+  await a.menu('sort-name');
+  assert.deepEqual((await a.rows()).map((row) => row.name), ['Milk', 'Bread']);
+  assert.equal(await a.eval('document.querySelector(\'[data-command="sort-name"]\').getAttribute("aria-checked")'), 'false');
+  await a.eval('(() => { const note = document.getElementById("note"); note.value = "From the corner store"; note.dispatchEvent(new Event("change")); })()');
+  await a.open(`${origin}/app/`);
+  assert.equal(await a.title(), 'Groceries', 'The position survives a reload');
+  assert.equal(await a.eval('document.getElementById("note").value'), 'From the corner store');
+
+  // Rename in place.
+  await a.clickRow('Bread', '.more');
+  await a.eval('Array.from(document.querySelectorAll(".row-menu button")).find((b) => b.textContent === "Edit").click()');
+  await a.until('document.querySelector("#rows .edit")', 'the name editor');
+  await a.eval('(() => { const edit = document.querySelector("#rows .edit"); edit.value = "Rye bread"; edit.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" })); })()');
+  await a.until('Array.from(document.querySelectorAll("#rows .name")).some((n) => n.textContent === "Rye bread")', 'the rename');
+
+  // Share Groceries, and read its link.
+  await a.command('publish');
+  assert.equal(await a.eval('document.querySelector(\'#dialog-fields input[name="server"]\').value'), origin);
+  await a.answer('Share');
+  await a.until('document.getElementById("dialog").open && document.getElementById("dialog-title").textContent === "Share link"', 'the share link');
+  const link = (await a.dialogMessage()).split('\n').pop();
+  assert.match(link, new RegExp(`^${origin}/multilist/[0-9a-f-]{36}$`));
+  await a.answer('Cancel');
+  // Sharing it again shows its link.
+  await a.command('publish');
+  assert.ok((await a.dialogMessage()).startsWith('This list is already shared.'));
+  assert.equal((await a.dialogMessage()).split('\n').pop(), link);
+  await a.answer('Cancel');
+
+  // B opens the share link, which leads to the app, and adds the checklist.
+  const b = await browser.page('Browser B');
+  await b.open(link);
+  assert.equal(await b.eval('location.pathname + location.hash'), '/app/');
+  await b.answer('Add it');
+  await b.until('document.getElementById("title").textContent === "Groceries"', 'the shared checklist');
+  assert.deepEqual(await b.rows(), [{ name: 'Milk', done: true }, { name: 'Rye bread', done: false }]);
+
+  // B adds and checks off; A syncs and sees both. Then A changes the note, and B syncs.
+  // Adding to a shared list needs the server's sharing key; a debug server takes an empty one.
+  await b.eval(`(() => {
+    document.getElementById("new-name").value = "Eggs";
+    document.getElementById("new-item").requestSubmit();
+  })()`);
+  await b.until('document.getElementById("dialog-title").textContent === "Sharing key"', 'the key prompt');
+  await b.answer('Save', { key: '' });
+  await b.until('document.getElementById("new-name").value === ""', 'adding Eggs');
+  await b.clickRow('Rye bread', 'input[type=checkbox]');
+  await b.menu('sync');
+  await b.until('document.querySelector("#messages span")?.textContent === "Shared lists synced."', 'B\'s sync');
+  await a.menu('sync');
+  await a.until('Array.from(document.querySelectorAll("#rows .name")).some((n) => n.textContent === "Eggs")', 'Eggs in A');
+  const aRows = await a.rows();
+  assert.ok(!aRows.some((row) => row.name === 'Rye bread'), 'The one-shot item was removed when completed');
+  await a.eval('(() => { const note = document.getElementById("note"); note.value = "Shared note"; note.dispatchEvent(new Event("change")); })()');
+  await a.menu('sync');
+  await a.until('document.querySelector("#messages span")?.textContent === "Shared lists synced."', 'A\'s sync');
+  await b.menu('sync');
+  await b.until('document.getElementById("note").value === "Shared note"', 'the note in B');
+
+  // C, at localhost, opens the 127.0.0.1 link that a phone gives: the same server.
+  const c = await browser.page('Browser C');
+  await c.open(`http://localhost:${port}/app/`);
+  await c.command('attach');
+  await c.answer('Open', { link });
+  await c.until('document.getElementById("title").textContent === "Groceries"', 'the list opened at localhost');
+  assert.ok((await c.rows()).some((row) => row.name === 'Eggs'));
+
+  // Up to the root: A has both checklists, and a removal of the shared one asks first.
+  await a.click('#up');
+  assert.deepEqual((await a.rows()).map((row) => row.name), ['Groceries', 'Trip']);
+  await a.screenshot(join(scratch, 'root.png'));
+
+  for (const page of [a, b, c]) assert.deepEqual(page.errors, [], `${page.name} reported errors`);
+  const shots = process.env.MULTILIST_SCREENSHOTS;
+  if (shots) {
+    await a.clickRow('Groceries');
+    await a.screenshot(join(shots, 'groceries.png'));
+    await b.screenshot(join(shots, 'shared.png'));
+  }
+  console.log('The web app kept, published, opened, and synced checklists in two browsers.');
+} finally {
+  for (const child of processes) child.kill();
+  await sleep(300);
+  rmSync(scratch, { recursive: true, force: true });
+}

@@ -61,8 +61,8 @@ object StorageJson {
 
     /** Decode a checklist document, returning its root. */
     fun checklist(json: JsonObject): Item {
-        if (isModel(json)) throw JsonFormatException("Expected a checklist.")
-        if (json.containsKey("sharing")) throw JsonFormatException("An exported checklist has no sharing state.")
+        if (isModel(json)) throw JsonFormatException("Expected a list.")
+        if (json.containsKey("sharing")) throw JsonFormatException("An exported list has no sharing state.")
         return decodeItems(json)[json.str("root")]!!
     }
 
@@ -118,6 +118,7 @@ object StorageJson {
         put("oneShot", item.removeWhenComplete())
         put("completed", item.isComplete())
         put("showCompleted", item.showComplete())
+        item.sortOrder()?.let { put("sort", if (it == SortOrder.ALPHABETIC) "name" else "date") }
         put("children", WireJson.links(item))
         item.storedCompletionIds()?.let { put("completionIds", WireJson.strings(it)) }
     }
@@ -138,6 +139,15 @@ object StorageJson {
             item.setDueDate(if (row.isNull("due")) null else MilliDate(row.long("due")))
             item.setRemoveOnFulfill(row.bool("oneShot"))
             item.setShowComplete(row.bool("showCompleted"))
+            if (row.containsKey("sort")) {
+                item.setSortOrder(
+                    when (row.str("sort")) {
+                        "name" -> SortOrder.ALPHABETIC
+                        "date" -> SortOrder.DUE_DATE
+                        else -> throw JsonFormatException("Unknown sort order.")
+                    },
+                )
+            }
             val completionIds = if (row.containsKey("completionIds")) WireJson.ids(row.arr("completionIds")) else null
             val completed = row.bool("completed")
             if (completionIds != null && completed == completionIds.isEmpty()) {

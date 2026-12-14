@@ -73,6 +73,8 @@ class View internal constructor(
     val publishedLink: String?,
     val selected: Boolean,
     val showCompleted: Boolean,
+    /** How the rows are sorted: "name", "date", or null for the order they were added. */
+    val sort: String?,
     val note: String,
     /** Whether to show the due date controls. */
     val showDue: Boolean,
@@ -183,15 +185,24 @@ class MultiListApp(
             },
         )
     } catch (e: JsonFormatException) {
-        throw IllegalArgumentException("The saved checklists could not be read: " + e.message)
+        throw IllegalArgumentException("The saved lists could not be read: " + e.message)
     } catch (e: kotlinx.serialization.SerializationException) {
-        throw IllegalArgumentException("The saved checklists could not be read.")
+        throw IllegalArgumentException("The saved lists could not be read.")
     }
 
     private val position: Position get() = workspace.position
 
     /** Return the state to save on this device. */
     fun save(): String = workspace.save()
+
+    /** Return where the current item is, as display positions from the root, to restore after a reload. */
+    fun location(): IntArray = position.location()
+
+    /** Show the item at [location], from [location], or as far toward it as the checklists still go. */
+    fun restoreLocation(location: IntArray) {
+        workspace.finishEditing()
+        position.restoreLocation(location)
+    }
 
     /** Return what to show for the current item. */
     fun view(): View {
@@ -227,7 +238,13 @@ class MultiListApp(
         val shared = workspace.isShared(current)
         return View(
             current.isRoot(), if (current.isRoot()) "" else position.topline(current), shared, workspace.publishedLink(),
-            workspace.isSelected(current), current.showComplete(), current.note(),
+            workspace.isSelected(current), current.showComplete(),
+            when (current.sortOrder()) {
+                SortOrder.ALPHABETIC -> "name"
+                SortOrder.DUE_DATE -> "date"
+                null -> null
+            },
+            current.note(),
             current.isRoot() || !current.isComplete() || shared,
             due?.getTimeMillis()?.toDouble(), due?.toString(), firstDue, lastDue, rows.toTypedArray(),
             if (workspace.selectionSize() == 0) null else position.copybufferDesc(),
@@ -304,10 +321,10 @@ class MultiListApp(
     /** Remove the selected items from the current item. */
     fun removeSelected(confirmed: Boolean): Outcome = act { workspace.removeSelected(confirmed) }
 
-    /** Sort the current item's children by name. */
+    /** Show the current item's children sorted by name, or in the order added if they already are. */
     fun sortByName(): Outcome = act { workspace.sort(SortOrder.ALPHABETIC) }
 
-    /** Sort the current item's children by due date. */
+    /** Show the current item's children sorted by due date, or in the order added if they already are. */
     fun sortByDate(): Outcome = act { workspace.sort(SortOrder.DUE_DATE) }
 
     /** Show or hide the current item's completed children. */

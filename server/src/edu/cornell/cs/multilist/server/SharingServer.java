@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -42,6 +43,12 @@ import org.json.JSONObject;
  */
 public final class SharingServer {
 	private static final String ROOT_PATH = "/multilist/";
+	private static final String APP_PATH = "/app/";
+	/** The files of the web app, by path under APP_PATH, read from the resources once. */
+	private static final Map<String, byte[]> APP_FILES = new ConcurrentHashMap<>();
+	/** The web app loads only its own files and talks only to this server. */
+	private static final String APP_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; "
+			+ "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 	private static final int MAX_BODY = 512 * 1024;
 	private static final Limits STANDARD_LIMITS = new Limits(MAX_BODY, 500, 3000, 500, 10_000, 20_000, 60_000);
 	private static final Limits DEBUG_LIMITS = new Limits(2 * 1024 * 1024, 2000, 12_000, 2000, 40_000, 80_000, 240_000);
@@ -64,7 +71,7 @@ public final class SharingServer {
 		// Local debugging needs no publishing key: every client may publish and edit.
 		String token = localDebug ? null : config.secret("publishing.key.file");
 		if (token != null && token.length() < 32) {
-			throw new IllegalArgumentException("The publishing key must have at least 32 random characters.");
+			throw new IllegalArgumentException("The sharing key must have at least 32 random characters.");
 		}
 		PublicationStore store = switch (config.required("storage")) {
 			case "mysql" -> MySqlPublicationStore.fromConfig(config);
@@ -79,7 +86,7 @@ public final class SharingServer {
 		server.setExecutor(Executors.newFixedThreadPool(4));
 		server.start();
 		System.out.println("MultiList sharing server listening on " + server.getAddress());
-		if (localDebug) System.out.println("Local debug: no publishing key is required. Do not expose this server.");
+		if (localDebug) System.out.println("Local debug: no sharing key is required. Do not expose this server.");
 	}
 
 	/**
@@ -103,6 +110,14 @@ public final class SharingServer {
 			String method = exchange.getRequestMethod();
 			if (requestPath.equals("/") || requestPath.equals("/multilist") || requestPath.equals(ROOT_PATH)) {
 				sendStatus(exchange, method);
+				return;
+			}
+			if (requestPath.equals("/app")) {
+				redirect(exchange, APP_PATH);
+				return;
+			}
+			if (requestPath.startsWith(APP_PATH)) {
+				sendAppFile(exchange, method, requestPath.substring(APP_PATH.length()));
 				return;
 			}
 			if (!requestPath.startsWith(ROOT_PATH)) {
@@ -130,6 +145,9 @@ public final class SharingServer {
 						}
 						send(exchange, 200, reply);
 					}
+				} else if (path.length == 1 && method.equals("GET") && openedInBrowser(exchange)) {
+					// A share link opened in a browser opens the web app, which offers to add the checklist.
+					redirect(exchange, APP_PATH + "#open=" + id);
 				} else if (path.length == 1 && method.equals("GET")) {
 					send(exchange, 200, transact(false, view -> fetch(view, id)));
 				} else if (path.length == 2 && path[1].equals("sync") && method.equals("POST")) {
@@ -182,6 +200,69 @@ public final class SharingServer {
 		} else {
 			exchange.sendResponseHeaders(200, message.length);
 			exchange.getResponseBody().write(message);
+		}
+	}
+
+	/** Return whether the request is a browser opening the URL as a page, rather than a client's request. */
+	private static boolean openedInBrowser(HttpExchange exchange) {
+		return "navigate".equals(exchange.getRequestHeaders().getFirst("Sec-Fetch-Mode"))
+				&& "document".equals(exchange.getRequestHeaders().getFirst("Sec-Fetch-Dest"));
+	}
+
+	private static void redirect(HttpExchange exchange, String location) throws IOException {
+		exchange.getResponseHeaders().set("Location", location);
+		exchange.getResponseHeaders().set("Cache-Control", "no-store");
+		exchange.sendResponseHeaders(303, -1);
+	}
+
+	/** Send the web app's file at path, the index page if path is empty. */
+	private static void sendAppFile(HttpExchange exchange, String method, String path) throws IOException {
+		if (!method.equals("GET") && !method.equals("HEAD")) {
+			exchange.getResponseHeaders().set("Allow", "GET, HEAD");
+			exchange.sendResponseHeaders(405, -1);
+			return;
+		}
+		String name = path.isEmpty() ? "index.html" : path;
+		String type = contentType(name);
+		byte[] content = type == null || !name.matches("[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*")
+				? null : appFile(name);
+		if (content == null) {
+			exchange.sendResponseHeaders(404, -1);
+			return;
+		}
+		exchange.getResponseHeaders().set("Content-Type", type);
+		// Revalidate on each visit, so that a new server version's page is used at once.
+		exchange.getResponseHeaders().set("Cache-Control", "no-cache");
+		exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+		exchange.getResponseHeaders().set("Referrer-Policy", "no-referrer");
+		if (name.endsWith(".html")) exchange.getResponseHeaders().set("Content-Security-Policy", APP_POLICY);
+		if (method.equals("HEAD")) {
+			exchange.getResponseHeaders().set("Content-Length", Integer.toString(content.length));
+			exchange.sendResponseHeaders(200, -1);
+		} else {
+			exchange.sendResponseHeaders(200, content.length);
+			exchange.getResponseBody().write(content);
+		}
+	}
+
+	/** Return the content type to serve a web app file as, or null if the server does not serve such files. */
+	private static String contentType(String name) {
+		if (name.endsWith(".html")) return "text/html; charset=utf-8";
+		if (name.endsWith(".js") || name.endsWith(".mjs")) return "text/javascript; charset=utf-8";
+		if (name.endsWith(".css")) return "text/css; charset=utf-8";
+		if (name.endsWith(".svg")) return "image/svg+xml";
+		return null;
+	}
+
+	/** Return the content of the web app's file name, or null if there is none. */
+	private static byte[] appFile(String name) throws IOException {
+		byte[] cached = APP_FILES.get(name);
+		if (cached != null) return cached;
+		try (var stream = SharingServer.class.getResourceAsStream("/web/" + name)) {
+			if (stream == null) return null;
+			byte[] content = stream.readAllBytes();
+			APP_FILES.put(name, content);
+			return content;
 		}
 	}
 
@@ -254,8 +335,8 @@ public final class SharingServer {
 		if (payload.isEmpty()) throw new RequestFailure(404);
 		int count = payload.getJSONArray("items").length();
 		if (count > limits.items) {
-			throw new RequestFailure(413, "This checklist contains " + count + " items. The server allows "
-					+ limits.items + " per checklist.");
+			throw new RequestFailure(413, "This list contains " + count + " items. The server allows "
+					+ limits.items + " per list.");
 		}
 		Snapshot body = Wire.snapshot(payload);
 		if (!id.equals(body.root) || body.items.isEmpty()) throw new RequestFailure(400);
@@ -291,17 +372,17 @@ public final class SharingServer {
 			}
 		}
 		if (!added.get(id).reachableItems().containsAll(added.values())) {
-			throw new RequestFailure(409, "Sync the shared checklists in this checklist before publishing it.");
+			throw new RequestFailure(409, "Sync the shared lists in this list before sharing it.");
 		}
 		if (totals[0] + added.size() > limits.serverItems || totals[1] + linkIds.size() > limits.serverLinks) {
-			throw new RequestFailure(413, "The server has no room for this checklist.");
+			throw new RequestFailure(413, "The server has no room for this list.");
 		}
 		for (Item item : added.values()) graph.create(item, item.id());
 		graph.loadReachable(added.get(id));
 		checkChecklist(graph.scope(id));
 		graph.save();
 		int reachable = added.get(id).reachableItems().size();
-		report[0] = "Published " + id + " " + quoted(added.get(id).name()) + " with " + reachable
+		report[0] = "Shared " + id + " " + quoted(added.get(id).name()) + " with " + reachable
 				+ (reachable == 1 ? " item" : " items") + (reachable == added.size() ? "." : ", " + added.size() + " new.");
 		return snapshot(graph, id);
 	}
@@ -310,14 +391,14 @@ public final class SharingServer {
 	private void checkChecklist(Snapshot scope) throws RequestFailure {
 		Set<Item> items = scope.items.get(scope.root).reachableItems();
 		if (items.size() > limits.items) {
-			throw new RequestFailure(413, "The checklist would have " + items.size() + " items. The server allows "
-					+ limits.items + " per checklist.");
+			throw new RequestFailure(413, "The list would have " + items.size() + " items. The server allows "
+					+ limits.items + " per list.");
 		}
 		if (linkCount(items) > limits.links) {
-			throw new RequestFailure(413, "The checklist exceeds the server's " + limits.links + "-link limit.");
+			throw new RequestFailure(413, "The list exceeds the server's " + limits.links + "-link limit.");
 		}
 		if (checklistBytes(scope) > limits.bytes) {
-			throw new RequestFailure(413, "The checklist exceeds the server's " + limits.bytes + "-byte limit.");
+			throw new RequestFailure(413, "The list exceeds the server's " + limits.bytes + "-byte limit.");
 		}
 	}
 

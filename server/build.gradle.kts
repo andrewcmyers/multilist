@@ -23,6 +23,13 @@ dependencies {
     implementation(libs.json)
 }
 
+// The web app, which the server serves at /app/ from its resources under web/.
+tasks.processResources {
+    from(project(":web").tasks.named("site")) {
+        into("web")
+    }
+}
+
 application {
     mainClass = "edu.cornell.cs.multilist.server.SharingServer"
 }
