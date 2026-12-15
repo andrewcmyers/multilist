@@ -122,3 +122,12 @@ CREATE TABLE IF NOT EXISTS account_sessions (
     KEY sessions_by_user (user_id),
     FOREIGN KEY (user_id) REFERENCES account_users (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
+
+-- Pairing codes, by hash, each of which signs one more device in to its user's account once,
+-- until it expires.
+CREATE TABLE IF NOT EXISTS account_pairings (
+    code_hash CHAR(64) PRIMARY KEY,
+    user_id CHAR(36) NOT NULL,
+    expires_ms BIGINT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES account_users (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;

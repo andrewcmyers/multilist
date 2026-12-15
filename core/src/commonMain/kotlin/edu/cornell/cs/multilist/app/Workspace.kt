@@ -15,6 +15,7 @@ import edu.cornell.cs.multilist.sharing.Account
 import edu.cornell.cs.multilist.sharing.HttpRequest
 import edu.cornell.cs.multilist.sharing.JsonFormatException
 import edu.cornell.cs.multilist.sharing.NotSignedIn
+import edu.cornell.cs.multilist.sharing.Pairing
 import edu.cornell.cs.multilist.sharing.SharingException
 import edu.cornell.cs.multilist.sharing.SharingProtocol
 import edu.cornell.cs.multilist.sharing.SyncCadence
@@ -163,6 +164,22 @@ class Workspace(model: Model, private val sessions: SessionStore) {
         }
     }
 
+    /** A request for a pairing code for the session with the server at [origin], completed by [finish]. */
+    inner class Pair internal constructor(private val origin: String, request: HttpRequest) : Exchange(request, false) {
+        /** The pairing code, once finished. */
+        var pairing: Pairing? = null
+            private set
+
+        override fun apply(status: Int, body: String) {
+            pairing = try {
+                SharingProtocol.pairing(status, body)
+            } catch (e: NotSignedIn) {
+                sessions.removeSession(origin)
+                throw e
+            }
+        }
+    }
+
     /** Ending a session on a server, which this device has already forgotten. Its response does not matter. */
     inner class SignOut internal constructor(request: HttpRequest) : Exchange(request, false) {
         override fun apply(status: Int, body: String) {}
@@ -239,6 +256,24 @@ class Workspace(model: Model, private val sessions: SessionStore) {
     fun confirm(server: String, email: String, code: String): SignIn {
         val origin = SharingProtocol.origin(server)
         return SignIn(origin, SharingProtocol.confirm(origin, email.trim(), code.trim()))
+    }
+
+    /** Sign in to the server at the address [server] with a pairing [code] from a device that is signed in. */
+    @Throws(SharingException::class)
+    fun signInWithCode(server: String, code: String): SignIn {
+        val origin = SharingProtocol.origin(server)
+        return SignIn(origin, SharingProtocol.redeem(origin, code.trim()))
+    }
+
+    /**
+     * Return a request for a pairing code, with which another device signs in to the account
+     * signed in to on the server at the address [server], or null if none is.
+     */
+    @Throws(SharingException::class)
+    fun pair(server: String): Pair? {
+        val origin = SharingProtocol.origin(server)
+        val token = sessions.token(origin) ?: return null
+        return Pair(origin, SharingProtocol.pair(origin, token))
     }
 
     /** Return a request for the account signed in to on the server at the address [server], or null if there is none. */

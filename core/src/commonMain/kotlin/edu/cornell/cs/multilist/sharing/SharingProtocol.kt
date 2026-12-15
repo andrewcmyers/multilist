@@ -28,6 +28,12 @@ class Account(
     @JvmField val used: Long,
 )
 
+/** A pairing code, which signs another device in to an account once, within [minutes]. */
+class Pairing(
+    @JvmField val code: String,
+    @JvmField val minutes: Int,
+)
+
 /** A session on a server: the [token] to send as a bearer token, and the [account] it belongs to. */
 class Session(
     @JvmField val token: String,
@@ -148,6 +154,24 @@ object SharingProtocol {
     @JvmStatic
     fun signOut(origin: String, token: String): HttpRequest =
         HttpRequest("POST", origin + ACCOUNT_PATH + "/signout", token, "{}")
+
+    /** Return a request for a pairing code for the account of the session [token] on the server at [origin]. */
+    @JvmStatic
+    fun pair(origin: String, token: String): HttpRequest =
+        HttpRequest("POST", origin + ACCOUNT_PATH + "/pair", token, "{}")
+
+    /** Return a request that signs in to the server at [origin] with the pairing [code] that another device got. */
+    @JvmStatic
+    fun redeem(origin: String, code: String): HttpRequest = accountRequest(origin, "/redeem",
+        buildJsonObject { put("code", code) })
+
+    /** Return the pairing code in the response to a request for one. */
+    @JvmStatic
+    @Throws(SharingException::class)
+    fun pairing(status: Int, body: String): Pairing = parsing {
+        val response = accountResponse(status, body)
+        Pairing(response.str("code"), response.long("minutes").toInt())
+    }
 
     /** Return a request for the account of the session [token] on the server at [origin]. */
     @JvmStatic

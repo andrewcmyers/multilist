@@ -52,6 +52,15 @@ interface AccountStore {
 	 */
 	User sessionUser(String tokenHash, long now, long notUsedSince) throws IOException, SQLException;
 
+	/** Record a pairing code, by its hash, that signs in as the user userId until expires. */
+	void addPairing(String codeHash, String userId, long expires) throws IOException, SQLException;
+
+	/**
+	 * Remove the pairing code with this hash and return its user's ID, or null if there is no such
+	 * code or it expired before now. Each code is taken at most once. Expired codes are removed.
+	 */
+	String takePairing(String codeHash, long now) throws IOException, SQLException;
+
 	/** End the session with this token hash, if there is one. */
 	void removeSession(String tokenHash) throws IOException, SQLException;
 

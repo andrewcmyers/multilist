@@ -29,6 +29,9 @@ import org.json.JSONObject;
  * to the page that asked for it, so the address is not really confirmed. Signing in returns a
  * session token, a random string that the client keeps and sends as a bearer token; the server
  * keeps only its hash. A session ends when the user signs out, or after a year without use.
+ *
+ * <p>A signed-in device can get a pairing code, which signs another device in to the same account
+ * once, within PAIRING_LIFETIME, so that the password need not be typed there.
  */
 final class Accounts {
 	/** PBKDF2 iterations, as OWASP recommends for HMAC-SHA-256 in 2023. */
@@ -42,6 +45,11 @@ final class Accounts {
 	private static final long THROTTLE_WINDOW = 15 * 60 * 1000L;
 	private static final Pattern EMAIL = Pattern.compile("[^@\\s]+@[^@\\s]+\\.[^@\\s]+");
 	private static final int MIN_PASSWORD = 8, MAX_PASSWORD = 200;
+	private static final long PAIRING_LIFETIME = 10 * 60 * 1000L;
+	/** Pairing codes have 8 characters from these 31, which are hard to mistake for one another: about 40 bits. */
+	private static final String PAIRING_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+	/** Wrong pairing codes allowed in THROTTLE_WINDOW, from anyone, before more are refused. */
+	private static final int MAX_WRONG_CODES = 100;
 	private static final SecureRandom SALTS = new SecureRandom();
 
 	private final AccountStore store;
@@ -51,6 +59,8 @@ final class Accounts {
 	private final String decoy;
 	/** Failed sign-ins by email address: the count and when the first in the window was. */
 	private final Map<String, long[]> failures = new HashMap<>();
+	/** Wrong pairing codes: the count, and when the first in the window was. */
+	private final long[] wrongCodes = new long[2];
 
 	/** Keep users in store, giving each new one initialQuota bytes of space. */
 	Accounts(AccountStore store, long initialQuota) {
@@ -89,6 +99,8 @@ final class Accounts {
 			case "/verify" -> verify(email(body), body.getString("code").trim());
 			case "/signin" -> signIn(email(body), body.getString("password"));
 			case "/signout" -> signOut(authorization);
+			case "/pair" -> pair(authorization);
+			case "/redeem" -> redeem(body.getString("code"));
 			default -> throw new RequestFailure(404);
 		};
 	}
@@ -149,6 +161,48 @@ final class Accounts {
 			failures.remove(email);
 		}
 		return session(user);
+	}
+
+	/** Return a new pairing code for the account whose session the Authorization header carries. */
+	private JSONObject pair(String authorization) throws IOException, SQLException, RequestFailure {
+		User user = user(authorization);
+		if (user == null) throw RequestFailure.signIn("Sign in first.");
+		StringBuilder code = new StringBuilder();
+		for (int i = 0; i < 8; i++) code.append(PAIRING_ALPHABET.charAt(random.nextInt(PAIRING_ALPHABET.length())));
+		long expires = System.currentTimeMillis() + PAIRING_LIFETIME;
+		store.addPairing(pairingHash(code.toString()), user.id(), expires);
+		return new JSONObject().put("code", code.substring(0, 4) + "-" + code.substring(4))
+				.put("minutes", PAIRING_LIFETIME / 60_000);
+	}
+
+	/** Start a session for the account of a pairing code, which then no longer works. */
+	private JSONObject redeem(String entered) throws IOException, SQLException, RequestFailure {
+		long now = System.currentTimeMillis();
+		synchronized (wrongCodes) {
+			if (now - wrongCodes[1] < THROTTLE_WINDOW && wrongCodes[0] >= MAX_WRONG_CODES) {
+				throw new RequestFailure(429, "Too many wrong codes. Try again in a few minutes.");
+			}
+		}
+		// Accept the code in either case, with or without its hyphen or spaces.
+		String code = entered.toUpperCase(Locale.ROOT).replaceAll("[^0-9A-Z]", "");
+		String userId = code.length() == 8 ? store.takePairing(pairingHash(code), now) : null;
+		User user = userId == null ? null : store.userById(userId);
+		if (user == null) {
+			synchronized (wrongCodes) {
+				if (now - wrongCodes[1] >= THROTTLE_WINDOW) {
+					wrongCodes[0] = 0;
+					wrongCodes[1] = now;
+				}
+				wrongCodes[0]++;
+			}
+			throw new RequestFailure(403, "That code is not right, or it has expired or been used. "
+					+ "Get a new one from a device that is signed in.");
+		}
+		return session(user);
+	}
+
+	private static String pairingHash(String code) {
+		return sha256("pair:" + code);
 	}
 
 	/** End the session whose token the Authorization header carries, if there is one. */

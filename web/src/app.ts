@@ -210,14 +210,41 @@ async function signIn(origin: string, reason?: string | null, email = ''): Promi
     { name: 'password', label: 'Password', type: 'password', autocomplete: 'current-password' },
   ], [
     ...(here ? [{ value: 'signup', label: 'Create an account' }] : []),
+    { value: 'code', label: 'Use a code' },
     { value: 'signin', label: 'Sign in', primary: true },
   ]);
   if (!answer) return false;
   if (answer.choice === 'signup') return signUp(origin, answer.values.email);
+  if (answer.choice === 'code') return signInWithCode(origin);
   const result = await account(app.signIn(origin, answer.values.email, answer.values.password));
   if (!result) return signIn(origin, reason, answer.values.email);
   notify(`Signed in as ${result.email}.`);
   return true;
+}
+
+/** Ask for a pairing code from a device signed in to the server at origin, and return whether it signed in. */
+async function signInWithCode(origin: string): Promise<boolean> {
+  for (;;) {
+    const answer = await ask('Sign in with a code', 'On a device that is signed in, choose Account…, then '
+      + 'Sign in on another device, and enter the code it shows.', [
+      { name: 'code', label: 'Code', autocomplete: 'one-time-code' },
+    ], [{ value: 'signin', label: 'Sign in', primary: true }]);
+    if (!answer) return false;
+    const result = await account(app.signInWithCode(origin, answer.values.code));
+    if (result) {
+      notify(`Signed in as ${result.email}.`);
+      return true;
+    }
+  }
+}
+
+/** Show a pairing code that signs another device in to the account signed in to on the server at origin. */
+async function pairDevice(origin: string): Promise<void> {
+  const result = await account(app.pair(origin));
+  if (!result) return;
+  await ask('Sign in on another device', `On the other device, choose Sign in, then Use a code, and enter `
+    + `this code within ${result.minutes ?? 10} minutes. It works once.\n\n${result.code ?? ''}`, [],
+  [{ value: 'done', label: 'Done', primary: true }]);
 }
 
 /** Ask the user for an email address and password for a new account on the server at origin, and return whether they signed in. */
@@ -255,7 +282,14 @@ async function showAccount(): Promise<void> {
   const result = await account(app.account(origin));
   if (!result) return;
   const answer = await ask('Account', `Signed in to ${origin} as ${result.email}. Your shared items use `
-    + `${size(result.used ?? 0)} of your ${size(result.quota ?? 0)}.`, [], [{ value: 'signout', label: 'Sign out' }]);
+    + `${size(result.used ?? 0)} of your ${size(result.quota ?? 0)}.`, [], [
+    { value: 'signout', label: 'Sign out' },
+    { value: 'pair', label: 'Sign in on another device', primary: true },
+  ]);
+  if (answer?.choice === 'pair') {
+    await pairDevice(origin);
+    return;
+  }
   if (answer?.choice !== 'signout') return;
   const ended = app.signOut(origin);
   if (ended.pending) {

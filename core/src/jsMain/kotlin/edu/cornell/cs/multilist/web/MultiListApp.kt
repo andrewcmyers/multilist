@@ -105,8 +105,8 @@ class Pending internal constructor(private val exchange: Workspace.Exchange, pri
 
 /**
  * What an account request found: a [warning] if it failed, and otherwise the account's [email],
- * [quota], and the space [used], in bytes, when it signed in or asked for them, or the
- * confirmation [code] that a sign-up returned.
+ * [quota], and the space [used], in bytes, when it signed in or asked for them; the
+ * confirmation [code] that a sign-up returned; or a pairing [code], which works for [minutes].
  */
 @JsExport
 class AccountResult internal constructor(
@@ -115,6 +115,7 @@ class AccountResult internal constructor(
     val quota: Double?,
     val used: Double?,
     val code: String?,
+    val minutes: Int? = null,
 )
 
 /** An account request in progress. Send [request], then call [finish] with the response, or [abandon]. */
@@ -136,9 +137,10 @@ class AccountPending internal constructor(private val exchange: Workspace.Exchan
             is Workspace.AccountCheck -> exchange.account
             else -> null
         }
+        val pairing = (exchange as? Workspace.Pair)?.pairing
         return AccountResult(
             null, account?.email, account?.quota?.toDouble(), account?.used?.toDouble(),
-            (exchange as? Workspace.SignUp)?.code,
+            (exchange as? Workspace.SignUp)?.code ?: pairing?.code, pairing?.minutes,
         )
     }
 
@@ -418,6 +420,13 @@ class MultiListApp(
     /** Start confirming the sign-up of [email] on the server at [server] with [code], which signs in. */
     fun confirm(server: String, email: String, code: String): AccountStart =
         startAccount { workspace.confirm(server, email, code) }
+
+    /** Start signing in to the server at [server] with a pairing [code] from a device that is signed in. */
+    fun signInWithCode(server: String, code: String): AccountStart =
+        startAccount { workspace.signInWithCode(server, code) }
+
+    /** Start asking for a pairing code that signs another device in to this account; nothing is sent if none is signed in. */
+    fun pair(server: String): AccountStart = startAccount { workspace.pair(server) }
 
     /** Start asking for the account signed in to on the server at [server]; nothing is sent if none is. */
     fun account(server: String): AccountStart = startAccount { workspace.account(server) }

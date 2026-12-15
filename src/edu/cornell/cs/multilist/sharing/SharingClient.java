@@ -92,6 +92,26 @@ public final class SharingClient {
 		}
 	}
 
+	/** Sign in to the server at origin with a pairing code from a device that is signed in, and return the new session. */
+	public static Session redeem(String origin, String code) throws IOException {
+		Response response = send(SharingProtocol.redeem(origin, code.trim()));
+		try {
+			return SharingProtocol.session(response.status, response.body);
+		} catch (SharingException e) {
+			throw new IOException(e.getMessage(), e);
+		}
+	}
+
+	/** Return a pairing code that signs another device in to the account of the session token. */
+	public static Pairing pair(String origin, String token) throws IOException {
+		Response response = send(SharingProtocol.pair(origin, token));
+		try {
+			return SharingProtocol.pairing(response.status, response.body);
+		} catch (SharingException e) {
+			throw failure(e);
+		}
+	}
+
 	/** Return the account of the session token on the server at origin. */
 	public static Account account(String origin, String token) throws IOException {
 		Response response = send(SharingProtocol.account(origin, token));

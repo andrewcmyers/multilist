@@ -586,19 +586,27 @@ public class MainActivity extends Activity {
 		String known = sessionEmail(origin);
 		if (known != null) email.setText(known);
 		EditText password = sharingField("Password", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+		// Let password managers fill in the account.
+		email.setAutofillHints(View.AUTOFILL_HINT_USERNAME, View.AUTOFILL_HINT_EMAIL_ADDRESS);
+		password.setAutofillHints(View.AUTOFILL_HINT_PASSWORD);
+		email.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_YES);
+		password.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_YES);
+		Button create = new Button(this, null, android.R.attr.borderlessButtonStyle);
+		create.setText("Create an account in the browser");
+		create.setOnClickListener(view -> {
+			try {
+				startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SharingProtocol.signUpPage(origin))));
+				Toast.makeText(this, "Create your account in the browser, then sign in here.", Toast.LENGTH_LONG).show();
+			} catch (ActivityNotFoundException e) {
+				warn("Open " + SharingProtocol.signUpPage(origin) + " in a browser to create an account.");
+			}
+		});
 		LinearLayout fields = new LinearLayout(this);
 		fields.setOrientation(LinearLayout.VERTICAL);
-		add(fields, email, password);
+		add(fields, email, password, create);
 		new AlertDialog.Builder(this).setTitle("Sign in").setMessage(reason + "\n\n" + origin)
 				.setView(fields).setNegativeButton(android.R.string.cancel, null)
-				.setNeutralButton("Create account", (dialog, button) -> {
-					try {
-						startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SharingProtocol.signUpPage(origin))));
-						Toast.makeText(this, "Create your account in the browser, then sign in here.", Toast.LENGTH_LONG).show();
-					} catch (ActivityNotFoundException e) {
-						warn("Open " + SharingProtocol.signUpPage(origin) + " in a browser to create an account.");
-					}
-				})
+				.setNeutralButton("Use a code", (dialog, button) -> requestCodeSignIn(origin, after))
 				.setPositiveButton("Sign in", (dialog, button) -> {
 					if (sharingBusy) {
 						warn("Sharing is busy. Try again shortly.");
@@ -612,6 +620,41 @@ public class MainActivity extends Activity {
 						after.run();
 					}, true, true);
 				}).show();
+	}
+
+	/** Ask for a pairing code from a device signed in to the server at origin, sign in with it, and run after. */
+	private void requestCodeSignIn(String origin, Runnable after) {
+		EditText code = sharingField("Code", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+				| InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+		new AlertDialog.Builder(this).setTitle("Sign in with a code")
+				.setMessage("On a device that is signed in, such as the web app, choose Account…, then "
+						+ "Sign in on another device, and enter the code it shows.")
+				.setView(code).setNegativeButton(android.R.string.cancel, null)
+				.setPositiveButton("Sign in", (dialog, button) -> {
+					if (sharingBusy) {
+						warn("Sharing is busy. Try again shortly.");
+						return;
+					}
+					String entered = code.getText().toString();
+					submitSharing(() -> SharingClient.redeem(origin, entered), session -> {
+						saveSession(origin, session);
+						Toast.makeText(this, "Signed in as " + session.account.email + ".", Toast.LENGTH_SHORT).show();
+						after.run();
+					}, true, true);
+				}).show();
+	}
+
+	/** Show a pairing code that signs another device in to the account of the session token with the server at origin. */
+	private void pairDevice(String origin, String token) {
+		if (sharingBusy) {
+			warn("Sharing is busy. Try again shortly.");
+			return;
+		}
+		submitSharing(() -> inSession(origin, () -> SharingClient.pair(origin, token)), pairing ->
+				new AlertDialog.Builder(this).setTitle("Sign in on another device")
+						.setMessage("On the other device, choose Sign in, then Use a code, and enter this code within "
+								+ pairing.minutes + " minutes. It works once.\n\n" + pairing.code)
+						.setPositiveButton(android.R.string.ok, null).show(), true, true);
 	}
 
 	/** Show the account signed in to on the server of the shared lists, offering to sign out; or offer to sign in. */
@@ -637,8 +680,9 @@ public class MainActivity extends Activity {
 				new AlertDialog.Builder(this).setTitle("Account")
 						.setMessage("Signed in to " + server + " as " + account.email + ". Your shared items use "
 								+ size(account.used) + " of your " + size(account.quota) + ".")
-						.setNegativeButton(android.R.string.ok, null)
-						.setPositiveButton("Sign out", (dialog, button) -> signOut(server, token))
+						.setNegativeButton("Sign out", (dialog, button) -> signOut(server, token))
+						.setNeutralButton("Sign in elsewhere", (dialog, button) -> pairDevice(server, token))
+						.setPositiveButton(android.R.string.ok, null)
 						.show(), true, true);
 	}
 

@@ -64,6 +64,19 @@ final class AccountTest {
 		Session second = session(send(SharingProtocol.signIn(origin, email.toUpperCase(java.util.Locale.ROOT), PASSWORD)));
 		assert !second.token.equals(session.token) && second.account.email.equals(lower);
 
+		// A pairing code signs another device in once, in any case and without its hyphen.
+		send(SharingProtocol.pair(origin, "not a session"), 403);
+		Response issued = send(SharingProtocol.pair(origin, session.token));
+		Pairing pairing = SharingProtocol.pairing(issued.status(), issued.body());
+		assert pairing.code.matches("[2-9A-Z]{4}-[2-9A-Z]{4}") && pairing.minutes == 10 : pairing.code;
+		String typed = pairing.code.replace("-", " ").toLowerCase(java.util.Locale.ROOT);
+		Session paired = session(send(SharingProtocol.redeem(origin, typed)));
+		assert paired.account.email.equals(lower) && !paired.token.equals(session.token);
+		failsWith("That code is not right, or it has expired or been used. Get a new one from a device that is signed in.",
+				() -> SharingProtocol.redeem(origin, pairing.code));
+		failsWith("That code is not right, or it has expired or been used. Get a new one from a device that is signed in.",
+				() -> SharingProtocol.redeem(origin, "ABCD-EFGH"));
+
 		// A published list uses its items' and links' space.
 		Item root = new Item(), list = new Item("Flow", root);
 		new Item("Step", list);

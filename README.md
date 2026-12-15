@@ -161,6 +161,13 @@ the page, which means it does not yet confirm that you own the address.
 Signing in gives the app a session token, which it keeps instead of the
 password. A session lasts until you sign out or leave it unused for a year.
 
+To sign in on another device without typing the password, choose
+**Account…** on a device that is signed in, then **Sign in on another
+device** (**Sign in elsewhere** on the phone). It shows a code such as
+`K7Q4-MX2P`. On the other device, choose **Use a code** in the sign-in dialog
+and enter it. A code works once, within ten minutes. The phone's sign-in
+fields also work with password managers.
+
 Each user has a quota, the space in bytes that the items and links they add
 may use: 512 bytes for an item plus its text, and 128 for a link. Text that
 someone else adds to an item counts against the item's creator. A new user

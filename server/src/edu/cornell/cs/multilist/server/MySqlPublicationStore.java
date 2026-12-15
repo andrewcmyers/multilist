@@ -61,7 +61,8 @@ final class MySqlPublicationStore implements PublicationStore {
 			for (String check : List.of("SELECT store_id, last_stamp FROM store_state LIMIT 0",
 					"SELECT stamp FROM store_stamps LIMIT 0", "SELECT owner_id, stamp FROM store_links LIMIT 0",
 					"SELECT owner_id, size_bytes FROM store_items LIMIT 0", "SELECT " + USER_COLUMNS + " FROM account_users LIMIT 0",
-					"SELECT email FROM account_signups LIMIT 0", "SELECT reason FROM store_receipts LIMIT 0", "SELECT token_hash FROM account_sessions LIMIT 0")) {
+					"SELECT email FROM account_signups LIMIT 0", "SELECT reason FROM store_receipts LIMIT 0", "SELECT token_hash FROM account_sessions LIMIT 0",
+					"SELECT code_hash FROM account_pairings LIMIT 0")) {
 				try (PreparedStatement statement = connection.prepareStatement(check)) {
 					statement.executeQuery().close();
 				}
@@ -205,6 +206,29 @@ final class MySqlPublicationStore implements PublicationStore {
 					+ " FROM account_users u JOIN account_sessions s ON s.user_id = u.user_id WHERE s.token_hash = ?",
 					MySqlPublicationStore::user, tokenHash);
 			return users.isEmpty() ? null : users.get(0);
+		}
+	}
+
+	@Override
+	public void addPairing(String codeHash, String userId, long expires) throws SQLException {
+		try (Connection connection = autocommit()) {
+			execute(connection, "INSERT INTO account_pairings (code_hash, user_id, expires_ms) VALUES (?, ?, ?)",
+					codeHash, userId, expires);
+		}
+	}
+
+	@Override
+	public String takePairing(String codeHash, long now) throws SQLException {
+		try (Connection connection = autocommit()) {
+			execute(connection, "DELETE FROM account_pairings WHERE expires_ms < ?", now);
+			List<String> users = query(connection, "SELECT user_id FROM account_pairings WHERE code_hash = ?",
+					r -> r.getString(1), codeHash);
+			if (users.isEmpty()) return null;
+			// Of concurrent requests with the same code, only the one whose delete removes it signs in.
+			try (PreparedStatement delete = connection.prepareStatement("DELETE FROM account_pairings WHERE code_hash = ?")) {
+				bind(delete, new Object[] {codeHash});
+				return delete.executeUpdate() == 1 ? users.get(0) : null;
+			}
 		}
 	}
 

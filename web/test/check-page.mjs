@@ -141,7 +141,8 @@ class Page {
       if (await this.eval(`Boolean(${expression})`)) return;
       await sleep(50);
     }
-    throw new Error(`${this.name}: timed out waiting for ${what}. Messages: ${await this.messages()}`);
+    const dialog = await this.eval('document.getElementById("dialog").open ? document.getElementById("dialog-title").textContent : "none"');
+    throw new Error(`${this.name}: timed out waiting for ${what}. Messages: ${await this.messages()}. Dialog: ${dialog}`);
   }
 
   messages() {
@@ -353,7 +354,20 @@ try {
   await c.open(`http://localhost:${port}/multilist/app/#signup`);
   await c.until('document.getElementById("dialog-title").textContent === "Create an account"', 'the sign-up page');
   await c.answer('Cancel');
-  await c.open(`http://localhost:${port}/multilist/app/`);
+
+  // A gets a pairing code, with which C signs in to A's account without its password.
+  await a.command('account');
+  await a.answer('Sign in on another device');
+  await a.until('document.getElementById("dialog-title").textContent === "Sign in on another device"', 'the pairing code');
+  const pairingCode = (await a.dialogMessage()).split('\n').pop();
+  assert.match(pairingCode, /^[2-9A-Z]{4}-[2-9A-Z]{4}$/);
+  await a.answer('Done');
+  await c.command('account');
+  await c.until('document.getElementById("dialog-title").textContent === "Sign in"', 'the sign-in dialog');
+  await c.answer('Use a code');
+  await c.until('document.getElementById("dialog-title").textContent === "Sign in with a code"', 'the code dialog');
+  await c.answer('Sign in', { code: pairingCode.toLowerCase() });
+  await c.until('document.querySelector("#messages")?.textContent.includes("Signed in as a@example.com.")', 'signing in with the code');
   await c.command('attach');
   await c.answer('Open', { link });
   await c.until('document.getElementById("title").textContent === "Groceries"', 'the list opened at localhost');

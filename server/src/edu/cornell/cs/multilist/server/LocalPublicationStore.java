@@ -61,6 +61,10 @@ final class LocalPublicationStore implements PublicationStore {
 	private final Map<String, String> userIds = new HashMap<>();
 	private final Map<String, Signup> signups = new TreeMap<>();
 	private final Map<String, Session> sessions = new TreeMap<>();
+	/** The pairing codes, by hash: the user and when the code expires. Kept only in memory, since they last minutes. */
+	private final Map<String, Pairing> pairings = new HashMap<>();
+
+	private record Pairing(String user, long expires) {}
 	/** The space each user's live items and links use, by user ID. */
 	private final Map<String, Long> usage = new HashMap<>();
 
@@ -175,6 +179,18 @@ final class LocalPublicationStore implements PublicationStore {
 			saveAccounts();
 		}
 		return users.get(session.user());
+	}
+
+	@Override
+	public synchronized void addPairing(String codeHash, String userId, long expires) {
+		pairings.put(codeHash, new Pairing(userId, expires));
+	}
+
+	@Override
+	public synchronized String takePairing(String codeHash, long now) {
+		pairings.values().removeIf(pairing -> pairing.expires() < now);
+		Pairing pairing = pairings.remove(codeHash);
+		return pairing == null ? null : pairing.user();
 	}
 
 	@Override
