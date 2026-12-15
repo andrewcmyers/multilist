@@ -25,11 +25,24 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 class WorkspaceTest {
-    private class Keys : KeyStore {
-        val keys = HashMap<String, String>()
-        override fun key(origin: String): String? = keys[origin]
-        override fun saveKey(origin: String, key: String) {
-            keys[origin] = key
+    /** Sessions in memory, with one on the test server, whose token is "key", if [signedIn]. */
+    private class Sessions(signedIn: Boolean = true) : SessionStore {
+        val tokens = HashMap<String, String>()
+        val emails = HashMap<String, String>()
+
+        init {
+            if (signedIn) saveSession("https://lists.example", "key", "a@example.com")
+        }
+
+        override fun token(origin: String): String? = tokens[origin]
+        override fun email(origin: String): String? = emails[origin]
+        override fun saveSession(origin: String, token: String, email: String) {
+            tokens[origin] = token
+            emails[origin] = email
+        }
+        override fun removeSession(origin: String) {
+            tokens.remove(origin)
+            emails.remove(origin)
         }
     }
 
@@ -41,7 +54,7 @@ class WorkspaceTest {
     /** Private items are created, renamed in place, checked off, selected, and copied locally. */
     @Test
     fun editPrivateChecklists() {
-        val workspace = Workspace.load(null, Keys())
+        val workspace = Workspace.load(null, Sessions())
         workspace.newItem(false, "Groceries")
         workspace.newItem(false, "Hardware")
         workspace.open(child(workspace, "Groceries"))
@@ -74,14 +87,14 @@ class WorkspaceTest {
         assertEquals("From the market", workspace.position.current().note())
         assertEquals(1765100000000L, workspace.position.current().dueDate()!!.getTimeMillis())
 
-        val restored = Workspace.load(workspace.save(), Keys())
+        val restored = Workspace.load(workspace.save(), Sessions())
         assertEquals(listOf("Groceries", "Hardware"), restored.position.current().orderedKids().map { it.name() })
     }
 
     /** Sorting is a setting of each list on this device: new items follow it, and choosing it again turns it off. */
     @Test
     fun sortAsAView() {
-        val workspace = Workspace.load(null, Keys())
+        val workspace = Workspace.load(null, Sessions())
         workspace.newItem(false, "Fruit")
         workspace.open(child(workspace, "Fruit"))
         workspace.newItem(false, "Pears")
@@ -93,15 +106,15 @@ class WorkspaceTest {
         assertEquals(listOf("Apples", "Figs", "Pears"), shown())
         assertEquals(listOf("Pears", "Apples", "Figs"), workspace.position.current().orderedKids().map { it.name() })
 
-        val restored = Workspace.load(workspace.save(), Keys())
+        val restored = Workspace.load(workspace.save(), Sessions())
         restored.open(child(restored, "Fruit"))
         assertEquals(SortOrder.ALPHABETIC, restored.position.current().sortOrder())
         assertEquals(listOf("Apples", "Figs", "Pears"), restored.position.items().map { it.name() })
 
         // Sharing a sorted list gives the server the order added, so every device starts the same.
-        val publish = restored.publish("$server/", "key")
+        val publish = restored.publish("$server/")
         publish.finish(200, publish.request.body!!)
-        val reader = Workspace.load(null, Keys())
+        val reader = Workspace.load(null, Sessions())
         reader.attach(publish.link).finish(200, publish.request.body)
         assertEquals(listOf("Pears", "Apples", "Figs"), reader.position.items().map { it.name() })
 
@@ -113,7 +126,7 @@ class WorkspaceTest {
     /** A one-shot item disappears from its parents when completed. */
     @Test
     fun completeAOneShotItem() {
-        val workspace = Workspace.load(null, Keys())
+        val workspace = Workspace.load(null, Sessions())
         workspace.newItem(true, "Call the plumber")
         val call = child(workspace, "Call the plumber")
         workspace.tap(call)
@@ -123,7 +136,7 @@ class WorkspaceTest {
     /** An export imports as a copy with new IDs, added or restored. */
     @Test
     fun exportAndImport() {
-        val workspace = Workspace.load(null, Keys())
+        val workspace = Workspace.load(null, Sessions())
         workspace.newItem(false, "Trip")
         val trip = child(workspace, "Trip")
         workspace.open(trip)
@@ -146,41 +159,47 @@ class WorkspaceTest {
     }
 
     /**
-     * Publishing, attaching, shared edits that need a key, and a sync with a rejected edit, with
-     * the server's responses made from the requests.
+     * Publishing, attaching, signing in for shared edits that need it, and a sync with a rejected
+     * edit, with the server's responses made from the requests.
      */
     @Test
     fun shareThroughExchanges() {
-        val authorKeys = Keys()
-        val author = Workspace.load(null, authorKeys)
+        val author = Workspace.load(null, Sessions())
         author.newItem(false, "Trip")
         author.open(child(author, "Trip"))
         author.newItem(false, "Tent")
-        assertFailsWith<SharingException> { author.publish("ftp://lists.example", "key") }
-        val publish = author.publish("$server/", " key ")
+        assertFailsWith<SharingException> { author.publish("ftp://lists.example") }
+        assertFailsWith<SignInRequired> { author.publish("https://other.example") }
+        val publish = author.publish("$server/")
         assertEquals("PUT", publish.request.method)
         assertEquals("key", publish.request.authorization)
         assertFailsWith<Item.Warning>("Only one request at a time.") { author.attach(publish.link) }
         publish.finish(200, publish.request.body!!)
         assertEquals(publish.link, author.publishedLink())
-        assertEquals("key", authorKeys.keys[server])
         val published = publish.request.body
 
-        val reader = Workspace.load(null, Keys())
+        val reader = Workspace.load(null, Sessions(false))
         val attach = reader.attach(publish.link)
         assertEquals("GET", attach.request.method)
         attach.finish(200, published)
         val tent = child(reader, "Tent")
         assertTrue(reader.isShared(tent))
-        assertFailsWith<KeyRequired> { reader.newItem(false, "Lantern") }
+        assertEquals(server, assertFailsWith<SignInRequired> { reader.newItem(false, "Lantern") }.origin)
         assertFailsWith<Item.Warning> { reader.newItem(false, " ") }
-        reader.saveStorageKey("key")
+        assertNull(reader.signedIn(server))
+        val signIn = reader.signIn("$server/", " b@example.com ", "pass word")
+        assertEquals("$server/multilist/account/signin", signIn.request.url)
+        assertEquals("b@example.com", Json.parseToJsonElement(signIn.request.body!!).jsonObject["email"]!!.jsonPrimitive.content)
+        signIn.finish(200, """{"token": "t2", "account": {"email": "b@example.com", "quota": 10240, "used": 0}}""")
+        assertEquals(10240L, signIn.account!!.quota)
+        assertEquals("b@example.com", reader.signedIn(server))
         reader.newItem(false, "Lantern")
         reader.rename(tent, "Big tent")
         assertEquals("Big tent", tent.name())
 
         val run = reader.startSync(true, 0)!!
         val request = run.next()!!
+        assertEquals("t2", request.authorization)
         assertEquals("POST", request.method)
         assertEquals(publish.link + "/sync", request.url)
         val operations = Json.parseToJsonElement(request.body!!).jsonObject["operations"]!!.jsonArray
@@ -210,15 +229,30 @@ class WorkspaceTest {
         assertEquals(listOf("Tent — name: Big tent"), reader.drafts())
         reader.clearDrafts()
         assertTrue(reader.drafts().isEmpty())
+
+        // A server that no longer accepts the session ends it here, so later syncs go without it.
+        reader.tap(child(reader, "Tent"))
+        val expired = reader.startSync(true, 1)!!
+        expired.next()
+        expired.receive(403, """{"message": "Your sign-in has expired. Sign in again.", "signIn": true}""")
+        assertEquals("Your sign-in has ended. Sign in again to add to shared lists.", reader.finishSync(expired).warning(false))
+        assertNull(reader.signedIn(server))
+        assertNull(reader.startSync(true, 2)!!.next()!!.authorization)
+
+        // Signing out forgets the session at once and asks the server to end it.
+        val signOut = author.signOut(server)!!
+        assertEquals("key", signOut.request.authorization)
+        assertNull(author.signedIn(server))
+        assertNull(author.signOut(server))
     }
 
     /** A checklist the server no longer has is dropped, keeping its local copy. */
     @Test
     fun dropAnUnavailableChecklist() {
-        val author = Workspace.load(null, Keys())
+        val author = Workspace.load(null, Sessions())
         author.newItem(false, "Trip")
         author.open(child(author, "Trip"))
-        val publish = author.publish(server, "key")
+        val publish = author.publish(server)
         publish.finish(200, publish.request.body!!)
 
         val run = author.startSync(true, 0)!!
@@ -234,12 +268,12 @@ class WorkspaceTest {
     /** Automatic syncs wait for the cadence and only include checklists in view. */
     @Test
     fun scheduleAutomaticSyncs() {
-        val author = Workspace.load(null, Keys())
+        val author = Workspace.load(null, Sessions())
         author.newItem(false, "Trip")
         author.newItem(false, "Private")
         assertNull(author.automaticSyncDelay(0))
         author.open(child(author, "Trip"))
-        val publish = author.publish(server, "key")
+        val publish = author.publish(server)
         publish.finish(200, publish.request.body!!)
         assertEquals(0L, author.automaticSyncDelay(0))
         val run = author.startSync(false, 1000)!!
@@ -255,11 +289,11 @@ class WorkspaceTest {
     /** A local removal that would discard pending shared edits asks for confirmation. */
     @Test
     fun confirmLosingPendingEdits() {
-        val author = Workspace.load(null, Keys())
+        val author = Workspace.load(null, Sessions())
         author.newItem(false, "Trip")
         author.open(child(author, "Trip"))
         author.newItem(false, "Tent")
-        val publish = author.publish(server, "key")
+        val publish = author.publish(server)
         publish.finish(200, publish.request.body!!)
         author.tap(child(author, "Tent"))
         author.up()

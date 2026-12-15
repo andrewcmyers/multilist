@@ -1,10 +1,8 @@
 package edu.cornell.cs.multilist.sharing;
 
-import edu.cornell.cs.multilist.app.KeyRequired;
-import edu.cornell.cs.multilist.app.KeyStore;
+import edu.cornell.cs.multilist.app.SignInRequired;
 import edu.cornell.cs.multilist.app.Workspace;
 import edu.cornell.cs.multilist.model.Item;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -15,27 +13,20 @@ import java.util.Map;
 final class WorkspaceSyncTest {
 	private WorkspaceSyncTest() {}
 
-	/** Keys saved in memory. */
-	private static final class Keys implements KeyStore {
-		final Map<String, String> keys = new HashMap<>();
-		@Override public String key(String origin) { return keys.get(origin); }
-		@Override public void saveKey(String origin, String key) { keys.put(origin, key); }
-	}
-
-	/** Run the scenario against the server at origin, whose publishing key is key. */
+	/** Run the scenario against the server at origin, signed in with the session token key. */
 	static void run(String origin, String key) throws Exception {
-		Keys authorKeys = new Keys();
-		Workspace author = Workspace.Companion.load(null, authorKeys);
+		Workspace author = Workspace.Companion.load(null, new TestSessions(key, origin));
 		author.newItem(false, "Trip");
 		author.open(child(author, "Trip"));
 		author.newItem(false, "Tent");
 		author.newItem(true, "Stove");
-		Workspace.Publish publication = author.publish(origin + "/", key);
+		Workspace.Publish publication = author.publish(origin + "/");
 		finish(publication);
 		String link = publication.link;
-		assert link.equals(author.publishedLink()) && key.equals(authorKeys.keys.get(origin));
+		assert link.equals(author.publishedLink());
 
-		Workspace reader = Workspace.Companion.load(null, new Keys());
+		TestSessions readerSessions = new TestSessions();
+		Workspace reader = Workspace.Companion.load(null, readerSessions);
 		reader.newItem(false, "Shared");
 		reader.open(child(reader, "Shared"));
 		finish(reader.attach("  " + link + "  "));
@@ -43,15 +34,15 @@ final class WorkspaceSyncTest {
 		assert reader.isShared(child(reader, "Tent"));
 		try {
 			reader.newItem(false, "Lantern");
-			throw new AssertionError("A shared item needs the publishing key.");
-		} catch (KeyRequired expected) {
+			throw new AssertionError("A shared item needs a signed-in user.");
+		} catch (SignInRequired expected) {
 			assert expected.getOrigin().equals(origin);
 		}
-		reader.saveStorageKey(key);
+		readerSessions.saveSession(origin, key, "tester@example.com");
 		reader.newItem(false, "Lantern");
 		assert !reader.tap(child(reader, "Tent"));
 		assert child(reader, "Tent").isComplete();
-		assert reader.storageKey().equals(key);
+		assert reader.sessionToken().equals(key);
 		SyncReport sent = sync(reader);
 		assert sent.warning(true) == null && "Shared lists synced.".equals(sent.notice(true));
 
@@ -80,7 +71,7 @@ final class WorkspaceSyncTest {
 		author.newItem(false, "Gear");
 		author.open(child(author, "Gear"));
 		author.newItem(false, "Rope");
-		Workspace.Publish gear = author.publish(origin + "/", key);
+		Workspace.Publish gear = author.publish(origin + "/");
 		finish(gear);
 		author.up();
 		author.open(child(author, "Trip"));
@@ -99,7 +90,7 @@ final class WorkspaceSyncTest {
 		author.newItem(false, "Food");
 		author.open(child(author, "Food"));
 		author.newItem(false, "Rice");
-		finish(author.publish(origin + "/", key));
+		finish(author.publish(origin + "/"));
 		author.up();
 		author.toggleSelected(child(author, "Food"));
 		author.open(child(author, "Trip"));
@@ -131,25 +122,24 @@ final class WorkspaceSyncTest {
 	 * join them. Then the device disconnects again and shares with another server address.
 	 */
 	static void disconnect(String origin, String key) throws Exception {
-		Workspace device = Workspace.Companion.load(null, new Keys());
+		String elsewhere = origin.replace("127.0.0.1", "localhost");
+		Workspace device = Workspace.Companion.load(null, new TestSessions(key, origin, elsewhere));
 		device.newItem(false, "Pack");
 		device.open(child(device, "Pack"));
 		device.newItem(false, "Boots");
 		device.newItem(true, "Snacks");
 		device.newItem(false, "Map");
-		Workspace.Publish pack = device.publish(origin + "/", key);
+		Workspace.Publish pack = device.publish(origin + "/");
 		finish(pack);
-		Workspace other = Workspace.Companion.load(null, new Keys());
+		Workspace other = Workspace.Companion.load(null, new TestSessions(key, origin));
 		finish(other.attach(pack.link));
-		other.saveStorageKey(key);
 
-		String elsewhere = origin.replace("127.0.0.1", "localhost");
 		assert !elsewhere.equals(origin);
 		device.up();
 		device.newItem(false, "Hike");
 		device.open(child(device, "Hike"));
 		try {
-			device.publish(elsewhere + "/", key);
+			device.publish(elsewhere + "/");
 			throw new AssertionError("A connected device shares with one server.");
 		} catch (Item.Warning expected) {
 			assert expected.getMessage().contains("one sharing server");
@@ -179,7 +169,7 @@ final class WorkspaceSyncTest {
 		sync(other);
 
 		// Sharing again reunites the list with the server's copy and keeps the new items.
-		finish(device.publish(origin + "/", key));
+		finish(device.publish(origin + "/"));
 		assert pack.link.equals(device.publishedLink()) && origin.equals(device.server());
 		assert child(device, "Hiking boots") != null : "The server's copy of an item wins.";
 		assert find(device, "Old boots") == null && find(device, "Snacks") == null;
@@ -197,7 +187,7 @@ final class WorkspaceSyncTest {
 		device.disconnect();
 		device.up();
 		device.open(child(device, "Hike"));
-		finish(device.publish(elsewhere + "/", key));
+		finish(device.publish(elsewhere + "/"));
 		assert elsewhere.equals(device.server());
 		System.out.println("A device disconnected from its server and shared its lists again.");
 	}

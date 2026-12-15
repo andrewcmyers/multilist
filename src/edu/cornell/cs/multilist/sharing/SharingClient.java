@@ -26,6 +26,15 @@ public final class SharingClient {
 		}
 	}
 
+	/** The server did not accept the session: the user must sign in again. */
+	public static final class SignInRequired extends IOException {
+		private static final long serialVersionUID = 1L;
+
+		private SignInRequired(Throwable cause) {
+			super(cause.getMessage(), cause);
+		}
+	}
+
 	/** The status and body of an HTTP response. */
 	public static final class Response {
 		/** The HTTP status. */
@@ -62,14 +71,40 @@ public final class SharingClient {
 		return SharingProtocol.link(origin, id);
 	}
 
-	/** Publish using the server operator's storage credential. */
-	public static Snapshot publish(String link, String credential, Snapshot graph) throws IOException {
-		return snapshot(SharingProtocol.publish(link, credential, graph));
+	/** Publish a checklist in the session token. */
+	public static Snapshot publish(String link, String token, Snapshot graph) throws IOException {
+		return snapshot(SharingProtocol.publish(link, token, graph));
 	}
 
-	/** Give an already-shared item its own published URL without sending its graph. */
-	public static Snapshot publishExisting(String link, String credential) throws IOException {
-		return snapshot(SharingProtocol.publishExisting(link, credential));
+	/** Give an already-shared item its own published URL without sending its graph, in the session token. */
+	public static Snapshot publishExisting(String link, String token) throws IOException {
+		return snapshot(SharingProtocol.publishExisting(link, token));
+	}
+
+	/** Sign in to the server at origin and return the new session. */
+	public static Session signIn(String origin, String email, String password) throws IOException {
+		Response response = send(SharingProtocol.signIn(origin, email.trim(), password));
+		try {
+			return SharingProtocol.session(response.status, response.body);
+		} catch (SharingException e) {
+			// Wrong credentials are not an ended session.
+			throw new IOException(e.getMessage(), e);
+		}
+	}
+
+	/** Return the account of the session token on the server at origin. */
+	public static Account account(String origin, String token) throws IOException {
+		Response response = send(SharingProtocol.account(origin, token));
+		try {
+			return SharingProtocol.account(response.status, response.body);
+		} catch (SharingException e) {
+			throw failure(e);
+		}
+	}
+
+	/** Ask the server at origin to end the session token. */
+	public static void signOut(String origin, String token) throws IOException {
+		send(SharingProtocol.signOut(origin, token));
 	}
 
 	/** Fetch one published graph using its share URL. */
@@ -78,17 +113,17 @@ public final class SharingClient {
 	}
 
 	/** Submit ordered actions and fetch the confirmed snapshot and outcomes. */
-	public static JSONObject sync(String link, List<? extends Action> operations, String storageKey)
+	public static JSONObject sync(String link, List<? extends Action> operations, String token)
 			throws IOException, JSONException {
-		return sync(link, operations, storageKey, null);
+		return sync(link, operations, token, null);
 	}
 
-	/** Submit actions and request a download since the last confirmed cursor. */
-	public static JSONObject sync(String link, List<? extends Action> operations, String storageKey, String cursor)
+	/** Submit actions in the session token, if not null, and request a download since the last confirmed cursor. */
+	public static JSONObject sync(String link, List<? extends Action> operations, String token, String cursor)
 			throws IOException, JSONException {
 		@SuppressWarnings("unchecked")
 		List<Action> actions = (List<Action>) operations;
-		Response response = send(SharingProtocol.sync(link, actions, storageKey, cursor));
+		Response response = send(SharingProtocol.sync(link, actions, token, cursor));
 		try {
 			return new JSONObject(SharingProtocol.response(response.status, response.body).toString());
 		} catch (SharingException e) {
@@ -144,9 +179,13 @@ public final class SharingClient {
 		}
 	}
 
-	/** Return a sharing failure as an IOException, a ChecklistUnavailable if the checklist no longer exists. */
+	/**
+	 * Return a sharing failure as an IOException: a ChecklistUnavailable if the checklist no longer
+	 * exists, or a SignInRequired if the server did not accept the session.
+	 */
 	private static IOException failure(SharingException e) {
 		if (e instanceof edu.cornell.cs.multilist.sharing.ChecklistUnavailable) return new ChecklistUnavailable(e);
+		if (e instanceof NotSignedIn) return new SignInRequired(e);
 		return new IOException(e.getMessage(), e);
 	}
 

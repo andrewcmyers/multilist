@@ -1,0 +1,63 @@
+package edu.cornell.cs.multilist.server;
+
+import java.io.IOException;
+import java.sql.SQLException;
+
+/**
+ * The server's users, their sign-ups in progress, and their sessions. Each method is a small
+ * transaction of its own.
+ */
+interface AccountStore {
+
+	/**
+	 * A user. The email address, which they sign in with, is in lowercase. passwordHash is from
+	 * Accounts.hashPassword. quota is the space, in bytes, that the items and links they add may
+	 * use; 0 means they cannot add any. admin is reserved for later use.
+	 */
+	record User(String id, String email, String passwordHash, long quota, boolean admin, long created) {}
+
+	/**
+	 * A sign-up waiting for its email address to be confirmed: the password chosen, the hash of the
+	 * confirmation code, when the code expires, and how many wrong codes have been entered.
+	 */
+	record Signup(String email, String passwordHash, String codeHash, long expires, int attempts) {}
+
+	/** Return the user with this lowercase email address, or null if there is none. */
+	User userByEmail(String email) throws IOException, SQLException;
+
+	/** Return the user with this ID, or null if there is none. */
+	User userById(String id) throws IOException, SQLException;
+
+	/** Add user and return true, or return false if another user has its email address. */
+	boolean addUser(User user) throws IOException, SQLException;
+
+	/** Set the quota of the user with this email address and return true, or return false if there is none. */
+	boolean setQuota(String email, long quota) throws IOException, SQLException;
+
+	/** Return the sign-up in progress for this email address, or null if there is none. */
+	Signup signup(String email) throws IOException, SQLException;
+
+	/** Add or replace the sign-up for its email address. */
+	void putSignup(Signup signup) throws IOException, SQLException;
+
+	/** Remove the sign-up for this email address, if there is one. */
+	void removeSignup(String email) throws IOException, SQLException;
+
+	/** Start a session for the user userId, identified by the hash of its token, at now. */
+	void addSession(String tokenHash, String userId, long now) throws IOException, SQLException;
+
+	/**
+	 * Return the user of the session with this token hash, recording its use at now, or null if
+	 * there is no such session or it was last used before notUsedSince, in which case it ends.
+	 */
+	User sessionUser(String tokenHash, long now, long notUsedSince) throws IOException, SQLException;
+
+	/** End the session with this token hash, if there is one. */
+	void removeSession(String tokenHash) throws IOException, SQLException;
+
+	/**
+	 * Return the space, in bytes, that the live items and the links that the user userId added
+	 * use, read without locks, outside any transaction.
+	 */
+	long usage(String userId) throws IOException, SQLException;
+}

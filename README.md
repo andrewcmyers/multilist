@@ -69,22 +69,21 @@ Server.command** in Finder or run this command from the repository.
 
 The launcher finds Android Platform-Tools and waits for one Android phone
 over USB. Enable USB debugging and approve the prompt on the phone. The
-launcher forwards the port and shows the address and sharing key to
-enter in MultiList. Leave the terminal open while testing and press Ctrl+C
-to stop the server.
+launcher forwards the port and shows the address to enter in MultiList,
+and the web page where you create an account. Leave the terminal open while
+testing and press Ctrl+C to stop the server.
 
 The first run builds the server with Gradle, which downloads its pinned
-dependencies, and creates a random sharing key. The key and checklist data stay in
-`~/Library/Application Support/MultiLists/sharing/` between runs. To retrieve
-the key from a separate command, use `./server/run.sh --print-sharing-key`.
+dependencies. The accounts and checklist data stay in
+`~/Library/Application Support/MultiLists/sharing/` between runs.
 
 For local Mac or USB debugging, double-click **Start MultiList Debug
 Server.command** or run `./server/run.sh --local-debug`. The server then
-requires no sharing key, so leave the key field empty when sharing. It
-uses the same checklist data. Add `--local-debug` before a configuration file,
-as in `./server/run.sh --local-debug server.properties`, to debug with that
-file's storage, such as MySQL. Its sharing key is then ignored, so never
-use debug mode on a server that others can reach.
+also lets requests without a signed-in user add to lists, although the apps
+still ask you to sign in. It uses the same data. Add `--local-debug` before a
+configuration file, as in `./server/run.sh --local-debug server.properties`,
+to debug with that file's storage, such as MySQL. Never use debug mode on a
+server that others can reach.
 A normal server accepts lists of up to 10,000 items, 60,000 links, and 8 MiB,
 counting everything a list contains, and up to 1,000,000 items in all. Debug
 mode doubles these limits. If a limit is exceeded, the server window shows which
@@ -101,7 +100,7 @@ Open `/multilist/` in a browser to check that requests reach the sharing
 server. It replies with “MultiList sharing server is running.”
 
 On the first device, open a list and pick **Share
-list…**. Enter the server address and sharing key. On the second
+list…**. Enter the server address, and sign in when asked. On the second
 device, open the private list where the shared list should appear,
 pick **Open shared list…**, and paste the copied link. The private
 attachment stays on the device.
@@ -146,8 +145,32 @@ Use **+1** or **+∞** inside a shared list to add an item. Long-press a
 row to edit its name or remove its attachment. Select an item and paste it
 elsewhere in the same shared list to add another attachment. Open the
 item to edit its note or due date. Creating items, adding links, and growing
-text require the sharing key, which you can enter under **Sharing
-key…**. **Review shared edits…** shows rejected edits saved on the device.
+text require a signed-in user with space left; the app asks you to sign in
+when needed, and **Account…** shows your account. **Review shared edits…**
+shows rejected edits saved on the device.
+
+### Users
+
+Anyone with a share link can read the list, check items off, and make edits
+that do not make it larger. Sharing a list and adding to one need an account
+on the server. Create one in the web app: choose **Account…** and then
+**Create an account**, or open `/multilist/app/#signup`, which the phone's
+sign-in dialog opens in the browser. You choose a password and then enter a
+confirmation code. The server cannot send email yet, so it shows the code on
+the page, which means it does not yet confirm that you own the address.
+Signing in gives the app a session token, which it keeps instead of the
+password. A session lasts until you sign out or leave it unused for a year.
+
+Each user has a quota, the space in bytes that the items and links they add
+may use: 512 bytes for an item plus its text, and 128 for a link. Text that
+someone else adds to an item counts against the item's creator. A new user
+gets 100 KB, about 150 items; set `accounts.initial.quota` in the server's
+configuration to change that. The operator sets a user's quota with
+`./server/run.sh --set-quota EMAIL BYTES`, adding the configuration file
+for a configured server. With file storage, stop the server first. Items
+completed and removed as one-shots stop counting; items unlinked from a list
+stay on the server and still count. Items shared before users existed count
+against no one.
 
 A device shares with one server at a time. To switch, choose **Disconnect
 from server…** on the phone, once your edits have synced. The lists stay on
@@ -173,8 +196,7 @@ back identically, and `StorageTest` checks that the saved state converts to
 `state.json` and reads back the same.
 
 Run `./server/run.sh --in-memory` to start a local server with an empty
-checklist store that is discarded when the server exits. The launcher still
-uses its usual sharing key and Java dependency.
+checklist store, and no accounts, that is discarded when the server exits.
 
 ### Web app
 
@@ -201,10 +223,11 @@ Android asks before installing an app from a browser. The local server
 started by `run.sh` offers the newest APK in `build/`.
 
 The page talks only to the server it came from: it can publish there and open
-that server's share links, but not reach other servers. It keeps publishing
-keys in the browser's local storage, where any script running on the page could
-read them; the server sends a Content Security Policy that lets the page run
-only its own scripts. Use a private browser profile on a shared computer.
+that server's share links, but not reach other servers. It keeps its session
+token in the browser's local storage, where any script running on the page could
+read it; the server sends a Content Security Policy that lets the page run
+only its own scripts. Use a private browser profile on a shared computer, and
+sign out when you are done.
 
 ### MySQL storage
 
@@ -218,14 +241,13 @@ mysql --user=admin --password multilist < server/mysql-schema.sql
 Give the server's database user `SELECT`, `INSERT`, `UPDATE`, and `DELETE`
 access to that database. Then describe the server in a properties file,
 starting from [server.properties.example](server/server.properties.example).
-The file holds no secrets. The sharing key (`publishing.key.file`) and the database password each
-go in their own file, readable only by its owner, which the configuration
-names. The server refuses to start if group or others can read them.
+The file holds no secrets. The database password goes in its own file,
+readable only by its owner, which the configuration names. The server refuses
+to start if group or others can read it.
 
 ```sh
 mkdir -p ~/multilist-server && cd ~/multilist-server
 cp /path/to/multilist/server/server.properties.example server.properties
-(umask 077; openssl rand -hex 24 > publishing-key)
 (umask 077; stty -echo; head -n 1 > mysql-password; stty echo)  # type the database password, then Return
 # Edit server.properties: mysql.url, mysql.user, and mysql.jar.
 /path/to/multilist/server/run.sh server.properties
@@ -235,6 +257,19 @@ Relative paths in the file are resolved against its own directory.
 `mysql.jar` names the MySQL Connector/J JAR, which the server loads itself.
 A new database starts empty. Existing publications
 in `state.json` remain accessible with `storage=file`.
+
+A database made before users needs two more columns. With the server stopped,
+apply [the users migration](server/mysql-users-migration.sql) once and then
+the schema again, which adds the account tables:
+
+```sh
+mysql --user=admin --password multilist < server/mysql-users-migration.sql
+mysql --user=admin --password multilist < server/mysql-schema.sql
+```
+
+Servers before users used a sharing key. They no longer read
+`publishing.key.file`, and its file can be deleted. A `state.json` from before
+users reads as it is.
 
 Servers before December 2026 stored each publication as a separate graph,
 and their data is not converted. Start such a server over with an empty

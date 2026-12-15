@@ -4,19 +4,22 @@ set -euo pipefail
 usage() {
     cat <<'EOF'
 Usage: ./server/run.sh [--data-dir DIR] [--local-debug] [--in-memory]
-       ./server/run.sh [--data-dir DIR] --print-sharing-key
        ./server/run.sh [--local-debug] CONFIG_FILE
+       ./server/run.sh [--data-dir DIR | CONFIG_FILE] --set-quota EMAIL BYTES
 
 With no CONFIG_FILE, run locally on port 8765 and connect a USB Android phone
 automatically. Local data is stored in DIR, by default
 ~/Library/Application Support/MultiLists/sharing.
-Use --local-debug to require no sharing key and allow larger lists.
+Use --local-debug to allow larger lists, and adding to lists without signing in.
 Use --in-memory to start empty and discard checklist data when the server exits.
 
 With CONFIG_FILE, run the server described by that properties file, for example
 behind an HTTPS reverse proxy or with MySQL storage. See server/server.properties.example.
-With --local-debug, the configured sharing key is ignored and a USB phone is
-connected as in local mode. Never use it with a server that others can reach.
+With --local-debug, a USB phone is connected as in local mode. Never use it with
+a server that others can reach.
+
+With --set-quota, set the space that a user's lists may use, in bytes, and exit.
+For file storage, stop the server first.
 EOF
 }
 
@@ -88,7 +91,7 @@ data_dir="$HOME/Library/Application Support/MultiLists/sharing"
 config_file=
 local_debug=false
 in_memory=false
-print_key=false
+set_quota=()
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -99,7 +102,11 @@ while [[ $# -gt 0 ]]; do
             ;;
         --local-debug) local_debug=true ;;
         --in-memory) in_memory=true ;;
-        --print-sharing-key|--print-publishing-key) print_key=true ;;
+        --set-quota)
+            [[ $# -ge 3 && $3 =~ ^[0-9]+$ ]] || { usage >&2; exit 2; }
+            set_quota=(--set-quota "$2" "$3")
+            shift 2
+            ;;
         --help|-h) usage; exit 0 ;;
         -*) usage >&2; exit 2 ;;
         *)
@@ -110,18 +117,13 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 [[ "$data_dir" == /* ]] || data_dir="$PWD/$data_dir"
-publishing_key="$data_dir/publishing-key"
 local_setup=true
 if [[ -n "$config_file" ]]; then
-    if $in_memory || $print_key; then usage >&2; exit 2; fi
+    if $in_memory; then usage >&2; exit 2; fi
     [[ -f "$config_file" ]] || fail "No such configuration file: $config_file"
     local_setup=false
 fi
-if $print_key; then
-    [[ -s "$publishing_key" ]] || fail "Start the local server once to create its sharing key."
-    cat "$publishing_key"
-    exit
-fi
+if [[ ${#set_quota[@]} -gt 0 ]] && ($in_memory || $local_debug); then usage >&2; exit 2; fi
 port=8765
 
 command -v java >/dev/null || fail "Install JDK 17 or newer."
@@ -141,20 +143,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 if $local_setup; then
-    if ! $local_debug; then
-        if [[ ! -e "$publishing_key" ]]; then
-            openssl rand -hex 24 > "$stage/publishing-key"
-            ln "$stage/publishing-key" "$publishing_key" 2>/dev/null ||
-                [[ -s "$publishing_key" ]] || fail "Could not save the sharing key."
-        fi
-        [[ -s "$publishing_key" ]] || fail "The sharing key file is empty: $publishing_key"
-        chmod 600 "$publishing_key"
-        publishing_token=$(cat "$publishing_key")
-    fi
     config_file="$stage/server.properties"
     {
         property port "$port"
-        if ! $local_debug; then property publishing.key.file "$publishing_key"; fi
         # Offer the newest Android app built in this checkout, if any, from the web app's menu.
         newest_apk=""
         for apk in "$repo"/build/MultiList-*.apk; do
@@ -168,7 +159,9 @@ if $local_setup; then
             property state.file "$data_dir/state.json"
         fi
     } > "$config_file"
-    if $in_memory; then
+    if [[ ${#set_quota[@]} -gt 0 ]]; then
+        :
+    elif $in_memory; then
         printf 'Server data: in memory (discarded when the server exits).\n'
     else
         printf 'Server data: %s\n' "$data_dir"
@@ -179,6 +172,10 @@ fi
 cp -R "$repo/server/build/install/server/lib" "$stage/lib"
 classpath="$stage/lib/*"
 server_args=("$config_file")
+if [[ ${#set_quota[@]} -gt 0 ]]; then
+    java -cp "$classpath" edu.cornell.cs.multilist.server.SharingServer "${server_args[@]}" "${set_quota[@]}"
+    exit
+fi
 if $local_debug; then server_args+=(--local-debug); fi
 if ! $local_setup && ! $local_debug; then
     java -cp "$classpath" edu.cornell.cs.multilist.server.SharingServer "${server_args[@]}"
@@ -211,12 +208,6 @@ fi
 
 printf 'Phone server address: http://127.0.0.1:%s\n' "$port"
 printf 'Web app: http://127.0.0.1:%s/multilist/app/\n' "$port"
-if $local_debug; then
-    printf 'Sharing key: none (local debug). Leave the key field empty.\n'
-elif [[ -t 1 ]]; then
-    printf 'Sharing key: %s\n' "$publishing_token"
-else
-    printf 'Run ./server/run.sh --print-sharing-key to read the sharing key.\n'
-fi
+printf 'Create an account at http://127.0.0.1:%s/multilist/app/#signup\n' "$port"
 printf 'Leave this window open while testing. Press Ctrl+C to stop.\n'
 wait "$server_pid"

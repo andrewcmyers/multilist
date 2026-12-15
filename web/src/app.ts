@@ -2,11 +2,13 @@
 // this page draws its views, turns input into its actions, keeps its state in this browser, and
 // sends the HTTP requests it asks for.
 
-import { MultiListApp, type Outcome, type Request, type Row, type Started, type View } from './core/multilist-core.mjs';
+import {
+  MultiListApp, type AccountResult, type AccountStart, type Outcome, type Request, type Row, type Started, type View,
+} from './core/multilist-core.mjs';
 
 const STATE = 'multilist.state';
 const UNREADABLE = 'multilist.state.unreadable';
-const KEY_PREFIX = 'multilist.key:';
+const SESSION_PREFIX = 'multilist.session:';
 const LAST_SERVER = 'multilist.lastServer';
 const LOCATION = 'multilist.location';
 
@@ -16,20 +18,38 @@ function element<T extends HTMLElement>(id: string): T {
   return found as T;
 }
 
-const keys = {
-  get: (origin: string): string | null => localStorage.getItem(KEY_PREFIX + origin),
-  set: (origin: string, key: string): void => localStorage.setItem(KEY_PREFIX + origin, key),
+/** The sessions with servers, by origin: each a token and the account's email address, in this browser's storage. */
+const sessions = {
+  read(origin: string): { token: string; email: string } | null {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(SESSION_PREFIX + origin) ?? 'null');
+      if (saved && typeof saved === 'object' && 'token' in saved && 'email' in saved
+          && typeof saved.token === 'string' && typeof saved.email === 'string') return { token: saved.token, email: saved.email };
+    } catch {
+      // No usable session.
+    }
+    return null;
+  },
+  token: (origin: string): string | null => sessions.read(origin)?.token ?? null,
+  email: (origin: string): string | null => sessions.read(origin)?.email ?? null,
+  save: (origin: string, token: string, email: string): void =>
+    localStorage.setItem(SESSION_PREFIX + origin, JSON.stringify({ token, email })),
+  remove: (origin: string): void => localStorage.removeItem(SESSION_PREFIX + origin),
 };
+
+function newApp(saved: string | null): MultiListApp {
+  return new MultiListApp(saved, sessions.token, sessions.email, sessions.save, sessions.remove);
+}
 
 /** Start from the saved state, keeping a copy of state this version cannot read instead of discarding it. */
 function load(): MultiListApp {
   const saved = localStorage.getItem(STATE);
   try {
-    return new MultiListApp(saved, keys.get, keys.set);
+    return newApp(saved);
   } catch (error) {
     if (saved != null) localStorage.setItem(UNREADABLE, saved);
     queueMicrotask(() => warn(`${messageOf(error)} They were set aside, and MultiList started empty.`));
-    return new MultiListApp(null, keys.get, keys.set);
+    return newApp(null);
   }
 }
 
@@ -90,7 +110,7 @@ function notify(text: string): void { show(text, false); }
 
 // Dialogs
 
-interface Field { name: string; label: string; value?: string; type?: string }
+interface Field { name: string; label: string; value?: string; type?: string; autocomplete?: string }
 interface Choice { value: string; label: string; primary?: boolean }
 
 /** Show a dialog, and return the chosen action's value with the fields' values, or null if it was cancelled. */
@@ -118,7 +138,7 @@ function ask(title: string, message: string, fields: Field[], choices: Choice[],
     input.name = field.name;
     input.type = field.type ?? 'text';
     input.value = field.value ?? '';
-    input.autocomplete = 'off';
+    input.autocomplete = (field.autocomplete ?? 'off') as AutoFill;
     label.append(input);
     fieldArea.append(label);
     inputs.push(input);
@@ -148,23 +168,114 @@ async function confirmed(message: string, action: string): Promise<boolean> {
   return (await ask('Are you sure?', message, [], [{ value: 'ok', label: action, primary: true }])) != null;
 }
 
-/** Ask for the publishing key of the server at origin, save it, and return whether one was saved. */
-async function askKey(origin: string | null | undefined, reason: string | null | undefined): Promise<boolean> {
-  const answer = await ask('Sharing key', reason ?? `Enter the sharing key of ${origin ?? 'the server'}.`,
-    [{ name: 'key', label: 'Sharing key', type: 'password' }], [{ value: 'save', label: 'Save', primary: true }]);
-  // A local debug server needs no key, so an empty one is allowed.
+// Accounts
+
+/** Send a started account request, and return what it found, or null after warning if it failed. */
+async function account(started: AccountStart): Promise<AccountResult | null> {
+  if (started.warning) {
+    warn(started.warning);
+    return null;
+  }
+  const pending = started.pending;
+  if (!pending) return null;
+  let result: AccountResult;
+  try {
+    const response = await send(pending.request);
+    result = pending.finish(response.status, response.body);
+  } catch (error) {
+    pending.abandon();
+    warn(messageOf(error));
+    return null;
+  }
+  if (result.warning) {
+    warn(result.warning);
+    return null;
+  }
+  return result;
+}
+
+/** Describe a number of bytes for the user. */
+function size(bytes: number): string {
+  return bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/**
+ * Ask the user to sign in to the server at origin, or to sign up, explaining why with reason, and
+ * return whether they signed in.
+ */
+async function signIn(origin: string, reason?: string | null, email = ''): Promise<boolean> {
+  const here = origin === location.origin;
+  const answer = await ask('Sign in', `${reason ?? 'Sign in to share lists and add to them.'} (${origin})`, [
+    { name: 'email', label: 'Email address', value: email, type: 'email', autocomplete: 'username' },
+    { name: 'password', label: 'Password', type: 'password', autocomplete: 'current-password' },
+  ], [
+    ...(here ? [{ value: 'signup', label: 'Create an account' }] : []),
+    { value: 'signin', label: 'Sign in', primary: true },
+  ]);
   if (!answer) return false;
-  const saved = app.saveKey(answer.values.key.trim());
-  if (saved.warning) warn(saved.warning);
-  return saved.ok;
+  if (answer.choice === 'signup') return signUp(origin, answer.values.email);
+  const result = await account(app.signIn(origin, answer.values.email, answer.values.password));
+  if (!result) return signIn(origin, reason, answer.values.email);
+  notify(`Signed in as ${result.email}.`);
+  return true;
+}
+
+/** Ask the user for an email address and password for a new account on the server at origin, and return whether they signed in. */
+async function signUp(origin: string, email = ''): Promise<boolean> {
+  const answer = await ask('Create an account', `Create an account on ${origin} to share lists.`, [
+    { name: 'email', label: 'Email address', value: email, type: 'email', autocomplete: 'username' },
+    { name: 'password', label: 'Password, at least 8 characters', type: 'password', autocomplete: 'new-password' },
+  ], [{ value: 'signup', label: 'Create account', primary: true }]);
+  if (!answer) return false;
+  const started = await account(app.signUp(origin, answer.values.email, answer.values.password));
+  if (!started) return signUp(origin, answer.values.email);
+  // Until the server sends email, it returns the confirmation code to this page.
+  const shown = started.code == null ? 'Enter the code sent to your email address.'
+    : `This server cannot send email yet, so here is your confirmation code: ${started.code}`;
+  for (;;) {
+    const confirmation = await ask('Confirm your email address', shown, [
+      { name: 'code', label: 'Confirmation code', value: started.code ?? '', autocomplete: 'one-time-code' },
+    ], [{ value: 'confirm', label: 'Confirm', primary: true }]);
+    if (!confirmation) return false;
+    const result = await account(app.confirm(origin, answer.values.email, confirmation.values.code));
+    if (result) {
+      notify(`Welcome! You are signed in as ${result.email}.`);
+      return true;
+    }
+  }
+}
+
+/** Show the account signed in to on this page's server, offering to sign out; or offer to sign in. */
+async function showAccount(): Promise<void> {
+  const origin = location.origin;
+  if (app.signedIn(origin) == null) {
+    await signIn(origin);
+    return;
+  }
+  const result = await account(app.account(origin));
+  if (!result) return;
+  const answer = await ask('Account', `Signed in to ${origin} as ${result.email}. Your shared items use `
+    + `${size(result.used ?? 0)} of your ${size(result.quota ?? 0)}.`, [], [{ value: 'signout', label: 'Sign out' }]);
+  if (answer?.choice !== 'signout') return;
+  const ended = app.signOut(origin);
+  if (ended.pending) {
+    // The session is already forgotten here, so the server's answer does not matter.
+    try {
+      await send(ended.pending.request);
+    } catch {
+      // The server ends unused sessions after a year.
+    }
+    ended.pending.abandon();
+  }
+  notify('Signed out.');
 }
 
 // Actions
 
 /**
- * Run action, which is told whether the user confirmed it. Ask for confirmation or a publishing
- * key when the outcome calls for one and run it again; then save and redraw. Return whether the
- * action happened.
+ * Run action, which is told whether the user confirmed it. Ask for confirmation, or for the user
+ * to sign in, when the outcome calls for one and run it again; then save and redraw. Return
+ * whether the action happened.
  */
 async function perform(action: (confirmed: boolean) => Outcome): Promise<boolean> {
   app.interacted(performance.now());
@@ -175,8 +286,8 @@ async function perform(action: (confirmed: boolean) => Outcome): Promise<boolean
     sure = true;
     outcome = action(sure);
   }
-  if (outcome.keyRequired) {
-    if (!(await askKey(outcome.keyOrigin, outcome.warning))) return false;
+  if (outcome.signInRequired && outcome.signInOrigin) {
+    if (!(await signIn(outcome.signInOrigin, outcome.warning))) return false;
     outcome = action(sure);
   }
   if (outcome.warning) {
@@ -233,6 +344,11 @@ async function complete(started: Started): Promise<boolean> {
     } catch (error) {
       pending.abandon();
       warn(messageOf(error));
+      return false;
+    }
+    if (outcome.signInRequired && outcome.signInOrigin) {
+      // The server ended the session, which is forgotten here.
+      if (await signIn(outcome.signInOrigin, 'Your sign-in has ended. Sign in again, then try again.')) render();
       return false;
     }
     if (outcome.warning) {
@@ -442,10 +558,14 @@ async function publish(): Promise<void> {
   const server = app.publishingServer(localStorage.getItem(LAST_SERVER) ?? location.origin);
   const answer = await ask('Share list', 'Anyone with the link can see and change this list.', [
     { name: 'server', label: 'Server', value: server, type: 'url' },
-    { name: 'key', label: 'Sharing key', value: app.savedKeyFor(server), type: 'password' },
   ], [{ value: 'publish', label: 'Share', primary: true }]);
   if (!answer) return;
-  const started = app.publish(answer.values.server.trim(), answer.values.key.trim());
+  let started = app.publish(answer.values.server.trim());
+  const origin = started.outcome.signInOrigin;
+  if (started.outcome.signInRequired && origin) {
+    if (!(await signIn(origin, 'Sign in to share this list.'))) return;
+    started = app.publish(answer.values.server.trim());
+  }
   if (await complete(started)) {
     localStorage.setItem(LAST_SERVER, answer.values.server.trim());
     if (started.link) await showLink(started.link, 'The list is shared.');
@@ -560,7 +680,7 @@ async function command(name: string): Promise<void> {
     case 'publish': await publish(); break;
     case 'attach': await attach(); break;
     case 'sync': await sync(true); break;
-    case 'key': await askKey(null, 'Enter the sharing key of the server of your shared lists.'); break;
+    case 'account': await showAccount(); break;
     case 'drafts': await reviewDrafts(); break;
     case 'paste': await perform(() => app.paste()); break;
     case 'complete-selected': await perform(() => app.setSelectedCompleted(true)); break;
@@ -667,7 +787,7 @@ function start(): void {
     if (event.key !== STATE || event.newValue == null) return;
     try {
       const here = app.location();
-      app = new MultiListApp(event.newValue, keys.get, keys.set);
+      app = newApp(event.newValue);
       app.restoreLocation(here);
       editing = null;
       render();
@@ -681,6 +801,11 @@ function start(): void {
   app.interacted(performance.now());
   scheduleSync();
   void offerAndroidApp();
+  // The phone app sends people here to create an account.
+  if (location.hash === '#signup') {
+    history.replaceState(null, '', location.pathname);
+    void signUp(location.origin);
+  }
   // A shared link opened in the browser arrives as #open=ITEM: offer to add that checklist.
   const opened = /^#open=([0-9a-f-]{36})$/.exec(location.hash);
   if (opened) {

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "MultiList sync request",
-  "description": "Canonical JSON request body for POST /multilist/{root}/sync. The URL supplies the checklist capability. Creating items, adding links, and growing text also require the publishing key as a bearer token. A sync request can carry up to 512 KiB of JSON.",
+  "description": "Canonical JSON request body for POST /multilist/{root}/sync. The URL supplies the checklist capability. Creating items, adding links, and growing text also require the session token of a signed-in user with space left, as a bearer token. A sync request can carry up to 512 KiB of JSON.",
   "type": "object",
   "required": ["operations"],
   "additionalProperties": false,

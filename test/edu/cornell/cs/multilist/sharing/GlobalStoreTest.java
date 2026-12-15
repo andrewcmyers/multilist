@@ -1,13 +1,10 @@
 package edu.cornell.cs.multilist.sharing;
 
-import edu.cornell.cs.multilist.app.KeyStore;
 import edu.cornell.cs.multilist.app.Workspace;
 import edu.cornell.cs.multilist.model.Item;
 import edu.cornell.cs.multilist.model.Sharing.Checkoff;
 import edu.cornell.cs.multilist.model.Sharing.Snapshot;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -19,13 +16,7 @@ import org.json.JSONObject;
 final class GlobalStoreTest {
 	private GlobalStoreTest() {}
 
-	private static final class Keys implements KeyStore {
-		final Map<String, String> keys = new HashMap<>();
-		@Override public String key(String origin) { return keys.get(origin); }
-		@Override public void saveKey(String origin, String key) { keys.put(origin, key); }
-	}
-
-	/** Run the scenarios against the server at origin, whose publishing key is key. */
+	/** Run the scenarios against the server at origin, signed in with the session token key. */
 	static void run(String origin, String key) throws Exception {
 		publishAroundASharedChecklist(origin, key);
 		completeThroughAnotherLink(origin, key);
@@ -37,13 +28,13 @@ final class GlobalStoreTest {
 
 	/** A private checklist containing a shared one publishes, and edits show through both links. */
 	private static void publishAroundASharedChecklist(String origin, String key) throws Exception {
-		Workspace author = Workspace.Companion.load(null, new Keys());
+		Workspace author = Workspace.Companion.load(null, new TestSessions(key, origin));
 		author.newItem(false, "Gear");
 		Item gear = child(author, "Gear");
 		author.open(gear);
 		author.newItem(false, "Tent");
 		author.newItem(false, "Stakes");
-		Workspace.Publish gearPublication = author.publish(origin, key);
+		Workspace.Publish gearPublication = author.publish(origin);
 		finish(gearPublication);
 		author.up();
 		author.newItem(false, "Trip");
@@ -53,7 +44,7 @@ final class GlobalStoreTest {
 		author.paste();
 		author.clearSelection();
 		author.newItem(false, "Tickets");
-		Workspace.Publish tripPublication = author.publish(origin, key);
+		Workspace.Publish tripPublication = author.publish(origin);
 		finish(tripPublication);
 		assert author.isShared(trip) && child(author, "Gear") == gear;
 
@@ -66,7 +57,7 @@ final class GlobalStoreTest {
 		sync(author);
 		String gearCursor = author.getModel().sharing().publishedRoot(gear).cursor();
 		assert gearCursor != null;
-		Workspace reader = Workspace.Companion.load(null, new Keys());
+		Workspace reader = Workspace.Companion.load(null, new TestSessions(key, origin));
 		finish(reader.attach(tripPublication.link));
 		reader.open(child(reader, "Gear"));
 		reader.tap(child(reader, "Tent"));
@@ -80,12 +71,12 @@ final class GlobalStoreTest {
 
 	/** Completion reaches a parent seen only through another link, and the reply does not reveal that parent. */
 	private static void completeThroughAnotherLink(String origin, String key) throws Exception {
-		Workspace author = Workspace.Companion.load(null, new Keys());
+		Workspace author = Workspace.Companion.load(null, new TestSessions(key, origin));
 		author.newItem(false, "Gear");
 		Item gear = child(author, "Gear");
 		author.open(gear);
 		author.newItem(false, "Tent");
-		Workspace.Publish gearPublication = author.publish(origin, key);
+		Workspace.Publish gearPublication = author.publish(origin);
 		finish(gearPublication);
 		author.up();
 		author.newItem(false, "Trip");
@@ -94,7 +85,7 @@ final class GlobalStoreTest {
 		author.open(trip);
 		author.paste();
 		author.clearSelection();
-		Workspace.Publish tripPublication = author.publish(origin, key);
+		Workspace.Publish tripPublication = author.publish(origin);
 		finish(tripPublication);
 		assert !SharingClient.fetch(tripPublication.link).items.get(trip.id()).isComplete();
 
@@ -109,7 +100,7 @@ final class GlobalStoreTest {
 
 	/** A completed one-shot retires when its child stays reachable through another link, and is announced to the links that saw it. */
 	private static void retireAOneShotWithAChildElsewhere(String origin, String key) throws Exception {
-		Workspace author = Workspace.Companion.load(null, new Keys());
+		Workspace author = Workspace.Companion.load(null, new TestSessions(key, origin));
 		author.newItem(false, "Errands");
 		Item errands = child(author, "Errands");
 		author.open(errands);
@@ -120,7 +111,7 @@ final class GlobalStoreTest {
 		Item stamps = child(author, "Stamps");
 		author.tap(stamps);
 		author.up();
-		Workspace.Publish publication = author.publish(origin, key);
+		Workspace.Publish publication = author.publish(origin);
 		finish(publication);
 		Checkoff early = Checkoff.complete(UUID.randomUUID().toString(), postOffice.id());
 		JSONObject first = SharingClient.sync(publication.link, List.of(early), key);
@@ -141,11 +132,11 @@ final class GlobalStoreTest {
 	 * disconnected shares its copy again, but the server keeps its own copies of those items.
 	 */
 	private static void linkNewItemsUnderStoredOnes(String origin, String key) throws Exception {
-		Workspace author = Workspace.Companion.load(null, new Keys());
+		Workspace author = Workspace.Companion.load(null, new TestSessions(key, origin));
 		author.newItem(false, "Shared");
 		Item shared = child(author, "Shared");
 		author.open(shared);
-		Workspace.Publish publication = author.publish(origin, key);
+		Workspace.Publish publication = author.publish(origin);
 		finish(publication);
 		String root = UUID.randomUUID().toString(), added = UUID.randomUUID().toString();
 		JSONObject body = new JSONObject().put("root", root).put("items", new JSONArray()
@@ -162,19 +153,18 @@ final class GlobalStoreTest {
 
 	/** A list grows to 10,000 items, the regular server's limit, through publishing and syncing, and no further. */
 	private static void shareTheLargestList(String origin, String key) throws Exception {
-		Workspace author = Workspace.Companion.load(null, new Keys());
+		Workspace author = Workspace.Companion.load(null, new TestSessions(key, origin));
 		author.newItem(false, "Library");
 		author.open(child(author, "Library"));
 		for (int i = 1; i < 9_999; i++) author.newItem(false, String.format("Book number %05d", i));
 		long start = System.nanoTime();
-		Workspace.Publish publication = author.publish(origin, key);
+		Workspace.Publish publication = author.publish(origin);
 		int sent = publication.request.body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
 		assert sent < SharingProtocol.MAX_RESPONSE / 4 : sent;
 		finish(publication);
-		Workspace reader = Workspace.Companion.load(null, new Keys());
+		Workspace reader = Workspace.Companion.load(null, new TestSessions(key, origin));
 		finish(reader.attach(publication.link));
 		assert reader.getPosition().current().numKids() == 9_998;
-		reader.saveStorageKey(key);
 		reader.newItem(false, "One more");
 		sync(reader);
 		sync(author);

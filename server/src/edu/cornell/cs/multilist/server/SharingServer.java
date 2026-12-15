@@ -8,6 +8,7 @@ import edu.cornell.cs.multilist.model.Sharing.Action;
 import edu.cornell.cs.multilist.model.Sharing.Checkoff;
 import edu.cornell.cs.multilist.model.Sharing.Snapshot;
 import edu.cornell.cs.multilist.model.SyncEdit;
+import edu.cornell.cs.multilist.server.AccountStore.User;
 import edu.cornell.cs.multilist.server.PublicationStore.View;
 import edu.cornell.cs.multilist.server.StoreRows.EntryRow;
 import edu.cornell.cs.multilist.server.StoreRows.ItemRow;
@@ -23,7 +24,6 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.security.MessageDigest;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -47,6 +47,11 @@ import org.json.JSONObject;
  * A single-process authoritative server for shared checklists. It keeps one global graph of
  * items. An item's ID is the capability to read and edit the item and everything reachable from
  * it: a request names an item in its URL and works on what that item reaches.
+ *
+ * <p>Anyone with an item's ID can read it, check items off, and make edits that use no more
+ * space. Sharing a list and adding to one need a signed-in user, whose quota limits the space
+ * that the items and links they add use. Requests carry the user's session token from
+ * {@link Accounts} as a bearer token.
  */
 public final class SharingServer {
 	private static final String ROOT_PATH = "/multilist/";
@@ -61,6 +66,9 @@ public final class SharingServer {
 			+ "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 	/** The largest sync request, which carries at most MAX_BATCH operations. */
 	private static final int MAX_SYNC_BODY = 512 * 1024;
+	/** Accounts are at ROOT_PATH + "account", which is never an item ID. */
+	private static final String ACCOUNT_PATH = ROOT_PATH + "account";
+	private static final int MAX_ACCOUNT_BODY = 4096;
 	/**
 	 * A list of 10,000 items takes about 4 MB as JSON. A published list must fit in
 	 * SharingProtocol.MAX_RESPONSE, which the clients read, so keep bytes well below it.
@@ -71,8 +79,10 @@ public final class SharingServer {
 			2_000_000, 12_000_000);
 	private static final int MAX_BATCH = 64;
 	private static final int MAX_OPERATIONS_PER_MINUTE = 240;
+	/** The default quota of a new user, in bytes. */
+	private static final long INITIAL_QUOTA = 100 * 1024;
 	private final PublicationStore store;
-	private final byte[] credential;
+	private final Accounts accounts;
 	private final boolean localDebug;
 	private final Limits limits;
 	/** The Android app's APK file, read on each download so it can be replaced, or null if none is offered. */
@@ -80,17 +90,23 @@ public final class SharingServer {
 	private long[] totals;
 	private long totalsCounted;
 
-	/** Start the server on loopback behind an optional HTTPS reverse proxy. */
+	/**
+	 * Start the server on loopback behind an optional HTTPS reverse proxy, or with --set-quota,
+	 * set the quota of the user with an email address, in bytes, and exit. With storage=file, stop
+	 * the server before setting a quota, since a running server keeps the file's state in memory.
+	 */
 	public static void main(String[] args) throws IOException, SQLException {
 		boolean localDebug = args.length == 2 && args[1].equals("--local-debug");
-		if (args.length != 1 && !localDebug) {
-			throw new IllegalArgumentException("Usage: SharingServer CONFIG_FILE [--local-debug]");
+		boolean setQuota = args.length == 4 && args[1].equals("--set-quota");
+		if (args.length != 1 && !localDebug && !setQuota) {
+			throw new IllegalArgumentException(
+					"Usage: SharingServer CONFIG_FILE [--local-debug | --set-quota EMAIL BYTES]");
 		}
 		ServerConfig config = ServerConfig.load(Path.of(args[0]));
-		// Local debugging needs no publishing key: every client may publish and edit.
-		String token = localDebug ? null : config.secret("publishing.key.file");
-		if (token != null && token.length() < 32) {
-			throw new IllegalArgumentException("The sharing key must have at least 32 random characters.");
+		if (config.optional("publishing.key.file") != null) {
+			// On stderr, so that the first line on stdout is still the one that gives the port.
+			System.err.println("publishing.key.file is no longer used: users sign in instead. Remove it from "
+					+ args[0] + ".");
 		}
 		PublicationStore store = switch (config.required("storage")) {
 			case "mysql" -> MySqlPublicationStore.fromConfig(config);
@@ -98,15 +114,25 @@ public final class SharingServer {
 			case "file" -> new LocalPublicationStore(config.path("state.file"));
 			default -> throw new IllegalArgumentException("storage must be file, memory, or mysql.");
 		};
+		if (setQuota) {
+			String email = args[2].trim().toLowerCase(java.util.Locale.ROOT);
+			long quota = Long.parseLong(args[3]);
+			if (quota < 0) throw new IllegalArgumentException("A quota is a number of bytes, 0 or more.");
+			if (!store.setQuota(email, quota)) throw new IllegalArgumentException("No user has the email address " + email + ".");
+			System.out.println("The quota of " + email + " is now " + quota + " bytes.");
+			return;
+		}
+		String quota = config.optional("accounts.initial.quota");
+		long initialQuota = quota == null ? INITIAL_QUOTA : Long.parseLong(quota);
 		Path androidApp = config.optionalPath("android.apk.file");
-		SharingServer state = new SharingServer(store, token, localDebug, androidApp);
+		SharingServer state = new SharingServer(store, localDebug, androidApp, initialQuota);
 		System.setProperty("sun.net.httpserver.maxReqTime", "10");
 		HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", config.port()), 16);
 		server.createContext("/", state::handle);
 		server.setExecutor(Executors.newFixedThreadPool(4));
 		server.start();
 		System.out.println("MultiList sharing server listening on " + server.getAddress());
-		if (localDebug) System.out.println("Local debug: no sharing key is required. Do not expose this server.");
+		if (localDebug) System.out.println("Local debug: anyone may share lists without signing in. Do not expose this server.");
 		if (androidApp != null && !Files.isRegularFile(androidApp)) {
 			System.out.println("The Android app is not offered until this file exists: " + androidApp);
 		}
@@ -119,11 +145,11 @@ public final class SharingServer {
 	private record Limits(int bytes, int items, int links, int nameLength, int noteLength,
 			int serverItems, int serverLinks) {}
 
-	/** Serve checklists using the selected transaction store. */
-	private SharingServer(PublicationStore store, String token, boolean localDebug, Path androidApp) {
+	/** Serve checklists using the selected transaction store, giving new users initialQuota bytes. */
+	private SharingServer(PublicationStore store, boolean localDebug, Path androidApp, long initialQuota) {
 		this.androidApp = androidApp;
 		this.store = store;
-		credential = token == null ? null : ("Bearer " + token).getBytes(StandardCharsets.UTF_8);
+		accounts = new Accounts(store, initialQuota);
 		this.localDebug = localDebug;
 		limits = localDebug ? DEBUG_LIMITS : STANDARD_LIMITS;
 	}
@@ -153,26 +179,32 @@ public final class SharingServer {
 				return;
 			}
 			try {
+				String auth = exchange.getRequestHeaders().getFirst("Authorization");
+				if (requestPath.equals(ACCOUNT_PATH) || requestPath.startsWith(ACCOUNT_PATH + "/")) {
+					JSONObject body = method.equals("POST") ? read(exchange, MAX_ACCOUNT_BODY) : null;
+					send(exchange, 200, accounts.handle(method, requestPath.substring(ACCOUNT_PATH.length()), body, auth));
+					return;
+				}
 				String[] path = requestPath.substring(ROOT_PATH.length()).split("/", -1);
 				String id = Wire.id(path[0]);
-				String auth = exchange.getRequestHeaders().getFirst("Authorization");
 				if (path.length == 1 && method.equals("PUT")) {
-					if (!authorized(auth)) {
-						send(exchange, 403, new JSONObject());
-					} else {
-						JSONObject payload = read(exchange, limits.bytes);
-						String[] published = new String[1];
-						long[] counts = totals();
-						JSONObject reply = store.transact(true, view -> {
-							published[0] = null;
-							return publish(view, id, payload, published, counts);
-						});
-						// Report only after the transaction commits, since a store may retry it.
-						if (published[0] != null) {
-							System.out.println(Instant.now().truncatedTo(ChronoUnit.SECONDS) + " " + published[0]);
-						}
-						send(exchange, 200, reply);
+					User user = accounts.user(auth);
+					if (user == null && !localDebug) throw RequestFailure.signIn("Sign in to share lists.");
+					if (user != null && user.quota() <= 0) {
+						throw new RequestFailure(403, "Your account cannot share lists. Ask the server's operator for space.");
 					}
+					JSONObject payload = read(exchange, limits.bytes);
+					String[] published = new String[1];
+					long[] counts = totals();
+					JSONObject reply = store.transact(true, view -> {
+						published[0] = null;
+						return publish(view, id, payload, published, counts, user);
+					});
+					// Report only after the transaction commits, since a store may retry it.
+					if (published[0] != null) {
+						System.out.println(Instant.now().truncatedTo(ChronoUnit.SECONDS) + " " + published[0]);
+					}
+					send(exchange, 200, reply);
 				} else if (path.length == 1 && method.equals("GET") && openedInBrowser(exchange)) {
 					// A share link opened in a browser opens the web app, which offers to add the checklist.
 					redirect(exchange, APP_PATH + "#open=" + id);
@@ -183,19 +215,21 @@ public final class SharingServer {
 					String cursor = body.has("cursor") ? Wire.id(body.getString("cursor")) : null;
 					if (body.length() != (cursor == null ? 1 : 2)) throw new RequestFailure(400);
 					JSONArray batch = body.getJSONArray("operations");
-					boolean grant = authorized(auth);
+					User user = accounts.user(auth);
 					long[] counts = batch.isEmpty() ? null : totals();
 					// Read before the transaction begins, so that it sees every transaction stamped up to the watermark.
 					long watermark = store.watermark();
 					send(exchange, 200, transact(!batch.isEmpty(),
-							view -> sync(view, id, batch, cursor, grant, watermark, counts)));
+							view -> sync(view, id, batch, cursor, user, watermark, counts)));
 				} else {
 					send(exchange, 404, new JSONObject());
 				}
 			} catch (RequestFailure e) {
 				String detail = e.getMessage();
 				if (localDebug && detail != null) System.out.println(detail);
-				send(exchange, e.status, new JSONObject().put("message", detail));
+				JSONObject reply = new JSONObject().put("message", detail);
+				if (e.signIn) reply.put("signIn", true);
+				send(exchange, e.status, reply);
 			} catch (JSONException e) {
 				send(exchange, 400, new JSONObject());
 			} catch (SQLException e) {
@@ -334,10 +368,9 @@ public final class SharingServer {
 		}
 	}
 
-	/** Compare a provided bearer credential against the configured one. Without one, everything is authorized. */
-	private boolean authorized(String header) {
-		if (credential == null) return localDebug;
-		return header != null && MessageDigest.isEqual(credential, header.getBytes(StandardCharsets.UTF_8));
+	/** Return whether user, or no user if null, may add items and links and enlarge text. */
+	private boolean mayAdd(User user) {
+		return user == null ? localDebug : user.quota() > 0;
 	}
 
 	private static JSONObject read(HttpExchange exchange, int maxBytes) throws IOException, RequestFailure {
@@ -374,7 +407,7 @@ public final class SharingServer {
 
 	/** Return the snapshot of what the item id reaches, recording id as an entry point. */
 	private static JSONObject fetch(View view, String id) throws SQLException, RequestFailure {
-		TransactionGraph graph = new TransactionGraph(view);
+		TransactionGraph graph = new TransactionGraph(view, null);
 		graph.enter(id);
 		Item root = graph.item(id);
 		if (root == null && !graph.visibleRetirement(id, id)) throw new RequestFailure(404);
@@ -392,11 +425,11 @@ public final class SharingServer {
 	 * disconnected are kept. New items that the checklist does not reach, because their parents
 	 * were completed and removed here, are not stored; neither are links to such items. If nothing
 	 * in payload is new, store nothing and return the snapshot of id. When a checklist is stored,
-	 * set report[0] to a line describing it.
+	 * set report[0] to a line describing it. The new items and links use the space of user, if not null.
 	 */
-	private JSONObject publish(View view, String id, JSONObject payload, String[] report, long[] totals)
-			throws SQLException, RequestFailure {
-		TransactionGraph graph = new TransactionGraph(view);
+	private JSONObject publish(View view, String id, JSONObject payload, String[] report, long[] totals, User user)
+			throws IOException, SQLException, RequestFailure {
+		TransactionGraph graph = new TransactionGraph(view, user == null ? null : user.id());
 		graph.enter(id);
 		Item existing = graph.item(id);
 		if (existing == null && graph.visibleRetirement(id, id)) {
@@ -495,6 +528,15 @@ public final class SharingServer {
 		if (totals[0] + added.size() > limits.serverItems || totals[1] + newLinks > limits.serverLinks) {
 			throw new RequestFailure(413, "The server has no room for this list.");
 		}
+		if (user != null) {
+			long bytes = (long) newLinks * StoreRows.LINK_BYTES;
+			for (Item item : added.values()) bytes += StoreRows.itemBytes(item.name(), item.note());
+			Accounts.Space space = new Accounts.Space(store, user);
+			if (!space.use(user.id(), bytes)) {
+				throw new RequestFailure(413, "Sharing this list takes " + kilobytes(bytes) + " of space, and your account has "
+						+ kilobytes(space.left(user.id())) + " left.");
+			}
+		}
 		for (Item item : added.values()) graph.create(item, item.id());
 		graph.loadReachable(root);
 		checkChecklist(graph.scope(id));
@@ -533,6 +575,11 @@ public final class SharingServer {
 		return Wire.snapshot(scope).toString().getBytes(StandardCharsets.UTF_8).length;
 	}
 
+	/** Describe a number of bytes in kilobytes, for the user. */
+	private static String kilobytes(long bytes) {
+		return ((bytes + 1023) / 1024) + " KB";
+	}
+
 	private static <T> List<T> toList(Iterable<T> values) {
 		List<T> list = new ArrayList<>();
 		for (T value : values) list.add(value);
@@ -555,11 +602,11 @@ public final class SharingServer {
 	/**
 	 * Apply batch through the item root and return the outcomes with what root reaches, as a delta
 	 * since cursor when there is one. Every transaction stamped watermark or less committed before
-	 * this one began.
+	 * this one began. The operations are user's, or no user's if null.
 	 */
-	private JSONObject sync(View view, String root, JSONArray batch, String cursor, boolean storageGrant,
-			long watermark, long[] totals) throws SQLException, RequestFailure {
-		TransactionGraph graph = new TransactionGraph(view);
+	private JSONObject sync(View view, String root, JSONArray batch, String cursor, User user,
+			long watermark, long[] totals) throws IOException, SQLException, RequestFailure {
+		TransactionGraph graph = new TransactionGraph(view, user == null ? null : user.id());
 		EntryRow entryPoint = graph.enter(root);
 		Item rootItem = graph.item(root);
 		if (rootItem == null && !graph.visibleRetirement(root, root)) throw new RequestFailure(404);
@@ -586,6 +633,7 @@ public final class SharingServer {
 		if (used + newOperations > MAX_OPERATIONS_PER_MINUTE) throw new RequestFailure(429);
 
 		Snapshot scope = graph.scope(root);
+		Accounts.Space space = new Accounts.Space(store, user);
 		JSONArray outcomes = new JSONArray();
 		for (Action operation : operations) {
 			Receipt receipt = receipts.get(operation.opId());
@@ -608,7 +656,7 @@ public final class SharingServer {
 			} else {
 				Outcome outcome = operation instanceof Checkoff
 						? play(graph, scope, (Checkoff) operation)
-						: edit(graph, scope, (SyncEdit) operation, storageGrant, totals);
+						: edit(graph, scope, (SyncEdit) operation, user, space, totals);
 				status = outcome.status;
 				effects = scopeEffects(outcome.effects, scope, visible, graph);
 				Receipt stored = new Receipt(operation.opId(), root, status, request.toString(),
@@ -669,9 +717,14 @@ public final class SharingServer {
 		}
 	}
 
-	/** Apply an edit after checking that the request's root reaches its target, and the storage grant and limits. */
-	private Outcome edit(TransactionGraph graph, Snapshot scope, SyncEdit action, boolean storageGrant, long[] totals)
-			throws SQLException {
+	/**
+	 * Apply an edit by user, or by no user if null, after checking that the request's root reaches
+	 * its target, that user may add what it adds, and the limits. New items and links use user's
+	 * space; text that grows uses the space of the item's owner.
+	 */
+	private Outcome edit(TransactionGraph graph, Snapshot scope, SyncEdit action, User user, Accounts.Space space,
+			long[] totals) throws IOException, SQLException {
+		boolean storageGrant = mayAdd(user);
 		Item target = action.visibleTarget(scope);
 		if (target == null) {
 			return new Outcome(graph.visibleRetirement(scope.root, action.target()) ? "removed" : "conflict");
@@ -720,6 +773,12 @@ public final class SharingServer {
 			if (added != null && after.size() > limits.items) return new Outcome("forbidden");
 			if (newLink && linkCount(after) >= limits.links) return new Outcome("forbidden");
 			if (checklistBytes(scope) + growth > limits.bytes) return new Outcome("forbidden");
+		}
+		if (action.kind == SyncEdit.Kind.CONTENT) {
+			if (!space.use(graph.ownerOf(target.id()), growth)) return new Outcome("forbidden");
+		} else if (newItem || newLink) {
+			long bytes = (newItem ? StoreRows.itemBytes(action.name, action.note) : 0) + (newLink ? StoreRows.LINK_BYTES : 0);
+			if (!space.use(user == null ? null : user.id(), bytes)) return new Outcome("forbidden");
 		}
 
 		String version = graph.versions.get(target.id());
@@ -873,12 +932,32 @@ public final class SharingServer {
 		}
 	}
 
+	/**
+	 * A request the server refuses, with an HTTP status and a message for the user. signIn means
+	 * that the user must sign in, or sign in again; the response then has status 403 and says so
+	 * in its JSON. (Not 401, after which some HTTP clients drop the body of a POST.)
+	 */
 	static final class RequestFailure extends Exception {
 		final int status;
-		RequestFailure(int status) { this.status = status; }
+		final boolean signIn;
+		RequestFailure(int status) {
+			this.status = status;
+			signIn = false;
+		}
 		RequestFailure(int status, String message) {
 			super(message);
 			this.status = status;
+			signIn = false;
+		}
+		private RequestFailure(String message) {
+			super(message);
+			status = 403;
+			signIn = true;
+		}
+
+		/** A refusal because the request needs a session, and has none that the server accepts. */
+		static RequestFailure signIn(String message) {
+			return new RequestFailure(message);
 		}
 	}
 }

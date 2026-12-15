@@ -2,8 +2,8 @@
 
 package edu.cornell.cs.multilist.web
 
-import edu.cornell.cs.multilist.app.KeyRequired
-import edu.cornell.cs.multilist.app.KeyStore
+import edu.cornell.cs.multilist.app.SessionStore
+import edu.cornell.cs.multilist.app.SignInRequired
 import edu.cornell.cs.multilist.app.Workspace
 import edu.cornell.cs.multilist.model.Item
 import edu.cornell.cs.multilist.model.MilliDate
@@ -27,15 +27,15 @@ class Request internal constructor(request: HttpRequest) {
 
 /**
  * The result of an action. If [warning] is not null, the action did not happen, and [warning]
- * says why. [keyRequired] means the user must enter the publishing key of [keyOrigin] (with
- * [MultiListApp.saveKey]) and try again. [confirm], if not null, asks the user to confirm the
- * action, which then succeeds if repeated with confirmation.
+ * says why. [signInRequired] means the user must sign in to the server at [signInOrigin] and
+ * try again. [confirm], if not null, asks the user to confirm the action, which then succeeds if
+ * repeated with confirmation.
  */
 @JsExport
 class Outcome internal constructor(
     val warning: String?,
-    val keyRequired: Boolean,
-    val keyOrigin: String?,
+    val signInRequired: Boolean,
+    val signInOrigin: String?,
     val confirm: String?,
 ) {
     /** Whether the action happened. */
@@ -103,6 +103,55 @@ class Pending internal constructor(private val exchange: Workspace.Exchange, pri
     }
 }
 
+/**
+ * What an account request found: a [warning] if it failed, and otherwise the account's [email],
+ * [quota], and the space [used], in bytes, when it signed in or asked for them, or the
+ * confirmation [code] that a sign-up returned.
+ */
+@JsExport
+class AccountResult internal constructor(
+    val warning: String?,
+    val email: String?,
+    val quota: Double?,
+    val used: Double?,
+    val code: String?,
+)
+
+/** An account request in progress. Send [request], then call [finish] with the response, or [abandon]. */
+@JsExport
+class AccountPending internal constructor(private val exchange: Workspace.Exchange) {
+    val request: Request = Request(exchange.request)
+
+    /** Apply the response with HTTP status [status] and body [body]. */
+    fun finish(status: Int, body: String): AccountResult {
+        try {
+            exchange.finish(status, body)
+        } catch (e: SharingException) {
+            return AccountResult(e.message, null, null, null, null)
+        } catch (e: Item.Warning) {
+            return AccountResult(e.message, null, null, null, null)
+        }
+        val account = when (exchange) {
+            is Workspace.SignIn -> exchange.account
+            is Workspace.AccountCheck -> exchange.account
+            else -> null
+        }
+        return AccountResult(
+            null, account?.email, account?.quota?.toDouble(), account?.used?.toDouble(),
+            (exchange as? Workspace.SignUp)?.code,
+        )
+    }
+
+    /** Give up on the request, for example because it could not be sent. */
+    fun abandon() {
+        exchange.abandon()
+    }
+}
+
+/** A started account request, or the [warning] that says why it could not start; [pending] is null if there is nothing to send. */
+@JsExport
+class AccountStart internal constructor(val warning: String?, val pending: AccountPending?)
+
 /** A started request, or the reason it could not start. */
 @JsExport
 class Started internal constructor(val outcome: Outcome, val pending: Pending?, val link: String?)
@@ -165,23 +214,28 @@ class ExportFile internal constructor(val name: String, val text: String)
 
 /**
  * The MultiList app for a web page. It starts from [saved], the text of [save] from an earlier
- * visit, or with no checklists if [saved] is null. [getKey] and [setKey] read and save the
- * publishing keys on this device by server origin. The page shows [view] and calls the actions,
+ * visit, or with no checklists if [saved] is null. [getToken], [getEmail], [saveSession], and
+ * [removeSession] keep the sessions on this device by server origin, as SessionStore describes.
+ * The page shows [view] and calls the actions,
  * which name items by ID; it should save the state after each action that succeeds. Throws an
  * Error if [saved] is not valid saved state.
  */
 @JsExport
 class MultiListApp(
     saved: String?,
-    getKey: (origin: String) -> String?,
-    setKey: (origin: String, key: String) -> Unit,
+    getToken: (origin: String) -> String?,
+    getEmail: (origin: String) -> String?,
+    saveSession: (origin: String, token: String, email: String) -> Unit,
+    removeSession: (origin: String) -> Unit,
 ) {
     internal val workspace: Workspace = try {
         Workspace.load(
             saved,
-            object : KeyStore {
-                override fun key(origin: String): String? = getKey(origin)
-                override fun saveKey(origin: String, key: String) = setKey(origin, key)
+            object : SessionStore {
+                override fun token(origin: String): String? = getToken(origin)
+                override fun email(origin: String): String? = getEmail(origin)
+                override fun saveSession(origin: String, token: String, email: String) = saveSession(origin, token, email)
+                override fun removeSession(origin: String) = removeSession(origin)
             },
         )
     } catch (e: JsonFormatException) {
@@ -259,7 +313,7 @@ class MultiListApp(
     internal fun act(action: () -> Unit): Outcome = try {
         action()
         Outcome(null, false, null, null)
-    } catch (e: KeyRequired) {
+    } catch (e: SignInRequired) {
         Outcome(e.message, true, e.origin, null)
     } catch (e: Position.SharedRemovalWarning) {
         Outcome(null, false, null, e.message)
@@ -347,20 +401,43 @@ class MultiListApp(
     /** Return the server address to suggest for publishing, given [last], the last one used, if any. */
     fun publishingServer(last: String?): String = workspace.publishingServer(last)
 
-    /** Return the publishing key saved for the server at [address], or "". */
-    fun savedKeyFor(address: String): String = workspace.savedKeyFor(address)
+    /** Return the email address of the account signed in to on the server at [server], or null if none is. */
+    fun signedIn(server: String): String? = workspace.signedIn(server)
 
-    /** Save [key] as the publishing key for the server of the shared checklists. */
-    fun saveKey(key: String): Outcome = act { workspace.saveStorageKey(key) }
+    /** Start signing in to the server at [server]. */
+    fun signIn(server: String, email: String, password: String): AccountStart =
+        startAccount { workspace.signIn(server, email, password) }
+
+    /** Start signing up on the server at [server]; the result's [AccountResult.code] confirms it with [confirm]. */
+    fun signUp(server: String, email: String, password: String): AccountStart =
+        startAccount { workspace.signUp(server, email, password) }
+
+    /** Start confirming the sign-up of [email] on the server at [server] with [code], which signs in. */
+    fun confirm(server: String, email: String, code: String): AccountStart =
+        startAccount { workspace.confirm(server, email, code) }
+
+    /** Start asking for the account signed in to on the server at [server]; nothing is sent if none is. */
+    fun account(server: String): AccountStart = startAccount { workspace.account(server) }
+
+    /** Sign out of the server at [server] here, and start ending the session there; nothing is sent if there was none. */
+    fun signOut(server: String): AccountStart = startAccount { workspace.signOut(server) }
+
+    private fun startAccount(start: () -> Workspace.Exchange?): AccountStart = try {
+        AccountStart(null, start()?.let { AccountPending(it) })
+    } catch (e: SharingException) {
+        AccountStart(e.message, null)
+    } catch (e: Item.Warning) {
+        AccountStart(e.message, null)
+    }
 
     /**
-     * Publish the current item at [server] with the publishing key [key], or give a shared item its
-     * own link. If it is already published, the result has its [Started.link] and no request.
+     * Publish the current item at [server], or give a shared item its own link. If it is already
+     * published, the result has its [Started.link] and no request.
      */
-    fun publish(server: String, key: String): Started {
+    fun publish(server: String): Started {
         workspace.publishedLink()?.let { return Started(act {}, null, it) }
         var exchange: Workspace.Publish? = null
-        val outcome = act { exchange = workspace.publish(server, key) }
+        val outcome = act { exchange = workspace.publish(server) }
         return Started(outcome, exchange?.let { Pending(it, this) }, exchange?.link)
     }
 

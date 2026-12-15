@@ -5,11 +5,15 @@ import { pathToFileURL } from 'node:url';
 
 const { MultiListApp } = await import(pathToFileURL(process.argv[2]).href);
 
-const keys = new Map();
-const getKey = (origin) => keys.get(origin) ?? null;
-const setKey = (origin, key) => { keys.set(origin, key); };
+const sessions = new Map();
+const store = [
+  (origin) => sessions.get(origin)?.token ?? null,
+  (origin) => sessions.get(origin)?.email ?? null,
+  (origin, token, email) => { sessions.set(origin, { token, email }); },
+  (origin) => { sessions.delete(origin); },
+];
 
-const app = new MultiListApp(null, getKey, setKey);
+const app = new MultiListApp(null, ...store);
 assert.ok(app.view().isRoot);
 assert.ok(app.newItem(false, 'Groceries').ok);
 const groceries = app.view().rows[0];
@@ -31,12 +35,25 @@ assert.ok(!missing.ok && missing.warning.length > 0);
 
 // The state survives a save and a new page load.
 const saved = app.save();
-const reloaded = new MultiListApp(saved, getKey, setKey);
+const reloaded = new MultiListApp(saved, ...store);
 assert.equal(reloaded.view().rows[0].name, 'Groceries');
-assert.throws(() => new MultiListApp('{"format": "other"}', getKey, setKey));
+assert.throws(() => new MultiListApp('{"format": "other"}', ...store));
+
+// Publishing needs a session, which signing in saves.
+const unsigned = app.publish('https://lists.example');
+assert.ok(unsigned.outcome.signInRequired && unsigned.outcome.signInOrigin === 'https://lists.example');
+const signIn = app.signIn('https://lists.example', 'a@example.com', 'a password');
+assert.equal(signIn.pending.request.url, 'https://lists.example/multilist/account/signin');
+const account = signIn.pending.finish(200, JSON.stringify({ token: 'secret', account: { email: 'a@example.com', quota: 10240, used: 0 } }));
+assert.equal(account.warning, null);
+assert.equal(account.quota, 10240);
+assert.equal(app.signedIn('https://lists.example'), 'a@example.com');
+const refused = app.signIn('https://lists.example', 'a@example.com', 'wrong').pending
+  .finish(403, JSON.stringify({ message: 'The email address or password is not right.' }));
+assert.equal(refused.warning, 'The email address or password is not right.');
 
 // Publishing produces a request; the server's reply echoes the published graph.
-const started = app.publish('https://lists.example', 'secret');
+const started = app.publish('https://lists.example');
 assert.ok(started.outcome.ok, started.outcome.warning);
 const request = started.pending.request;
 assert.equal(request.method, 'PUT');
@@ -44,7 +61,6 @@ assert.equal(request.url, started.link);
 assert.equal(request.authorization, 'secret');
 assert.ok(started.pending.finish(200, request.body).ok);
 assert.equal(app.view().publishedLink, started.link);
-assert.equal(keys.get('https://lists.example'), 'secret');
 
 // Editing a shared item queues it; a sync sends it and reports the outcome.
 assert.ok(app.tap(app.view().rows[0].id).ok);
@@ -68,7 +84,7 @@ assert.equal(result.notice, 'Shared lists synced.');
 app.up();
 const file = app.export();
 assert.equal(file.name, 'multilist.mlist');
-const imported = new MultiListApp(null, getKey, setKey).readImport(file.text);
+const imported = new MultiListApp(null, ...store).readImport(file.text);
 assert.ok(imported.outcome.ok && imported.file.isBackup);
 assert.ok(!app.readImport('not json').outcome.ok);
 

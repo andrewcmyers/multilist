@@ -69,10 +69,14 @@ final class TransactionGraph {
 	private final Map<String, ItemRow> retiring = new LinkedHashMap<>();
 	private final Map<String, List<String>> retiringRoots = new HashMap<>();
 	private final List<Receipt> receipts = new ArrayList<>();
+	/** The user whose space the items and links this transaction adds use, or null if none. */
+	private final String owner;
 	private boolean saved;
 
-	TransactionGraph(View view) {
+	/** Read and change the store through view, adding items and links that use the space of owner, if not null. */
+	TransactionGraph(View view, String owner) {
 		this.view = view;
+		this.owner = owner;
 	}
 
 	/** Return the live item id, reading it if necessary, or null if it is retired or absent. */
@@ -334,8 +338,17 @@ final class TransactionGraph {
 		String id = item.id();
 		items.remove(id);
 		versions.remove(id);
-		retiring.put(id, new ItemRow(id, null, null, null, true, null, opId, actionItem, 0));
+		ItemRow row = read.get(id);
+		retiring.put(id, new ItemRow(id, null, null, null, true, null, opId, actionItem,
+				row == null ? owner : row.owner(), 0, 0));
 		retiringRoots.put(id, roots);
+	}
+
+	/** Return the user whose space the live item id uses, or null if none. */
+	String ownerOf(String id) {
+		if (created.contains(id)) return owner;
+		ItemRow row = read.get(id);
+		return row == null ? null : row.owner();
 	}
 
 	/** Return the graph as seen through the item root. */
@@ -365,8 +378,10 @@ final class TransactionGraph {
 		Map<String, Long> newLinkStamps = new HashMap<>();
 		for (Item item : items.values()) {
 			String id = item.id();
+			ItemRow before = read.get(id);
 			ItemRow row = new ItemRow(id, item.name(), item.note(), SyncEdit.dueOf(item), item.removeWhenComplete(),
-					versions.get(id), null, null, stamp);
+					versions.get(id), null, null, before == null ? owner : before.owner(),
+					StoreRows.itemBytes(item.name(), item.note()), stamp);
 			boolean linksChanged = diffLinks(id, item, stamp, changes, newLinkStamps);
 			boolean completionsChanged = diffCompletions(id, completionsOf(item), changes);
 			if (created.contains(id)) {
@@ -448,11 +463,11 @@ final class TransactionGraph {
 					LinkRow before = old.get(link);
 					kept.add(link);
 					if (before == null) {
-						changes.newLinks.add(new LinkRow(link, id, child.id(), position, stamp));
+						changes.newLinks.add(new LinkRow(link, id, child.id(), position, owner, stamp));
 						newLinkStamps.put(link, stamp);
 						changed = true;
 					} else if (before.position() != position || !before.child().equals(child.id())) {
-						changes.movedLinks.add(new LinkRow(link, id, child.id(), position, before.stamp()));
+						changes.movedLinks.add(new LinkRow(link, id, child.id(), position, before.owner(), before.stamp()));
 						changed = true;
 					}
 					position++;

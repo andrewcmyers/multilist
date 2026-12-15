@@ -6,8 +6,9 @@
 # Loopback port. Put an HTTPS reverse proxy in front of the server.
 port=8765
 
-# At least 32 random characters, for example from: openssl rand -hex 24
-publishing.key.file=publishing-key
+# Optional: the space, in bytes, that a new user's lists may use (default 102400). The operator
+# sets a user's quota with: ./server/run.sh CONFIG_FILE --set-quota EMAIL BYTES
+#accounts.initial.quota=102400
 
 # Optional: the Android app's APK, which the web app's menu offers for download. Copy a new
 # build over it to update it; the server reads it on each download.

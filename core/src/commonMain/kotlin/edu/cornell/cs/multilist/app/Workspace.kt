@@ -11,8 +11,10 @@ import edu.cornell.cs.multilist.model.StorageJson
 import edu.cornell.cs.multilist.model.SyncEdit
 import edu.cornell.cs.multilist.model.currentTimeMillis
 import edu.cornell.cs.multilist.model.randomId
+import edu.cornell.cs.multilist.sharing.Account
 import edu.cornell.cs.multilist.sharing.HttpRequest
 import edu.cornell.cs.multilist.sharing.JsonFormatException
+import edu.cornell.cs.multilist.sharing.NotSignedIn
 import edu.cornell.cs.multilist.sharing.SharingException
 import edu.cornell.cs.multilist.sharing.SharingProtocol
 import edu.cornell.cs.multilist.sharing.SyncCadence
@@ -24,17 +26,23 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
-/** The publishing keys saved on this device, by the canonical origin of their server. */
-interface KeyStore {
-    /** Return the key saved for [origin], or null if there is none. */
-    fun key(origin: String): String?
+/** The sessions saved on this device, by the canonical origin of their server. */
+interface SessionStore {
+    /** Return the token of the session saved for [origin], or null if there is none. */
+    fun token(origin: String): String?
 
-    /** Save [key] as the key for [origin]. */
-    fun saveKey(origin: String, key: String)
+    /** Return the email address of the account of the session saved for [origin], or null if there is none. */
+    fun email(origin: String): String?
+
+    /** Save the session [token] of the account [email] for [origin], replacing any other. */
+    fun saveSession(origin: String, token: String, email: String)
+
+    /** Forget the session saved for [origin], if there is one. */
+    fun removeSession(origin: String)
 }
 
-/** An edit needs the publishing key of the server at [origin], and none is saved. */
-class KeyRequired(val origin: String) : Item.Warning("Enter the sharing key for this server.")
+/** An action needs the user to sign in to the server at [origin]. */
+class SignInRequired(val origin: String) : Item.Warning("Sign in to add to shared lists.")
 
 /**
  * What the user can do with their checklists, independent of how they are shown: the editing
@@ -43,11 +51,11 @@ class KeyRequired(val origin: String) : Item.Warning("Enter the sharing key for 
  * [Exchange]s, whose requests the caller sends.
  *
  * Operations that the user cannot perform in the current state throw Item.Warning with a message
- * for the user; KeyRequired, a kind of Warning, means the user must enter a publishing key and
+ * for the user; SignInRequired, a kind of Warning, means the user must sign in to the server and
  * try again. Operations that find the server address or response invalid throw SharingException.
  * Changes to the checklists are not saved: call [save] to get the state to store.
  */
-class Workspace(model: Model, private val keys: KeyStore) {
+class Workspace(model: Model, private val sessions: SessionStore) {
     /** The checklists. */
     var model: Model = model
         private set
@@ -59,14 +67,20 @@ class Workspace(model: Model, private val keys: KeyStore) {
     private val cadence = SyncCadence()
     private var busy = false
 
-    /** A request to the server and what to do with its response. */
+    /**
+     * A request to the server and what to do with its response. Only one request that changes the
+     * checklists, an [exclusive] one, can be in progress at a time.
+     */
     abstract inner class Exchange internal constructor(
         /** The request to send. */
         @JvmField val request: HttpRequest,
+        private val exclusive: Boolean = true,
     ) {
         init {
-            checkIdle()
-            busy = true
+            if (exclusive) {
+                checkIdle()
+                busy = true
+            }
         }
 
         /**
@@ -78,26 +92,80 @@ class Workspace(model: Model, private val keys: KeyStore) {
             try {
                 apply(status, body)
             } finally {
-                busy = false
+                if (exclusive) busy = false
             }
         }
 
         /** Give up on the request, for example because it could not be sent. */
         fun abandon() {
-            busy = false
+            if (exclusive) busy = false
         }
 
         protected abstract fun apply(status: Int, body: String)
     }
 
-    /** Publication of the current checklist at [link], completed by [finish]. */
+    /** Publication of the current checklist at [link], on the server at [origin], completed by [finish]. */
     inner class Publish internal constructor(
         /** The share link of the checklist. */
         @JvmField val link: String,
+        private val origin: String,
         request: HttpRequest,
         private val complete: (Sharing.Snapshot) -> Unit,
     ) : Exchange(request) {
-        override fun apply(status: Int, body: String) = complete(SharingProtocol.snapshot(status, body))
+        override fun apply(status: Int, body: String) {
+            val snapshot = try {
+                SharingProtocol.snapshot(status, body)
+            } catch (e: NotSignedIn) {
+                sessions.removeSession(origin)
+                throw SignInRequired(origin)
+            }
+            complete(snapshot)
+        }
+    }
+
+    /** Signing in to the server at [origin], or confirming a sign-up, which signs in; completed by [finish]. */
+    inner class SignIn internal constructor(private val origin: String, request: HttpRequest) : Exchange(request, false) {
+        /** The account signed in to, once finished. */
+        var account: Account? = null
+            private set
+
+        override fun apply(status: Int, body: String) {
+            val session = SharingProtocol.session(status, body)
+            sessions.saveSession(origin, session.token, session.account.email)
+            account = session.account
+        }
+    }
+
+    /** Signing up on a server, completed by [finish] and then by confirming with [confirm]. */
+    inner class SignUp internal constructor(request: HttpRequest) : Exchange(request, false) {
+        /** The confirmation code, once finished, if the server did not email it instead. */
+        var code: String? = null
+            private set
+
+        override fun apply(status: Int, body: String) {
+            code = SharingProtocol.confirmationCode(status, body)
+        }
+    }
+
+    /** A request for the account of the session with the server at [origin], completed by [finish]. */
+    inner class AccountCheck internal constructor(private val origin: String, request: HttpRequest) : Exchange(request, false) {
+        /** The account, once finished. */
+        var account: Account? = null
+            private set
+
+        override fun apply(status: Int, body: String) {
+            account = try {
+                SharingProtocol.account(status, body)
+            } catch (e: NotSignedIn) {
+                sessions.removeSession(origin)
+                throw e
+            }
+        }
+    }
+
+    /** Ending a session on a server, which this device has already forgotten. Its response does not matter. */
+    inner class SignOut internal constructor(request: HttpRequest) : Exchange(request, false) {
+        override fun apply(status: Int, body: String) {}
     }
 
     /** Attachment of a shared checklist under the current checklist, completed by [finish]. */
@@ -134,27 +202,63 @@ class Workspace(model: Model, private val keys: KeyStore) {
     private fun view(item: Item): Subscription =
         position.sharingView(item) ?: throw Item.Warning("The shared item is no longer available.")
 
-    /** Return the publishing key for the server of the shared checklists, or null if none is saved. */
-    fun storageKey(): String? = sharing().home()?.let { keys.key(it) }
+    /** Return the token of the session with the server of the shared checklists, or null if there is none. */
+    fun sessionToken(): String? = sharing().home()?.let { sessions.token(it) }
 
-    /** Return the publishing key for the server of the shared checklists. */
-    private fun requireKey(): String {
+    /** Return the token of the session with the server of the shared checklists, or throw SignInRequired. */
+    private fun requireSession(): String {
         val home = sharing().home() ?: throw Item.Warning("Open or share a list first.")
-        return keys.key(home) ?: throw KeyRequired(home)
+        return sessions.token(home) ?: throw SignInRequired(home)
     }
 
-    /** Save [key] as the publishing key for the server of the shared checklists. */
-    @Throws(Item.Warning::class)
-    fun saveStorageKey(key: String) {
-        val home = sharing().home() ?: throw Item.Warning("Open or share a list first.")
-        keys.saveKey(home, key)
-    }
-
-    /** Return the publishing key saved for the server at the address [address], or "" if there is none or the address is invalid. */
-    fun savedKeyFor(address: String): String = try {
-        keys.key(SharingProtocol.origin(address)) ?: ""
+    /**
+     * Return the email address of the account signed in to on the server at the address
+     * [server], or null if there is none or the address is invalid.
+     */
+    fun signedIn(server: String): String? = try {
+        val origin = SharingProtocol.origin(server)
+        if (sessions.token(origin) == null) null else sessions.email(origin)
     } catch (e: SharingException) {
-        ""
+        null
+    }
+
+    /** Sign in to the server at the address [server] with [email] and [password]. */
+    @Throws(SharingException::class)
+    fun signIn(server: String, email: String, password: String): SignIn {
+        val origin = SharingProtocol.origin(server)
+        return SignIn(origin, SharingProtocol.signIn(origin, email.trim(), password))
+    }
+
+    /** Start signing up on the server at the address [server]; then confirm with [confirm]. */
+    @Throws(SharingException::class)
+    fun signUp(server: String, email: String, password: String): SignUp =
+        SignUp(SharingProtocol.signUp(SharingProtocol.origin(server), email.trim(), password))
+
+    /** Confirm the sign-up of [email] on the server at the address [server] with [code], and sign in. */
+    @Throws(SharingException::class)
+    fun confirm(server: String, email: String, code: String): SignIn {
+        val origin = SharingProtocol.origin(server)
+        return SignIn(origin, SharingProtocol.confirm(origin, email.trim(), code.trim()))
+    }
+
+    /** Return a request for the account signed in to on the server at the address [server], or null if there is none. */
+    @Throws(SharingException::class)
+    fun account(server: String): AccountCheck? {
+        val origin = SharingProtocol.origin(server)
+        val token = sessions.token(origin) ?: return null
+        return AccountCheck(origin, SharingProtocol.account(origin, token))
+    }
+
+    /**
+     * Sign out of the server at the address [server]: forget the session here, and return a
+     * request that ends it on the server, or null if there was none.
+     */
+    @Throws(SharingException::class)
+    fun signOut(server: String): SignOut? {
+        val origin = SharingProtocol.origin(server)
+        val token = sessions.token(origin) ?: return null
+        sessions.removeSession(origin)
+        return SignOut(SharingProtocol.signOut(origin, token))
     }
 
     // Navigation
@@ -198,7 +302,7 @@ class Workspace(model: Model, private val keys: KeyStore) {
 
     /**
      * Add a new child to the current item, removed when complete if [oneShot]. A shared item needs
-     * [name], which must not be blank, and a publishing key. A private item is named [name], or if
+     * [name], which must not be blank, and a signed-in user. A private item is named [name], or if
      * [name] is null, is left unnamed with an edit started on it.
      */
     @Throws(Item.Warning::class)
@@ -208,7 +312,7 @@ class Workspace(model: Model, private val keys: KeyStore) {
         if (isShared(parent)) {
             val trimmed = name?.trim() ?: ""
             if (trimmed.isEmpty()) throw Item.Warning("Enter a name for the new item.")
-            requireKey()
+            requireSession()
             sharing().queueEdit(
                 view(parent), SyncEdit.create(randomId(), randomId(), parent.id(), randomId(), trimmed, "", null, oneShot),
             )
@@ -237,7 +341,7 @@ class Workspace(model: Model, private val keys: KeyStore) {
         position.finishEditing(name ?: item.name())
     }
 
-    /** Rename [item]: locally, or through the shared queue, which needs a publishing key if the name grows. */
+    /** Rename [item]: locally, or through the shared queue, which needs a signed-in user if the name grows. */
     @Throws(Item.Warning::class)
     fun rename(item: Item, name: String) {
         editText(item, "name", item.name(), name)
@@ -256,7 +360,7 @@ class Workspace(model: Model, private val keys: KeyStore) {
             if (field == "name") position.setName(item, after) else position.setNote(after)
             return
         }
-        if (WireJson.textBytes(after) > WireJson.textBytes(before)) requireKey()
+        if (WireJson.textBytes(after) > WireJson.textBytes(before)) requireSession()
         sharing().queueEdit(view(item), SyncEdit.content(randomId(), item.id(), field, before, after))
     }
 
@@ -312,7 +416,7 @@ class Workspace(model: Model, private val keys: KeyStore) {
         for (child in children) {
             if (!sharing().canLink(subscription, parent, child)) throw Item.Warning(CANNOT_LINK)
         }
-        requireKey()
+        requireSession()
         for (child in children) {
             if (!parent.hasKid(child)) {
                 sharing().queueEdit(subscription, SyncEdit.add(randomId(), parent.id(), child.id(), randomId()))
@@ -439,31 +543,30 @@ class Workspace(model: Model, private val keys: KeyStore) {
 
     /**
      * Publish the current item, which must not already be published. A shared item gets its own
-     * link on its server, which needs a saved publishing key; a private one is published on the
-     * server at [server] with the publishing key [key], which is saved for that server when the
-     * publication succeeds.
+     * link on its server; a private one is published on the server at [server]. Either needs a
+     * signed-in user, or throws SignInRequired.
      */
     @Throws(Item.Warning::class, SharingException::class)
-    fun publish(server: String, key: String): Publish {
+    fun publish(server: String): Publish {
         checkIdle()
         finishEditing()
         val item = position.current()
         if (publishedLink() != null) throw Item.Warning("This list is already shared.")
         if (isShared(item)) {
-            val link = SharingProtocol.link(sharing().home()!!, item.id())
-            return Publish(link, SharingProtocol.publishExisting(link, requireKey())) { snapshot ->
+            val home = sharing().home()!!
+            val link = SharingProtocol.link(home, item.id())
+            return Publish(link, home, SharingProtocol.publishExisting(link, requireSession())) { snapshot ->
                 sharing().open(model.root, link, snapshot)
             }
         }
         if (item === model.root) throw Item.Warning("Open the list you want to share.")
         val site = SharingProtocol.origin(server)
         sharing().checkServer(site)
+        val token = sessions.token(site) ?: throw SignInRequired(site)
         val local = sharing().preparePublish(item)
         val link = SharingProtocol.link(site, item.id())
-        val trimmed = key.trim()
-        return Publish(link, SharingProtocol.publish(link, trimmed, local.snapshot)) { snapshot ->
+        return Publish(link, site, SharingProtocol.publish(link, token, local.snapshot)) { snapshot ->
             sharing().acceptPublication(link, local, snapshot)
-            keys.saveKey(site, trimmed)
         }
     }
 
@@ -479,7 +582,7 @@ class Workspace(model: Model, private val keys: KeyStore) {
         val view = if (isShared(parent)) view(parent) else null
         val link = SharingProtocol.canonicalLink(input)
         sharing().checkServer(SharingProtocol.originOfLink(link))
-        if (view != null) requireKey()
+        if (view != null) requireSession()
         return Attach(link, parent, view, SharingProtocol.fetch(link))
     }
 
@@ -516,12 +619,16 @@ class Workspace(model: Model, private val keys: KeyStore) {
         }
         cadence.attempted(now)
         busy = true
-        return SyncRun(requests, storageKey())
+        return SyncRun(requests, sessionToken())
     }
 
-    /** Apply the results of [run], from [startSync], and keep the view on an item that still exists. */
+    /**
+     * Apply the results of [run], from [startSync], and keep the view on an item that still exists.
+     * If the server did not accept the session, forget it, so that later syncs go without one.
+     */
     fun finishSync(run: SyncRun): SyncReport {
         busy = false
+        if (run.signedOut) sharing().home()?.let { sessions.removeSession(it) }
         val report = run.finish(sharing(), model.root)
         if (report.changed) position.reconcileSharedChanges()
         return report
@@ -564,10 +671,10 @@ class Workspace(model: Model, private val keys: KeyStore) {
 
         /** Return a workspace for the state saved by [save], or for a new, empty model if [saved] is null. */
         @Throws(JsonFormatException::class)
-        fun load(saved: String?, keys: KeyStore): Workspace {
-            if (saved == null) return Workspace(Model(Item()), keys)
+        fun load(saved: String?, sessions: SessionStore): Workspace {
+            if (saved == null) return Workspace(Model(Item()), sessions)
             val json = Json.parseToJsonElement(saved) as? JsonObject ?: throw JsonFormatException("Expected a JSON object.")
-            return Workspace(StorageJson.model(json), keys)
+            return Workspace(StorageJson.model(json), sessions)
         }
     }
 }

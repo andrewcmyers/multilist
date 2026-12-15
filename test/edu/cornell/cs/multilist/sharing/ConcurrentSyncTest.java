@@ -60,7 +60,8 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 	private static MySqlConnector mysqlConnector;
 	private final Path state;
 	private final boolean mysql;
-	private final String key = id();
+	/** The session token of the test's user, who signs up when the server first starts. */
+	private String key;
 	private final List<CompletionRetry> retries = new ArrayList<>();
 	private String separatelyPublished, separatelyPublishedTask;
 	private String origin;
@@ -163,6 +164,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 			WorkspaceSyncTest.run(origin, key);
 			WorkspaceSyncTest.disconnect(origin, key);
 			GlobalStoreTest.run(origin, key);
+			AccountTest.run(origin);
 			if (mysql) concurrentAliasWrites();
 			concurrentWritersAndReader();
 			interrupted = checkOldCursor();
@@ -170,6 +172,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 			stopServer(server);
 		}
 		retryAfterRestart(interrupted);
+		AccountTest.quotas(Files.createTempDirectory("multilist-quotas"));
 	}
 
 	/** Check browser and HEAD requests that name no checklist. */
@@ -391,12 +394,10 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 
 	private Process startServer() throws Exception {
 		Path dir = Files.createTempDirectory("multilist-server");
-		Path keyFile = dir.resolve("publishing-key");
-		ServerConfig.writeSecret(keyFile, key);
 		Path apk = dir.resolve("MultiList.apk");
 		Files.writeString(apk, ANDROID_APP);
 		ServerConfig config = (mysql ? mysqlConfig : ServerConfig.empty())
-				.with("port", "0").with("publishing.key.file", keyFile.toString())
+				.with("port", "0").with("accounts.initial.quota", "1000000000")
 				.with("android.apk.file", apk.toString());
 		if (mysql) config = config.with("storage", "mysql");
 		else if (state == null) config = config.with("storage", "memory");
@@ -424,6 +425,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 		drain.setDaemon(true);
 		drain.start();
 		origin = "http://127.0.0.1:" + line.substring(line.lastIndexOf(':') + 1);
+		if (key == null) key = AccountTest.newSession(origin, "tester-" + id() + "@example.com");
 		return process;
 	}
 
@@ -1066,7 +1068,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 	/** Empty the MySQL test database after the server stops, in foreign-key order. */
 	@Override public void close() throws SQLException {
 		if (!mysql) return;
-		List<String> tables = List.of("store_receipts", "store_retirement_visibility", "store_completion_ids",
+		List<String> tables = List.of("account_sessions", "account_signups", "account_users", "store_receipts", "store_retirement_visibility", "store_completion_ids",
 				"store_links", "store_entry_points", "store_stamps", "store_retired_links", "store_items", "store_state");
 		try (Connection db = mysqlConnection()) {
 			db.setAutoCommit(false);

@@ -20,9 +20,9 @@ import org.json.JSONObject;
  * stored as the rows of StoreRows. A transaction reads rows by key as it needs them, so the store
  * sees every read, and requests are serializable: a transaction that writes holds locks on what
  * it reads and writes until it commits, and a read-only one reads the state that the transactions
- * committed before it began left.
+ * committed before it began left. The store also keeps the users, as an AccountStore.
  */
-interface PublicationStore {
+interface PublicationStore extends AccountStore {
 
 	/**
 	 * Run a request and return its result after committing its changes, retrying it from the start

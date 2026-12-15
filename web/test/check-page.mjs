@@ -213,7 +213,7 @@ class Page {
 try {
   const config = join(scratch, 'server.properties');
   writeFileSync(join(scratch, 'MultiList.apk'), 'Not really an APK.');
-  writeFileSync(config, 'port=0\nstorage=memory\nandroid.apk.file=MultiList.apk\n');
+  writeFileSync(config, 'port=0\nstorage=memory\nandroid.apk.file=MultiList.apk\naccounts.initial.quota=1000000\n');
   const port = await launch('java', ['-cp', join(libDir, '*'), 'edu.cornell.cs.multilist.server.SharingServer', config, '--local-debug'],
     /listening on \/127\.0\.0\.1:(\d+)/, 'The server');
   const origin = `http://127.0.0.1:${port}`;
@@ -272,10 +272,23 @@ try {
   await a.eval('(() => { const edit = document.querySelector("#rows .edit"); edit.value = "Rye bread"; edit.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" })); })()');
   await a.until('Array.from(document.querySelectorAll("#rows .name")).some((n) => n.textContent === "Rye bread")', 'the rename');
 
-  // Share Groceries, and read its link.
+  // Share Groceries, and read its link. Sharing needs an account, which A creates on the way.
   await a.command('publish');
   assert.equal(await a.eval('document.querySelector(\'#dialog-fields input[name="server"]\').value'), origin);
   await a.answer('Share');
+  await a.until('document.getElementById("dialog-title").textContent === "Sign in"', 'the sign-in prompt');
+  await a.answer('Create an account', { email: 'a@example.com' });
+  await a.until('document.getElementById("dialog-title").textContent === "Create an account"', 'the sign-up dialog');
+  assert.equal(await a.eval('document.querySelector(\'#dialog-fields input[name="email"]\').value'), 'a@example.com');
+  await a.answer('Create account', { password: 'short' });
+  await a.until('document.querySelector("#messages")?.textContent.includes("at least 8 characters")', 'the short password warning');
+  await a.answer('Create account', { password: 'correct horse battery' });
+  await a.until('document.getElementById("dialog-title").textContent === "Confirm your email address"', 'the confirmation dialog');
+  const code = /confirmation code: (\d{6})$/.exec(await a.dialogMessage())[1];
+  await a.answer('Confirm', { code: code === '000000' ? '111111' : '000000' });
+  await a.until('document.querySelector("#messages")?.textContent.includes("That code is not right")', 'the wrong code warning');
+  await a.eval('document.getElementById("messages").replaceChildren()');
+  await a.answer('Confirm', { code });
   await a.until('document.getElementById("dialog").open && document.getElementById("dialog-title").textContent === "Share link"', 'the share link');
   const link = (await a.dialogMessage()).split('\n').pop();
   assert.match(link, new RegExp(`^${origin}/multilist/[0-9a-f-]{36}$`));
@@ -295,13 +308,17 @@ try {
   assert.deepEqual(await b.rows(), [{ name: 'Milk', done: true }, { name: 'Rye bread', done: false }]);
 
   // B adds and checks off; A syncs and sees both. Then A changes the note, and B syncs.
-  // Adding to a shared list needs the server's sharing key; a debug server takes an empty one.
+  // Adding to a shared list needs a signed-in user: B signs in to A's account, mistyping first.
   await b.eval(`(() => {
     document.getElementById("new-name").value = "Eggs";
     document.getElementById("new-item").requestSubmit();
   })()`);
-  await b.until('document.getElementById("dialog-title").textContent === "Sharing key"', 'the key prompt');
-  await b.answer('Save', { key: '' });
+  await b.until('document.getElementById("dialog-title").textContent === "Sign in"', 'the sign-in prompt');
+  await b.answer('Sign in', { email: 'A@example.com', password: 'wrong password' });
+  await b.until('document.querySelector("#messages")?.textContent.includes("not right")', 'the wrong password warning');
+  await b.until('document.getElementById("dialog").open', 'the sign-in prompt again');
+  await b.eval('document.getElementById("messages").replaceChildren()');
+  await b.answer('Sign in', { password: 'correct horse battery' });
   await b.until('document.getElementById("new-name").value === ""', 'adding Eggs');
   await b.clickRow('Rye bread', 'input[type=checkbox]');
   await b.menu('sync');
@@ -316,8 +333,26 @@ try {
   await b.menu('sync');
   await b.until('document.getElementById("note").value === "Shared note"', 'the note in B');
 
-  // C, at localhost, opens the 127.0.0.1 link that a phone gives: the same server.
+  // The account shows the space used; B signs out, so adding asks B to sign in again.
+  await a.command('account');
+  assert.match(await a.dialogMessage(), /as a@example\.com\. Your shared items use \d+ KB of your 977 KB\.$/);
+  await a.answer('Cancel');
+  await b.command('account');
+  await b.answer('Sign out');
+  await b.until('document.querySelector("#messages")?.textContent.includes("Signed out.")', 'signing out');
+  await b.eval(`(() => {
+    document.getElementById("new-name").value = "Butter";
+    document.getElementById("new-item").requestSubmit();
+  })()`);
+  await b.until('document.getElementById("dialog-title").textContent === "Sign in"', 'the sign-in prompt after signing out');
+  await b.answer('Cancel');
+
+  // C, at localhost, opens the 127.0.0.1 link that a phone gives: the same server. The phone
+  // app's link to create an account opens the sign-up dialog.
   const c = await browser.page('Browser C');
+  await c.open(`http://localhost:${port}/multilist/app/#signup`);
+  await c.until('document.getElementById("dialog-title").textContent === "Create an account"', 'the sign-up page');
+  await c.answer('Cancel');
   await c.open(`http://localhost:${port}/multilist/app/`);
   await c.command('attach');
   await c.answer('Open', { link });
@@ -329,7 +364,11 @@ try {
   assert.deepEqual((await a.rows()).map((row) => row.name), ['Groceries', 'Trip']);
   await a.screenshot(join(scratch, 'root.png'));
 
-  for (const page of [a, b, c]) assert.deepEqual(page.errors, [], `${page.name} reported errors`);
+  // The browser reports the refusals of the short password, wrong code, and wrong password above.
+  const refused = /status of 40[013] .*\/multilist\/account\/(signup|verify|signin)$/;
+  for (const page of [a, b, c]) {
+    assert.deepEqual(page.errors.filter((error) => !refused.test(error)), [], `${page.name} reported errors`);
+  }
   const shots = process.env.MULTILIST_SCREENSHOTS;
   if (shots) {
     await a.clickRow('Groceries');

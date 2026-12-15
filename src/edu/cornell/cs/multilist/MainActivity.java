@@ -47,6 +47,8 @@ import edu.cornell.cs.multilist.model.Sharing.Snapshot;
 import edu.cornell.cs.multilist.model.Sharing.Subscription;
 import edu.cornell.cs.multilist.model.Sharing.SyncBatch;
 import edu.cornell.cs.multilist.sharing.HttpRequest;
+import edu.cornell.cs.multilist.sharing.Session;
+import edu.cornell.cs.multilist.sharing.SharingProtocol;
 import edu.cornell.cs.multilist.sharing.SharingClient;
 import edu.cornell.cs.multilist.sharing.SyncCadence;
 import edu.cornell.cs.multilist.sharing.SyncReport;
@@ -148,6 +150,8 @@ public class MainActivity extends Activity {
 	@Override
 	protected void onCreate(Bundle savedInstanceState) {
 		super.onCreate(savedInstanceState);
+		// Sharing keys saved by earlier versions: servers now take sessions from signing in instead.
+		getSharedPreferences("shared-editing", MODE_PRIVATE).edit().clear().apply();
 		restoreState();
 		boolean changed = model.assignIdentifiers();
 		changed |= model.sharing().pruneDetached(model.root);
@@ -360,7 +364,7 @@ public class MainActivity extends Activity {
 			return;
 		}
 		if (shared(item)) {
-			withStorageKey(() -> publishExistingItem(item));
+			withSession(() -> publishExistingItem(item));
 			return;
 		}
 		if (item == model.root) {
@@ -368,43 +372,50 @@ public class MainActivity extends Activity {
 			return;
 		}
 		EditText address = sharingField("Server address", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-		EditText credential = sharingField("Sharing key",
-				InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
 		SharedPreferences preferences = getPreferences(MODE_PRIVATE);
 		String home = model.sharing().home();
 		address.setText(home != null ? home : preferences.getString(LAST_PUBLISH_SERVER_KEY, ""));
 		address.setSelection(address.length());
-		rememberKeyFor(address, credential);
-		LinearLayout fields = new LinearLayout(this);
-		fields.setOrientation(LinearLayout.VERTICAL);
-		add(fields, address, credential);
 		new AlertDialog.Builder(this).setTitle("Share list")
 				.setMessage("Anyone with the link can see and change this list.")
-				.setView(fields).setNegativeButton(android.R.string.cancel, null)
+				.setView(address).setNegativeButton(android.R.string.cancel, null)
 				.setPositiveButton("Share", (dialog, button) -> {
 					try {
 						String site = SharingClient.origin(address.getText().toString());
 						preferences.edit().putString(LAST_PUBLISH_SERVER_KEY, site).apply();
-						if (sharingBusy) {
-							warn("Sharing is busy. Try again shortly.");
-							return;
-						}
 						model.sharing().checkServer(site);
-						Publication local = model.sharing().preparePublish(item);
-						String link = SharingClient.link(site, item.id());
-						if (!saveModel()) throw new IOException("Could not save the list on this device.");
-						String key = credential.getText().toString().trim();
-						submitSharing(() -> SharingClient.publish(link, key, local.snapshot), snapshot -> {
-							model.sharing().acceptPublication(link, local, snapshot);
-							saveStorageKey(site, key);
-							if (!saveModel()) throw new IOException("Could not save the publication on this device.");
-							setup();
-							copyShareLink(link);
-						}, true, true);
+						if (sessionToken(site) == null) {
+							requestSignIn(site, "Sign in to share this list.", () -> publishPrivateItem(item, site));
+						} else {
+							publishPrivateItem(item, site);
+						}
 					} catch (IOException | Warning e) {
 						warn(e.getMessage());
 					}
 				}).show();
+	}
+
+	/** Publish the private item on the server at site, in this device's session there. */
+	private void publishPrivateItem(Item item, String site) {
+		if (sharingBusy) {
+			warn("Sharing is busy. Try again shortly.");
+			return;
+		}
+		try {
+			model.sharing().checkServer(site);
+			Publication local = model.sharing().preparePublish(item);
+			String link = SharingClient.link(site, item.id());
+			if (!saveModel()) throw new IOException("Could not save the list on this device.");
+			String token = sessionToken(site);
+			submitSharing(() -> inSession(site, () -> SharingClient.publish(link, token, local.snapshot)), snapshot -> {
+				model.sharing().acceptPublication(link, local, snapshot);
+				if (!saveModel()) throw new IOException("Could not save the publication on this device.");
+				setup();
+				copyShareLink(link);
+			}, true, true);
+		} catch (IOException | Warning e) {
+			warn(e.getMessage());
+		}
 	}
 
 	/** Publish a child using its existing server UUID and copy its own URL. */
@@ -418,9 +429,10 @@ public class MainActivity extends Activity {
 			warn("This item is no longer shared.");
 			return;
 		}
-		String link = SharingClient.link(sharing.home(), item.id());
-		String key = storageKey();
-		submitSharing(() -> SharingClient.publishExisting(link, key), snapshot -> {
+		String home = sharing.home();
+		String link = SharingClient.link(home, item.id());
+		String token = sessionToken(home);
+		submitSharing(() -> inSession(home, () -> SharingClient.publishExisting(link, token)), snapshot -> {
 			sharing.open(model.root, link, snapshot);
 			if (!saveModel()) throw new IOException("Could not save the publication on this device.");
 			setup();
@@ -509,69 +521,144 @@ public class MainActivity extends Activity {
 		Toast.makeText(this, "List link copied.", Toast.LENGTH_SHORT).show();
 	}
 
+	/** The preferences that keep this device's sessions: by server origin, the token, and the email address after a tab. */
+	private static final String SESSIONS = "sessions";
+
+	/** Return the token of this device's session with the server at origin, or null if there is none. */
+	private String sessionToken(String origin) {
+		return origin == null ? null : getSharedPreferences(SESSIONS, MODE_PRIVATE).getString(origin, null);
+	}
+
+	/** Return the token of the session with the server of the shared lists, or null if there is none. */
+	private String sessionToken() {
+		return sessionToken(model.sharing().home());
+	}
+
+	/** Return the email address of the account of the session with the server at origin, or null. */
+	private String sessionEmail(String origin) {
+		return getSharedPreferences(SESSIONS, MODE_PRIVATE).getString(origin + "\temail", null);
+	}
+
+	private void saveSession(String origin, Session session) {
+		getSharedPreferences(SESSIONS, MODE_PRIVATE).edit().putString(origin, session.token)
+				.putString(origin + "\temail", session.account.email).apply();
+	}
+
+	/** Forget the session with the server at origin. The email address stays, to fill in when signing in again. */
+	private void removeSession(String origin) {
+		getSharedPreferences(SESSIONS, MODE_PRIVATE).edit().remove(origin).apply();
+	}
+
+	/** A request to the server that may find the session ended. */
+	private interface SessionRequest<T> {
+		T call() throws IOException;
+	}
+
+	/** Make request, forgetting the session with the server at origin if the server no longer accepts it. */
+	private <T> T inSession(String origin, SessionRequest<T> request) throws IOException {
+		try {
+			return request.call();
+		} catch (SharingClient.SignInRequired e) {
+			removeSession(origin);
+			throw e;
+		}
+	}
+
+	/** Run edit, which adds to the shared lists, once the user has signed in to their server. */
+	private void withSession(Runnable edit) {
+		String origin = model.sharing().home();
+		if (origin == null) {
+			warn("Open or share a list first.");
+		} else if (sessionToken(origin) != null) {
+			edit.run();
+		} else {
+			requestSignIn(origin, "Sign in to add to shared lists.", edit);
+		}
+	}
+
 	/**
-	 * Fill the key field with the key saved for the server in the address field, and refill it
-	 * when the address changes, unless the user has typed a key of their own.
+	 * Ask the user to sign in to the server at origin, saying why with reason, and run after once
+	 * they have. Creating an account happens in the server's web app, in the browser.
 	 */
-	private void rememberKeyFor(EditText address, EditText credential) {
-		String[] filled = {savedKeyFor(address.getText().toString())};
-		credential.setText(filled[0]);
-		address.addTextChangedListener(new TextWatcher() {
-			@Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
-			@Override public void onTextChanged(CharSequence text, int start, int before, int count) {}
-			@Override public void afterTextChanged(Editable text) {
-				if (!credential.getText().toString().equals(filled[0])) return;
-				filled[0] = savedKeyFor(text.toString());
-				credential.setText(filled[0]);
+	private void requestSignIn(String origin, String reason, Runnable after) {
+		EditText email = sharingField("Email address",
+				InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+		String known = sessionEmail(origin);
+		if (known != null) email.setText(known);
+		EditText password = sharingField("Password", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+		LinearLayout fields = new LinearLayout(this);
+		fields.setOrientation(LinearLayout.VERTICAL);
+		add(fields, email, password);
+		new AlertDialog.Builder(this).setTitle("Sign in").setMessage(reason + "\n\n" + origin)
+				.setView(fields).setNegativeButton(android.R.string.cancel, null)
+				.setNeutralButton("Create account", (dialog, button) -> {
+					try {
+						startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SharingProtocol.signUpPage(origin))));
+						Toast.makeText(this, "Create your account in the browser, then sign in here.", Toast.LENGTH_LONG).show();
+					} catch (ActivityNotFoundException e) {
+						warn("Open " + SharingProtocol.signUpPage(origin) + " in a browser to create an account.");
+					}
+				})
+				.setPositiveButton("Sign in", (dialog, button) -> {
+					if (sharingBusy) {
+						warn("Sharing is busy. Try again shortly.");
+						return;
+					}
+					String address = email.getText().toString().trim();
+					String secret = password.getText().toString();
+					submitSharing(() -> SharingClient.signIn(origin, address, secret), session -> {
+						saveSession(origin, session);
+						Toast.makeText(this, "Signed in as " + session.account.email + ".", Toast.LENGTH_SHORT).show();
+						after.run();
+					}, true, true);
+				}).show();
+	}
+
+	/** Show the account signed in to on the server of the shared lists, offering to sign out; or offer to sign in. */
+	private void showAccount() {
+		finishEditing();
+		String origin = model.sharing().home();
+		if (origin == null) origin = getPreferences(MODE_PRIVATE).getString(LAST_PUBLISH_SERVER_KEY, null);
+		if (origin == null) {
+			warn("Share a list to choose a server, which then asks you to sign in.");
+			return;
+		}
+		String token = sessionToken(origin);
+		if (token == null) {
+			requestSignIn(origin, "Sign in to share lists and add to them.", () -> {});
+			return;
+		}
+		if (sharingBusy) {
+			warn("Sharing is busy. Try again shortly.");
+			return;
+		}
+		String server = origin;
+		submitSharing(() -> inSession(server, () -> SharingClient.account(server, token)), account ->
+				new AlertDialog.Builder(this).setTitle("Account")
+						.setMessage("Signed in to " + server + " as " + account.email + ". Your shared items use "
+								+ size(account.used) + " of your " + size(account.quota) + ".")
+						.setNegativeButton(android.R.string.ok, null)
+						.setPositiveButton("Sign out", (dialog, button) -> signOut(server, token))
+						.show(), true, true);
+	}
+
+	/** Forget the session token with the server at origin, and ask the server to end it. */
+	private void signOut(String origin, String token) {
+		removeSession(origin);
+		Toast.makeText(this, "Signed out.", Toast.LENGTH_SHORT).show();
+		sharingWorker.execute(() -> {
+			try {
+				SharingClient.signOut(origin, token);
+			} catch (IOException e) {
+				// The server ends unused sessions after a year.
 			}
 		});
 	}
 
-	/** Return the key saved for the server named by an address, or an empty string. */
-	private String savedKeyFor(String address) {
-		try {
-			String key = getSharedPreferences("shared-editing", MODE_PRIVATE)
-					.getString(SharingClient.origin(address), null);
-			return key == null ? "" : key;
-		} catch (IOException | IllegalArgumentException e) {
-			return "";
-		}
-	}
-
-	/** Return the operator key for edits that use shared storage. */
-	private String storageKey() {
-		String origin = model.sharing().home();
-		return origin == null ? null : getSharedPreferences("shared-editing", MODE_PRIVATE).getString(origin, null);
-	}
-
-	/** Keep the stored key scoped to its original server. */
-	private void saveStorageKey(String origin, String key) {
-		getSharedPreferences("shared-editing", MODE_PRIVATE).edit().putString(origin, key).apply();
-	}
-
-	/** Obtain an operator key before queuing an edit that grows storage. */
-	private void withStorageKey(Runnable edit) {
-		if (storageKey() == null) requestStorageKey(edit);
-		else edit.run();
-	}
-
-	/** Save the user's editing key for subsequent sync requests. */
-	private void requestStorageKey(Runnable edit) {
-		String origin = model.sharing().home();
-		if (origin == null) {
-			warn("Open or share a list first.");
-			return;
-		}
-		EditText field = sharingField("Sharing key", InputType.TYPE_CLASS_TEXT
-				| InputType.TYPE_TEXT_VARIATION_PASSWORD);
-		new AlertDialog.Builder(this).setTitle("Sharing key").setView(field)
-				.setNegativeButton(android.R.string.cancel, null)
-				.setPositiveButton("Save", (dialog, button) -> {
-					String key = field.getText().toString().trim();
-					if (key.isEmpty()) return;
-					saveStorageKey(origin, key);
-					edit.run();
-				}).show();
+	/** Describe a number of bytes for the user. */
+	private static String size(long bytes) {
+		return bytes < 1024 * 1024 ? ((bytes + 1023) / 1024) + " KB"
+				: String.format(java.util.Locale.getDefault(), "%.1f MB", bytes / (1024.0 * 1024));
 	}
 
 	/** Save the preview before the network worker may send its action. */
@@ -661,7 +748,7 @@ public class MainActivity extends Activity {
 					if (after.equals(before)) return;
 					Runnable edit = () -> queueSharedEdit(item, SyncEdit.content(UUID.randomUUID().toString(),
 							item.id(), field, before, after));
-					if (Wire.textBytes(after) > Wire.textBytes(before)) withStorageKey(edit);
+					if (Wire.textBytes(after) > Wire.textBytes(before)) withSession(edit);
 					else edit.run();
 				}).show();
 	}
@@ -785,8 +872,11 @@ public class MainActivity extends Activity {
 			scheduleAutomaticSync();
 			return;
 		}
-		String key = storageKey();
-		submitSharing(() -> synchronize(new SyncRun(requests, key)), run -> {
+		String home = model.sharing().home();
+		String token = sessionToken(home);
+		submitSharing(() -> synchronize(new SyncRun(requests, token)), run -> {
+			// The server no longer accepts the session, so later syncs go without it.
+			if (run.getSignedOut() && token != null && token.equals(sessionToken(home))) removeSession(home);
 			SyncReport report = run.finish(model.sharing(), model.root);
 			String warning = report.warning(manual);
 			if (report.changed) {
@@ -978,7 +1068,7 @@ public class MainActivity extends Activity {
 			if (shared(pos.current())) {
 				Item parent = pos.current();
 				List<Item> children = new ArrayList<>(pos.copyBuffer());
-				withStorageKey(() -> addSharedLinks(parent, children));
+				withSession(() -> addSharedLinks(parent, children));
 				return true;
 			}
 			try {
@@ -1136,7 +1226,7 @@ public class MainActivity extends Activity {
 		finishEditing();
 		if (shared(pos.current())) {
 			Item parent = pos.current();
-			withStorageKey(() -> startSharedDraft(parent, one_shot));
+			withSession(() -> startSharedDraft(parent, one_shot));
 			return;
 		}
 		Item it = pos.createKid();
@@ -1460,7 +1550,7 @@ public class MainActivity extends Activity {
 		menu.add("Share list…");
 		menu.add("Open shared list…");
 		menu.add("Sync shared lists");
-		menu.add("Sharing key…");
+		menu.add("Account…");
 		menu.add("Review shared edits…");
 		menu.add("Disconnect from server…");
 		return true;
@@ -1506,8 +1596,8 @@ public class MainActivity extends Activity {
 		} else if (op.equals("Sync shared lists")) {
 			syncShared(true);
 			return true;
-		} else if (op.equals("Sharing key…")) {
-			requestStorageKey(() -> {});
+		} else if (op.equals("Account…")) {
+			showAccount();
 			return true;
 		} else if (op.equals("Review shared edits…")) {
 			reviewSharedEdits();

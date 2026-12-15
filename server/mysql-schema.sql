@@ -6,6 +6,10 @@
 -- Stamps: every transaction that writes takes the next stamp from store_state in a small
 -- transaction of its own, which also adds it to store_stamps. Its commit removes it from
 -- store_stamps. The rows a transaction changes record its stamp.
+--
+-- Users: an item or link records the user who added it, whose space it uses (owner_id, null
+-- for those added before users or by no user), and an item its size. A database made before
+-- users needs mysql-users-migration.sql applied first.
 
 CREATE TABLE IF NOT EXISTS store_state (
     id TINYINT PRIMARY KEY,
@@ -27,7 +31,10 @@ CREATE TABLE IF NOT EXISTS store_items (
     item_version CHAR(36),
     retired_by CHAR(36),
     retirement_target CHAR(36),
-    stamp BIGINT NOT NULL
+    owner_id CHAR(36),
+    size_bytes INT NOT NULL DEFAULT 0,
+    stamp BIGINT NOT NULL,
+    KEY items_by_owner (owner_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
 
 CREATE TABLE IF NOT EXISTS store_entry_points (
@@ -43,9 +50,11 @@ CREATE TABLE IF NOT EXISTS store_links (
     parent_id CHAR(36) NOT NULL,
     child_id CHAR(36) NOT NULL,
     position_no INT NOT NULL,
+    owner_id CHAR(36),
     stamp BIGINT NOT NULL,
     KEY links_by_parent (parent_id, position_no),
     KEY links_by_child (child_id),
+    KEY links_by_owner (owner_id),
     FOREIGN KEY (parent_id) REFERENCES store_items (item_id),
     FOREIGN KEY (child_id) REFERENCES store_items (item_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
@@ -80,4 +89,35 @@ CREATE TABLE IF NOT EXISTS store_receipts (
     effects_json JSON,
     UNIQUE KEY receipts_by_order (receipt_order),
     FOREIGN KEY (submitted_root) REFERENCES store_entry_points (item_id)
+) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
+
+-- Users sign in with their email address, in lowercase. password_hash records its method.
+-- quota_bytes is the space the items and links they add may use.
+CREATE TABLE IF NOT EXISTS account_users (
+    user_id CHAR(36) PRIMARY KEY,
+    email VARCHAR(254) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    password_hash VARCHAR(200) NOT NULL,
+    quota_bytes BIGINT NOT NULL,
+    admin BOOLEAN NOT NULL DEFAULT FALSE,
+    created_ms BIGINT NOT NULL,
+    UNIQUE KEY users_by_email (email)
+) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
+
+-- Sign-ups waiting for their email address to be confirmed with a code, kept as a hash.
+CREATE TABLE IF NOT EXISTS account_signups (
+    email VARCHAR(254) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PRIMARY KEY,
+    password_hash VARCHAR(200) NOT NULL,
+    code_hash CHAR(64) NOT NULL,
+    expires_ms BIGINT NOT NULL,
+    attempts INT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
+
+-- Sessions, by the SHA-256 hash of their token, which only the client keeps.
+CREATE TABLE IF NOT EXISTS account_sessions (
+    token_hash CHAR(64) PRIMARY KEY,
+    user_id CHAR(36) NOT NULL,
+    created_ms BIGINT NOT NULL,
+    used_ms BIGINT NOT NULL,
+    KEY sessions_by_user (user_id),
+    FOREIGN KEY (user_id) REFERENCES account_users (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;

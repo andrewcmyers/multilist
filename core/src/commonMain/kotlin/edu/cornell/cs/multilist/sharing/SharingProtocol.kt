@@ -18,6 +18,22 @@ open class SharingException(message: String) : Exception(message)
 /** The server says an established checklist no longer exists. */
 class ChecklistUnavailable : SharingException("This shared list is unavailable.")
 
+/** The server did not accept the request's session: the user must sign in again. */
+class NotSignedIn(message: String) : SharingException(message)
+
+/** A user's account on a server: their email address, and their quota and the space they use, in bytes. */
+class Account(
+    @JvmField val email: String,
+    @JvmField val quota: Long,
+    @JvmField val used: Long,
+)
+
+/** A session on a server: the [token] to send as a bearer token, and the [account] it belongs to. */
+class Session(
+    @JvmField val token: String,
+    @JvmField val account: Account,
+)
+
 /**
  * An HTTP request to a checklist server. The request asks for a JSON response. A [body], if
  * present, is JSON in UTF-8, and an [authorization], if present, is sent as a bearer token.
@@ -39,6 +55,12 @@ class HttpRequest(
 object SharingProtocol {
     /** The path under which a server's checklists are published. */
     const val ROOT_PATH = "/multilist/"
+
+    /** The path of a server's accounts, which is never an item's. */
+    const val ACCOUNT_PATH = ROOT_PATH + "account"
+
+    /** The path of a server's web app, where people sign up. */
+    const val APP_PATH = ROOT_PATH + "app/"
 
     /** The largest successful response body a client reads, in bytes: above a server's largest list. */
     const val MAX_RESPONSE = 32 * 1024 * 1024
@@ -82,14 +104,91 @@ object SharingProtocol {
     @JvmStatic
     fun link(origin: String, id: String): String = origin + ROOT_PATH + id
 
-    /** Return a request that publishes [graph] at [link] with the publishing key [key]. */
+    /** Return a request that publishes [graph] at [link] in the session [token]. */
     @JvmStatic
-    fun publish(link: String, key: String?, graph: Snapshot): HttpRequest =
-        HttpRequest("PUT", link, key, WireJson.snapshot(graph).toString())
+    fun publish(link: String, token: String?, graph: Snapshot): HttpRequest =
+        HttpRequest("PUT", link, token, WireJson.snapshot(graph).toString())
 
-    /** Return a request that gives an already-shared item its own link, [link], with the publishing key [key]. */
+    /** Return a request that gives an already-shared item its own link, [link], in the session [token]. */
     @JvmStatic
-    fun publishExisting(link: String, key: String?): HttpRequest = HttpRequest("PUT", link, key, "{}")
+    fun publishExisting(link: String, token: String?): HttpRequest = HttpRequest("PUT", link, token, "{}")
+
+    /** Return the address of the web page where people sign up for an account on the server at [origin]. */
+    @JvmStatic
+    fun signUpPage(origin: String): String = origin + APP_PATH + "#signup"
+
+    /**
+     * Return a request that starts signing up for an account on the server at [origin], to be
+     * finished with [confirm] and the code that [confirmationCode] reads from the response.
+     */
+    @JvmStatic
+    fun signUp(origin: String, email: String, password: String): HttpRequest = accountRequest(origin, "/signup",
+        buildJsonObject {
+            put("email", email)
+            put("password", password)
+        })
+
+    /** Return a request that confirms the sign-up for [email] on the server at [origin] with [code], and signs in. */
+    @JvmStatic
+    fun confirm(origin: String, email: String, code: String): HttpRequest = accountRequest(origin, "/verify",
+        buildJsonObject {
+            put("email", email)
+            put("code", code)
+        })
+
+    /** Return a request that signs in to the server at [origin]. */
+    @JvmStatic
+    fun signIn(origin: String, email: String, password: String): HttpRequest = accountRequest(origin, "/signin",
+        buildJsonObject {
+            put("email", email)
+            put("password", password)
+        })
+
+    /** Return a request that ends the session [token] on the server at [origin]. */
+    @JvmStatic
+    fun signOut(origin: String, token: String): HttpRequest =
+        HttpRequest("POST", origin + ACCOUNT_PATH + "/signout", token, "{}")
+
+    /** Return a request for the account of the session [token] on the server at [origin]. */
+    @JvmStatic
+    fun account(origin: String, token: String): HttpRequest = HttpRequest("GET", origin + ACCOUNT_PATH, token, null)
+
+    private fun accountRequest(origin: String, path: String, body: JsonObject): HttpRequest =
+        HttpRequest("POST", origin + ACCOUNT_PATH + path, null, body.toString())
+
+    /**
+     * Return the confirmation code in the response to a sign-up, or null if the server sent it
+     * by email instead. Throws SharingException with the server's explanation if sign-up failed.
+     */
+    @JvmStatic
+    @Throws(SharingException::class)
+    fun confirmationCode(status: Int, body: String): String? = parsing {
+        val code = accountResponse(status, body)["code"]
+        if (code is JsonPrimitive && code.isString) code.content else null
+    }
+
+    /** Return the session in the response to signing in or confirming a sign-up. */
+    @JvmStatic
+    @Throws(SharingException::class)
+    fun session(status: Int, body: String): Session = parsing {
+        val response = accountResponse(status, body)
+        Session(response.str("token"), account(response.obj("account")))
+    }
+
+    /** Return the account in the response to a request for it. */
+    @JvmStatic
+    @Throws(SharingException::class)
+    fun account(status: Int, body: String): Account = parsing { account(accountResponse(status, body).obj("account")) }
+
+    private fun account(json: JsonObject): Account = Account(json.str("email"), json.long("quota"), json.long("used"))
+
+    /** Return the JSON object in a successful response to an account request, or throw with the server's explanation. */
+    private fun accountResponse(status: Int, body: String): JsonObject {
+        if (status == 401 || asksToSignIn(status, body)) throw NotSignedIn(serverMessage(body, "Sign in again."))
+        if (status == 429) throw SharingException(serverMessage(body, "Too many attempts. Try again in a few minutes."))
+        if (status < 200 || status >= 300) throw SharingException(serverMessage(body, "The server rejected the request ($status)."))
+        return Json.parseToJsonElement(body) as? JsonObject ?: throw JsonFormatException("Expected a JSON object.")
+    }
 
     /** Return a request that fetches the checklist published at [link]. */
     @JvmStatic
@@ -97,17 +196,17 @@ object SharingProtocol {
 
     /**
      * Return a request that submits [operations] to the checklist published at [link] and downloads
-     * its current state, as a delta since [cursor] if that is not null. [key], if not null, is the
-     * publishing key.
+     * its current state, as a delta since [cursor] if that is not null, in the session [token] if
+     * that is not null.
      */
     @JvmStatic
     @JvmOverloads
-    fun sync(link: String, operations: List<Action>, key: String?, cursor: String? = null): HttpRequest {
+    fun sync(link: String, operations: List<Action>, token: String?, cursor: String? = null): HttpRequest {
         val body = buildJsonObject {
             put("operations", WireJson.actions(operations))
             if (cursor != null) put("cursor", cursor)
         }
-        return HttpRequest("POST", "$link/sync", key, body.toString())
+        return HttpRequest("POST", "$link/sync", token, body.toString())
     }
 
     /** Return the checklist in the response to a publish or fetch request. */
@@ -120,7 +219,8 @@ object SharingProtocol {
     @Throws(SharingException::class)
     fun response(status: Int, body: String): JsonObject {
         when {
-            status == 401 || status == 403 -> throw SharingException("The server did not authorize this action.")
+            status == 401 || asksToSignIn(status, body) -> throw NotSignedIn(serverMessage(body, "Sign in again."))
+            status == 403 -> throw SharingException(serverMessage(body, "The server did not allow this."))
             status == 404 || status == 410 -> throw ChecklistUnavailable()
             status == 409 -> throw SharingException(serverMessage(body, "The server's copy of this list has changed. Sync and try again."))
             status == 413 -> throw SharingException(serverMessage(body, "The request exceeds the server's size limits."))
@@ -129,6 +229,17 @@ object SharingProtocol {
         }
         return parsing {
             Json.parseToJsonElement(body) as? JsonObject ?: throw JsonFormatException("Expected a JSON object.")
+        }
+    }
+
+    /** Return whether the error response with [status] and [body] says that the user must sign in again. */
+    private fun asksToSignIn(status: Int, body: String): Boolean {
+        if (status != 403) return false
+        return try {
+            val signIn = (Json.parseToJsonElement(body) as? JsonObject)?.get("signIn")
+            signIn is JsonPrimitive && !signIn.isString && signIn.content == "true"
+        } catch (e: kotlinx.serialization.SerializationException) {
+            false
         }
     }
 

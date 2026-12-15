@@ -1,5 +1,6 @@
 package edu.cornell.cs.multilist.server;
 
+import edu.cornell.cs.multilist.sharing.Wire;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -11,23 +12,44 @@ final class StoreRows {
 	 * An item. A live item has content and a version; a retired one-shot item keeps only its ID,
 	 * retiredBy (the action that retired it), and retirementTarget (that action's item). The stamp
 	 * is that of the transaction that last changed the item, its completion IDs, or its child links.
+	 * The owner is the ID of the user who created the item, whose space it uses, or null if no user
+	 * did; size is the space a live item uses, from {@link #itemBytes}.
 	 */
 	record ItemRow(String id, String name, String note, Long due, boolean oneShot, String version,
-			String retiredBy, String retirementTarget, long stamp) {
+			String retiredBy, String retirementTarget, String owner, int size, long stamp) {
 		boolean retired() { return retiredBy != null; }
 
-		/** Return whether this row and other have the same values, ignoring the stamps. */
+		/**
+		 * Return whether this row and other have the same values, ignoring the stamps and sizes. A
+		 * size follows from the content, except in rows stored before sizes were, which are 0.
+		 */
 		boolean sameContent(ItemRow other) {
-			return other != null && withStamp(0).equals(other.withStamp(0));
+			return other != null && withStamp(0).withSize(0).equals(other.withStamp(0).withSize(0));
+		}
+
+		ItemRow withSize(int value) {
+			return new ItemRow(id, name, note, due, oneShot, version, retiredBy, retirementTarget, owner, value, stamp);
 		}
 
 		ItemRow withStamp(long value) {
-			return new ItemRow(id, name, note, due, oneShot, version, retiredBy, retirementTarget, value);
+			return new ItemRow(id, name, note, due, oneShot, version, retiredBy, retirementTarget, owner, size, value);
 		}
 	}
 
-	/** A child link, at position among its parent's links; the stamp is the transaction that added it. */
-	record LinkRow(String id, String parent, String child, int position, long stamp) {}
+	/**
+	 * A child link, at position among its parent's links; the stamp is the transaction that added it,
+	 * and the owner the user who added it, whose space it uses, or null if no user did.
+	 */
+	record LinkRow(String id, String parent, String child, int position, String owner, long stamp) {}
+
+	/** The space that a live item with this name and note uses, in bytes. */
+	static int itemBytes(String name, String note) {
+		return ITEM_BYTES + Wire.textBytes(name)
+				+ Wire.textBytes(note);
+	}
+
+	/** The space that an item uses besides its text, and that a link uses, in bytes. */
+	static final int ITEM_BYTES = 512, LINK_BYTES = 128;
 
 	/** A completion ID of an item: active, or cleared so that its action cannot revive it. */
 	record CompletionRow(String item, String completionId, boolean cleared) {}

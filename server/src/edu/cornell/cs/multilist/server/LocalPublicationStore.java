@@ -1,6 +1,8 @@
 package edu.cornell.cs.multilist.server;
 
 import edu.cornell.cs.multilist.server.SharingServer.RequestFailure;
+import edu.cornell.cs.multilist.server.AccountStore.Signup;
+import edu.cornell.cs.multilist.server.AccountStore.User;
 import edu.cornell.cs.multilist.server.StoreRows.Changes;
 import edu.cornell.cs.multilist.server.StoreRows.CompletionRow;
 import edu.cornell.cs.multilist.server.StoreRows.EntryRow;
@@ -54,6 +56,19 @@ final class LocalPublicationStore implements PublicationStore {
 	private final Map<String, EntryRow> entryPoints = new TreeMap<>();
 	private final Map<String, Set<String>> visibility = new TreeMap<>();
 	private final LinkedHashMap<String, Receipt> receipts = new LinkedHashMap<>();
+	/** The users by ID and the IDs by email address, the sign-ups by email address, and the sessions by token hash. */
+	private final Map<String, User> users = new LinkedHashMap<>();
+	private final Map<String, String> userIds = new HashMap<>();
+	private final Map<String, Signup> signups = new TreeMap<>();
+	private final Map<String, Session> sessions = new TreeMap<>();
+	/** The space each user's live items and links use, by user ID. */
+	private final Map<String, Long> usage = new HashMap<>();
+
+	/** A session: its user, and when it started and was last used. */
+	private record Session(String user, long created, long used) {}
+
+	/** Sessions record a use only after this long, so that not every request saves the file. */
+	private static final long USE_GRANULARITY = 24 * 60 * 60 * 1000L;
 
 	/**
 	 * Open the file, or start empty if file is null or absent. Throws IOException if the file was
@@ -100,6 +115,94 @@ final class LocalPublicationStore implements PublicationStore {
 	}
 
 	@Override public String storeId() { return storeId; }
+
+	@Override
+	public synchronized User userByEmail(String email) {
+		String id = userIds.get(email);
+		return id == null ? null : users.get(id);
+	}
+
+	@Override public synchronized User userById(String id) { return users.get(id); }
+
+	@Override
+	public synchronized boolean addUser(User user) throws IOException {
+		if (userIds.containsKey(user.email())) return false;
+		users.put(user.id(), user);
+		userIds.put(user.email(), user.id());
+		saveAccounts();
+		return true;
+	}
+
+	@Override
+	public synchronized boolean setQuota(String email, long quota) throws IOException {
+		User user = userByEmail(email);
+		if (user == null) return false;
+		users.put(user.id(), new User(user.id(), user.email(), user.passwordHash(), quota, user.admin(), user.created()));
+		saveAccounts();
+		return true;
+	}
+
+	@Override public synchronized Signup signup(String email) { return signups.get(email); }
+
+	@Override
+	public synchronized void putSignup(Signup signup) throws IOException {
+		signups.put(signup.email(), signup);
+		saveAccounts();
+	}
+
+	@Override
+	public synchronized void removeSignup(String email) throws IOException {
+		if (signups.remove(email) != null) saveAccounts();
+	}
+
+	@Override
+	public synchronized void addSession(String tokenHash, String userId, long now) throws IOException {
+		sessions.put(tokenHash, new Session(userId, now, now));
+		saveAccounts();
+	}
+
+	@Override
+	public synchronized User sessionUser(String tokenHash, long now, long notUsedSince) throws IOException {
+		Session session = sessions.get(tokenHash);
+		if (session == null) return null;
+		if (session.used() < notUsedSince || !users.containsKey(session.user())) {
+			sessions.remove(tokenHash);
+			saveAccounts();
+			return null;
+		}
+		if (now - session.used() >= USE_GRANULARITY) {
+			sessions.put(tokenHash, new Session(session.user(), session.created(), now));
+			saveAccounts();
+		}
+		return users.get(session.user());
+	}
+
+	@Override
+	public synchronized void removeSession(String tokenHash) throws IOException {
+		if (sessions.remove(tokenHash) != null) saveAccounts();
+	}
+
+	@Override public synchronized long usage(String userId) { return usage.getOrDefault(userId, 0L); }
+
+	/** Save a change to the accounts, which takes effect at once, like a transaction of its own. */
+	private void saveAccounts() throws IOException {
+		save();
+	}
+
+	/** Count the space that row uses, or with sign -1, stop counting it. */
+	private void countItem(ItemRow row, int sign) {
+		if (row != null && row.owner() != null && !row.retired()) addUsage(row.owner(), sign * (long) row.size());
+	}
+
+	private void countLink(LinkRow row, int sign) {
+		if (row != null && row.owner() != null) addUsage(row.owner(), sign * (long) StoreRows.LINK_BYTES);
+	}
+
+	private void addUsage(String owner, long bytes) {
+		long total = usage.getOrDefault(owner, 0L) + bytes;
+		if (total == 0) usage.remove(owner);
+		else usage.put(owner, total);
+	}
 
 	/** Reads of the committed rows, and the changes staged by one request. */
 	private final class LocalView implements View {
@@ -209,17 +312,21 @@ final class LocalPublicationStore implements PublicationStore {
 
 	/** Make the committed changes in memory. */
 	private void apply(Changes changes) {
-		for (ItemRow row : changes.newItems) items.put(row.id(), row);
-		for (ItemRow row : changes.changedItems) items.put(row.id(), row);
+		for (ItemRow row : changes.newItems) putItem(row);
+		for (ItemRow row : changes.changedItems) putItem(row);
 		for (EntryRow row : changes.newEntryPoints) entryPoints.put(row.id(), row);
 		for (EntryRow row : changes.changedEntryPoints) entryPoints.put(row.id(), row);
 		for (String id : changes.removedLinks) {
 			LinkRow row = links.remove(id);
+			countLink(row, -1);
 			linksByParent.get(row.parent()).remove(id);
 			linksByChild.get(row.child()).remove(id);
 		}
 		for (LinkRow row : changes.newLinks) addLink(row);
-		for (LinkRow row : changes.movedLinks) links.put(row.id(), row);
+		for (LinkRow row : changes.movedLinks) {
+			countLink(links.put(row.id(), row), -1);
+			countLink(row, 1);
+		}
 		retiredLinks.addAll(changes.retiredLinks);
 		for (CompletionRow row : changes.newCompletions) setCompletion(row);
 		for (CompletionRow row : changes.changedCompletions) setCompletion(row);
@@ -237,7 +344,13 @@ final class LocalPublicationStore implements PublicationStore {
 		}
 	}
 
+	private void putItem(ItemRow row) {
+		countItem(items.put(row.id(), row), -1);
+		countItem(row, 1);
+	}
+
 	private void addLink(LinkRow row) {
+		countLink(row, 1);
 		links.put(row.id(), row);
 		linksByParent.computeIfAbsent(row.parent(), ignored -> new LinkedHashSet<>()).add(row.id());
 		linksByChild.computeIfAbsent(row.child(), ignored -> new LinkedHashSet<>()).add(row.id());
@@ -263,19 +376,25 @@ final class LocalPublicationStore implements PublicationStore {
 		entryPoints.clear();
 		visibility.clear();
 		receipts.clear();
+		users.clear();
+		userIds.clear();
+		signups.clear();
+		sessions.clear();
+		usage.clear();
 		storeId = stored.getString("storeId");
 		lastStamp = stored.getLong("lastStamp");
 		savedStamp = lastStamp;
 		for (Object value : stored.getJSONArray("items")) {
 			JSONObject row = (JSONObject) value;
-			items.put(row.getString("id"), new ItemRow(row.getString("id"), optString(row, "name"), optString(row, "note"),
+			putItem(new ItemRow(row.getString("id"), optString(row, "name"), optString(row, "note"),
 					row.has("due") ? row.getLong("due") : null, row.getBoolean("oneShot"), optString(row, "version"),
-					optString(row, "retiredBy"), optString(row, "retirementTarget"), row.getLong("stamp")));
+					optString(row, "retiredBy"), optString(row, "retirementTarget"), optString(row, "owner"),
+					row.optInt("size"), row.getLong("stamp")));
 		}
 		for (Object value : stored.getJSONArray("links")) {
 			JSONObject row = (JSONObject) value;
 			addLink(new LinkRow(row.getString("id"), row.getString("parent"), row.getString("child"),
-					row.getInt("position"), row.getLong("stamp")));
+					row.getInt("position"), optString(row, "owner"), row.getLong("stamp")));
 		}
 		for (Object value : stored.getJSONArray("completions")) {
 			JSONObject row = (JSONObject) value;
@@ -297,6 +416,24 @@ final class LocalPublicationStore implements PublicationStore {
 					row.getString("status"), row.getJSONObject("operation").toString(),
 					row.has("effects") ? row.getJSONArray("effects").toString() : null));
 		}
+		// Stores saved before users had none of these.
+		for (Object value : stored.optJSONArray("users", new JSONArray())) {
+			JSONObject row = (JSONObject) value;
+			User user = new User(row.getString("id"), row.getString("email"), row.getString("passwordHash"),
+					row.getLong("quota"), row.getBoolean("admin"), row.getLong("created"));
+			users.put(user.id(), user);
+			userIds.put(user.email(), user.id());
+		}
+		for (Object value : stored.optJSONArray("signups", new JSONArray())) {
+			JSONObject row = (JSONObject) value;
+			signups.put(row.getString("email"), new Signup(row.getString("email"), row.getString("passwordHash"),
+					row.getString("codeHash"), row.getLong("expires"), row.getInt("attempts")));
+		}
+		for (Object value : stored.optJSONArray("sessions", new JSONArray())) {
+			JSONObject row = (JSONObject) value;
+			sessions.put(row.getString("tokenHash"), new Session(row.getString("user"), row.getLong("created"),
+					row.getLong("used")));
+		}
 	}
 
 	private static String optString(JSONObject row, String key) {
@@ -310,12 +447,13 @@ final class LocalPublicationStore implements PublicationStore {
 		for (ItemRow row : items.values()) {
 			itemRows.put(new JSONObject().put("id", row.id()).put("name", row.name()).put("note", row.note())
 					.put("due", row.due()).put("oneShot", row.oneShot()).put("version", row.version())
-					.put("retiredBy", row.retiredBy()).put("retirementTarget", row.retirementTarget()).put("stamp", row.stamp()));
+					.put("retiredBy", row.retiredBy()).put("retirementTarget", row.retirementTarget())
+					.put("owner", row.owner()).put("size", row.size()).put("stamp", row.stamp()));
 		}
 		JSONArray linkRows = new JSONArray();
 		for (LinkRow row : links.values()) {
 			linkRows.put(new JSONObject().put("id", row.id()).put("parent", row.parent()).put("child", row.child())
-					.put("position", row.position()).put("stamp", row.stamp()));
+					.put("position", row.position()).put("owner", row.owner()).put("stamp", row.stamp()));
 		}
 		JSONArray completionRows = new JSONArray();
 		for (Map.Entry<String, Map<String, Boolean>> item : completions.entrySet()) {
@@ -340,10 +478,27 @@ final class LocalPublicationStore implements PublicationStore {
 			if (receipt.effects() != null) row.put("effects", new JSONArray(receipt.effects()));
 			receiptRows.put(row);
 		}
+		JSONArray userRows = new JSONArray();
+		for (User user : users.values()) {
+			userRows.put(new JSONObject().put("id", user.id()).put("email", user.email())
+					.put("passwordHash", user.passwordHash()).put("quota", user.quota()).put("admin", user.admin())
+					.put("created", user.created()));
+		}
+		JSONArray signupRows = new JSONArray();
+		for (Signup signup : signups.values()) {
+			signupRows.put(new JSONObject().put("email", signup.email()).put("passwordHash", signup.passwordHash())
+					.put("codeHash", signup.codeHash()).put("expires", signup.expires()).put("attempts", signup.attempts()));
+		}
+		JSONArray sessionRows = new JSONArray();
+		for (Map.Entry<String, Session> session : sessions.entrySet()) {
+			sessionRows.put(new JSONObject().put("tokenHash", session.getKey()).put("user", session.getValue().user())
+					.put("created", session.getValue().created()).put("used", session.getValue().used()));
+		}
 		JSONObject state = new JSONObject().put("format", FORMAT).put("storeId", storeId).put("lastStamp", lastStamp)
 				.put("items", itemRows).put("links", linkRows).put("completions", completionRows)
 				.put("retiredLinks", new JSONArray(retiredLinks)).put("entryPoints", entryRows)
-				.put("visibility", visibilityRows).put("receipts", receiptRows);
+				.put("visibility", visibilityRows).put("receipts", receiptRows)
+				.put("users", userRows).put("signups", signupRows).put("sessions", sessionRows);
 		Path temporary = Files.createTempFile(file.getParent(), "multilist-", ".tmp");
 		try {
 			try (FileChannel out = FileChannel.open(temporary, StandardOpenOption.WRITE)) {

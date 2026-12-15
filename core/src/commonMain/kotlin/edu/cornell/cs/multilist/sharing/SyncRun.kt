@@ -15,10 +15,14 @@ import kotlinx.serialization.json.JsonObject
  * pending actions fails, so that later actions are not sent before earlier ones. The requests
  * can be sent on another thread, but [finish] must run where the model is used.
  */
-class SyncRun(batches: List<SyncBatch>, private val key: String?) {
+class SyncRun(batches: List<SyncBatch>, private val token: String?) {
     private val batches = ArrayList(batches)
     private val updates = ArrayList<Update>()
     private var stopped = false
+
+    /** Whether the server did not accept the session that the requests were sent in, which has ended. */
+    var signedOut = false
+        private set
 
     /** The result of one batch: the server's snapshot and receipts, or how it failed. */
     private class Update(val subscription: Subscription) {
@@ -34,7 +38,7 @@ class SyncRun(batches: List<SyncBatch>, private val key: String?) {
     fun next(): HttpRequest? {
         if (stopped || updates.size == batches.size) return null
         val batch = batches[updates.size]
-        return SharingProtocol.sync(batch.subscription.url, batch.actions(), key, batch.cursor)
+        return SharingProtocol.sync(batch.subscription.url, batch.actions(), token, batch.cursor)
     }
 
     /** Record the response, with HTTP status [status] and body [body], to the request from [next]. */
@@ -46,6 +50,9 @@ class SyncRun(batches: List<SyncBatch>, private val key: String?) {
             read(batch, update, SharingProtocol.response(status, body))
         } catch (e: ChecklistUnavailable) {
             update.unavailable = true
+        } catch (e: NotSignedIn) {
+            signedOut = true
+            failed(batch, update)
         } catch (e: SharingException) {
             failed(batch, update)
         } catch (e: JsonFormatException) {
@@ -105,7 +112,7 @@ class SyncRun(batches: List<SyncBatch>, private val key: String?) {
                 unavailable = unavailable or sharing.forget(update.subscription)
                 changed = true
             } else if (update.failed) {
-                error = "Could not sync. Pending edits are saved on this device."
+                error = if (signedOut) SIGNED_OUT else "Could not sync. Pending edits are saved on this device."
             } else {
                 try {
                     changed = changed or sharing.acceptSync(
@@ -122,6 +129,9 @@ class SyncRun(batches: List<SyncBatch>, private val key: String?) {
     }
 }
 
+/** Why a sync failed when the server did not accept the session. */
+private const val SIGNED_OUT = "Your sign-in has ended. Sign in again to add to shared lists."
+
 /** What a [SyncRun] did. */
 class SyncReport(
     /** Whether the local checklists changed. */
@@ -136,6 +146,7 @@ class SyncReport(
     /** Return a warning to show the user, or null if there is none. [manual] is whether the user asked for the sync. */
     fun warning(manual: Boolean): String? = when {
         conflict -> "Some shared edits were rejected. Review saved edits from the menu."
+        error == SIGNED_OUT -> error
         manual && error != null -> error
         manual && unavailable -> "A shared list is unavailable. Its local copy was kept."
         else -> null

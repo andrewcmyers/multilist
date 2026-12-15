@@ -1,6 +1,8 @@
 package edu.cornell.cs.multilist.server;
 
 import edu.cornell.cs.multilist.server.SharingServer.RequestFailure;
+import edu.cornell.cs.multilist.server.AccountStore.Signup;
+import edu.cornell.cs.multilist.server.AccountStore.User;
 import edu.cornell.cs.multilist.server.StoreRows.Changes;
 import edu.cornell.cs.multilist.server.StoreRows.CompletionRow;
 import edu.cornell.cs.multilist.server.StoreRows.EntryRow;
@@ -40,8 +42,11 @@ final class MySqlPublicationStore implements PublicationStore {
 	/** The most keys in one IN list. */
 	private static final int CHUNK = 500;
 	private static final String ITEM_COLUMNS =
-			"item_id, name, note, due_ms, one_shot, item_version, retired_by, retirement_target, stamp";
-	private static final String LINK_COLUMNS = "link_id, parent_id, child_id, position_no, stamp";
+			"item_id, name, note, due_ms, one_shot, item_version, retired_by, retirement_target, owner_id, size_bytes, stamp";
+	private static final String LINK_COLUMNS = "link_id, parent_id, child_id, position_no, owner_id, stamp";
+	private static final String USER_COLUMNS = "user_id, email, password_hash, quota_bytes, admin, created_ms";
+	/** Sessions record a use only after this long, so that not every request writes. */
+	private static final long USE_GRANULARITY = 24 * 60 * 60 * 1000L;
 	private final MySqlConnector connector;
 	private String storeId;
 
@@ -54,14 +59,17 @@ final class MySqlPublicationStore implements PublicationStore {
 		MySqlPublicationStore store = new MySqlPublicationStore(MySqlConnector.fromConfig(config));
 		try (Connection connection = store.connector.connect()) {
 			for (String check : List.of("SELECT store_id, last_stamp FROM store_state LIMIT 0",
-					"SELECT stamp FROM store_stamps LIMIT 0", "SELECT stamp FROM store_links LIMIT 0")) {
+					"SELECT stamp FROM store_stamps LIMIT 0", "SELECT owner_id, stamp FROM store_links LIMIT 0",
+					"SELECT owner_id, size_bytes FROM store_items LIMIT 0", "SELECT " + USER_COLUMNS + " FROM account_users LIMIT 0",
+					"SELECT email FROM account_signups LIMIT 0", "SELECT token_hash FROM account_sessions LIMIT 0")) {
 				try (PreparedStatement statement = connection.prepareStatement(check)) {
 					statement.executeQuery().close();
 				}
 			}
 		} catch (SQLException e) {
 			throw new SQLException("Could not open MySQL storage. Check the mysql settings, credentials, and that "
-					+ "the current server/mysql-schema.sql has been applied.", e.getSQLState(), e.getErrorCode(), e);
+					+ "the current server/mysql-schema.sql has been applied (after server/mysql-users-migration.sql, "
+					+ "for a database made before users).", e.getSQLState(), e.getErrorCode(), e);
 		}
 		store.initialize();
 		return store;
@@ -101,6 +109,118 @@ final class MySqlPublicationStore implements PublicationStore {
 		try (Connection connection = autocommit()) {
 			return query(connection, "SELECT (SELECT COUNT(*) FROM store_items WHERE retired_by IS NULL), "
 					+ "(SELECT COUNT(*) FROM store_links)", r -> new long[] {r.getLong(1), r.getLong(2)}).get(0);
+		}
+	}
+
+	@Override
+	public User userByEmail(String email) throws SQLException {
+		return user("SELECT " + USER_COLUMNS + " FROM account_users WHERE email = ?", email);
+	}
+
+	@Override
+	public User userById(String id) throws SQLException {
+		return user("SELECT " + USER_COLUMNS + " FROM account_users WHERE user_id = ?", id);
+	}
+
+	private User user(String sql, String key) throws SQLException {
+		try (Connection connection = autocommit()) {
+			List<User> users = query(connection, sql, MySqlPublicationStore::user, key);
+			return users.isEmpty() ? null : users.get(0);
+		}
+	}
+
+	private static User user(ResultSet r) throws SQLException {
+		return new User(r.getString(1), r.getString(2), r.getString(3), r.getLong(4), r.getBoolean(5), r.getLong(6));
+	}
+
+	@Override
+	public boolean addUser(User user) throws SQLException {
+		try (Connection connection = autocommit()) {
+			execute(connection, "INSERT INTO account_users (" + USER_COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?)", user.id(),
+					user.email(), user.passwordHash(), user.quota(), user.admin(), user.created());
+			return true;
+		} catch (java.sql.SQLIntegrityConstraintViolationException e) {
+			return false;
+		}
+	}
+
+	@Override
+	public boolean setQuota(String email, long quota) throws SQLException {
+		try (Connection connection = autocommit();
+				PreparedStatement statement = connection.prepareStatement(
+						"UPDATE account_users SET quota_bytes = ? WHERE email = ?")) {
+			bind(statement, new Object[] {quota, email});
+			return statement.executeUpdate() > 0;
+		}
+	}
+
+	@Override
+	public Signup signup(String email) throws SQLException {
+		try (Connection connection = autocommit()) {
+			List<Signup> rows = query(connection, "SELECT email, password_hash, code_hash, expires_ms, attempts "
+					+ "FROM account_signups WHERE email = ?",
+					r -> new Signup(r.getString(1), r.getString(2), r.getString(3), r.getLong(4), r.getInt(5)), email);
+			return rows.isEmpty() ? null : rows.get(0);
+		}
+	}
+
+	@Override
+	public void putSignup(Signup signup) throws SQLException {
+		try (Connection connection = autocommit()) {
+			execute(connection, "REPLACE INTO account_signups (email, password_hash, code_hash, expires_ms, attempts) "
+					+ "VALUES (?, ?, ?, ?, ?)", signup.email(), signup.passwordHash(), signup.codeHash(), signup.expires(),
+					signup.attempts());
+		}
+	}
+
+	@Override
+	public void removeSignup(String email) throws SQLException {
+		try (Connection connection = autocommit()) {
+			execute(connection, "DELETE FROM account_signups WHERE email = ?", email);
+		}
+	}
+
+	@Override
+	public void addSession(String tokenHash, String userId, long now) throws SQLException {
+		try (Connection connection = autocommit()) {
+			execute(connection, "INSERT INTO account_sessions (token_hash, user_id, created_ms, used_ms) VALUES (?, ?, ?, ?)",
+					tokenHash, userId, now, now);
+		}
+	}
+
+	@Override
+	public User sessionUser(String tokenHash, long now, long notUsedSince) throws SQLException {
+		try (Connection connection = autocommit()) {
+			List<Long> used = query(connection, "SELECT used_ms FROM account_sessions WHERE token_hash = ?",
+					r -> r.getLong(1), tokenHash);
+			if (used.isEmpty()) return null;
+			if (used.get(0) < notUsedSince) {
+				execute(connection, "DELETE FROM account_sessions WHERE token_hash = ?", tokenHash);
+				return null;
+			}
+			if (now - used.get(0) >= USE_GRANULARITY) {
+				execute(connection, "UPDATE account_sessions SET used_ms = ? WHERE token_hash = ?", now, tokenHash);
+			}
+			List<User> users = query(connection, "SELECT u." + USER_COLUMNS.replace(", ", ", u.")
+					+ " FROM account_users u JOIN account_sessions s ON s.user_id = u.user_id WHERE s.token_hash = ?",
+					MySqlPublicationStore::user, tokenHash);
+			return users.isEmpty() ? null : users.get(0);
+		}
+	}
+
+	@Override
+	public void removeSession(String tokenHash) throws SQLException {
+		try (Connection connection = autocommit()) {
+			execute(connection, "DELETE FROM account_sessions WHERE token_hash = ?", tokenHash);
+		}
+	}
+
+	@Override
+	public long usage(String userId) throws SQLException {
+		try (Connection connection = autocommit()) {
+			return query(connection, "SELECT (SELECT COALESCE(SUM(size_bytes), 0) FROM store_items "
+					+ "WHERE owner_id = ? AND retired_by IS NULL) + ? * (SELECT COUNT(*) FROM store_links WHERE owner_id = ?)",
+					r -> r.getLong(1), userId, StoreRows.LINK_BYTES, userId).get(0);
 		}
 	}
 
@@ -224,7 +344,7 @@ final class MySqlPublicationStore implements PublicationStore {
 			Map<String, ItemRow> found = new HashMap<>();
 			for (ItemRow row : select("SELECT " + ITEM_COLUMNS + " FROM store_items WHERE item_id IN ", "", ids, r ->
 					new ItemRow(r.getString(1), r.getString(2), r.getString(3), r.getObject(4, Long.class), r.getBoolean(5),
-							r.getString(6), r.getString(7), r.getString(8), r.getLong(9)))) {
+							r.getString(6), r.getString(7), r.getString(8), r.getString(9), r.getInt(10), r.getLong(11)))) {
 				found.put(row.id(), row);
 			}
 			return found;
@@ -324,9 +444,9 @@ final class MySqlPublicationStore implements PublicationStore {
 			for (ItemRow row : changes.newItems) newItems.add(itemParameters(row));
 			for (ItemRow row : changes.changedItems) changedItems.add(itemParameters(row));
 			batch("INSERT INTO store_items (name, note, due_ms, one_shot, item_version, retired_by, retirement_target, "
-					+ "stamp, item_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", newItems);
+					+ "owner_id, size_bytes, stamp, item_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", newItems);
 			batch("UPDATE store_items SET name = ?, note = ?, due_ms = ?, one_shot = ?, item_version = ?, retired_by = ?, "
-					+ "retirement_target = ?, stamp = ? WHERE item_id = ?", changedItems);
+					+ "retirement_target = ?, owner_id = ?, size_bytes = ?, stamp = ? WHERE item_id = ?", changedItems);
 
 			List<Object[]> newEntries = new ArrayList<>(), changedEntries = new ArrayList<>();
 			for (EntryRow row : changes.newEntryPoints) {
@@ -341,11 +461,12 @@ final class MySqlPublicationStore implements PublicationStore {
 			List<Object[]> removedLinks = new ArrayList<>(), newLinks = new ArrayList<>(), movedLinks = new ArrayList<>();
 			for (String id : changes.removedLinks) removedLinks.add(new Object[] {id});
 			for (LinkRow row : changes.newLinks) {
-				newLinks.add(new Object[] {row.parent(), row.child(), row.position(), row.stamp(), row.id()});
+				newLinks.add(new Object[] {row.parent(), row.child(), row.position(), row.owner(), row.stamp(), row.id()});
 			}
 			for (LinkRow row : changes.movedLinks) movedLinks.add(new Object[] {row.parent(), row.child(), row.position(), row.id()});
 			batch("DELETE FROM store_links WHERE link_id = ?", removedLinks);
-			batch("INSERT INTO store_links (parent_id, child_id, position_no, stamp, link_id) VALUES (?, ?, ?, ?, ?)", newLinks);
+			batch("INSERT INTO store_links (parent_id, child_id, position_no, owner_id, stamp, link_id) "
+					+ "VALUES (?, ?, ?, ?, ?, ?)", newLinks);
 			batch("UPDATE store_links SET parent_id = ?, child_id = ?, position_no = ? WHERE link_id = ?", movedLinks);
 			List<Object[]> retiredLinks = new ArrayList<>();
 			for (String id : changes.retiredLinks) retiredLinks.add(new Object[] {id});
@@ -374,7 +495,7 @@ final class MySqlPublicationStore implements PublicationStore {
 
 		private static Object[] itemParameters(ItemRow row) {
 			return new Object[] {row.name(), row.note(), row.due(), row.oneShot(), row.version(), row.retiredBy(),
-					row.retirementTarget(), row.stamp(), row.id()};
+					row.retirementTarget(), row.owner(), row.size(), row.stamp(), row.id()};
 		}
 
 		private void batch(String sql, List<Object[]> rows) throws SQLException {
@@ -390,7 +511,7 @@ final class MySqlPublicationStore implements PublicationStore {
 	}
 
 	private static LinkRow link(ResultSet r) throws SQLException {
-		return new LinkRow(r.getString(1), r.getString(2), r.getString(3), r.getInt(4), r.getLong(5));
+		return new LinkRow(r.getString(1), r.getString(2), r.getString(3), r.getInt(4), r.getString(5), r.getLong(6));
 	}
 
 	/** Maps a query result while its statement is open. */
