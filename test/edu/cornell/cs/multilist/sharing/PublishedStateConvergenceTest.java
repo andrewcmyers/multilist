@@ -1,5 +1,6 @@
 package edu.cornell.cs.multilist.sharing;
 
+import edu.cornell.cs.multilist.model.Id;
 import edu.cornell.cs.multilist.model.Item;
 import edu.cornell.cs.multilist.model.Sharing.Action;
 import edu.cornell.cs.multilist.model.Sharing.Snapshot;
@@ -59,7 +60,7 @@ final class PublishedStateConvergenceTest {
 		assert a.subscription.confirmed().items.keySet().equals(Set.of(rootA.id(), quiet.id()));
 		assert SharingClient.sync(b.subscription.url, List.of(), null, a.subscription.cursor()).has("snapshot");
 
-		String link = id(ids);
+		Id link = id(ids);
 		SyncEdit linkBranch = SyncEdit.add(id(ids), rootA.id(), branch.id(), link);
 		suite.sendSource(fixture.link, linkBranch).status(linkBranch, "accepted");
 		Reply added = a.sync();
@@ -86,7 +87,7 @@ final class PublishedStateConvergenceTest {
 		assert Wire.actions(a.subscription.pending()).similar(Wire.actions(List.of(unlink)));
 
 		SyncEdit update = SyncEdit.content(id(ids), join.id(), "note", "", "Keep through B");
-		String newItem = id(ids);
+		Id newItem = id(ids);
 		SyncEdit create = SyncEdit.create(id(ids), newItem, branch.id(), id(ids), "New task", "", null, false);
 		b.edit(update);
 		b.edit(create);
@@ -125,13 +126,13 @@ final class PublishedStateConvergenceTest {
 		Item map = item(ids, "Map");
 		Item lamp = item(ids, "Lamp");
 		lamp.setRemoveOnFulfill(true);
-		Set<String> fixedLinks = new HashSet<>();
+		Set<Id> fixedLinks = new HashSet<>();
 		fixedLink(shared, packing, ids, fixedLinks);
 		fixedLink(shared, supplies, ids, fixedLinks);
 		fixedLink(packing, map, ids, fixedLinks);
 		fixedLink(supplies, map, ids, fixedLinks);
 		fixedLink(shared, map, ids, fixedLinks);
-		String parallel = id(ids);
+		Id parallel = id(ids);
 		packing.addSharedKid(map, parallel);
 		packing.addSharedKid(lamp, id(ids));
 		Fixture fixture = separateRoots ? overlappingFixture(suite, shared, ids, fixedLinks) : suite.new Fixture(shared);
@@ -204,7 +205,7 @@ final class PublishedStateConvergenceTest {
 	}
 
 	/** Publish two distinct branches with a common diamond-shaped subgraph. */
-	private static Fixture overlappingFixture(ConcurrentSyncTest suite, Item shared, Random ids, Set<String> fixedLinks)
+	private static Fixture overlappingFixture(ConcurrentSyncTest suite, Item shared, Random ids, Set<Id> fixedLinks)
 			throws Exception {
 		Item source = item(ids, "Published checklists");
 		Item rootA = item(ids, "Weekend plan");
@@ -219,8 +220,8 @@ final class PublishedStateConvergenceTest {
 	}
 
 	/** Keep each access path and the shared diamond present throughout generated edits. */
-	private static void fixedLink(Item parent, Item child, Random ids, Set<String> fixedLinks) {
-		String link = id(ids);
+	private static void fixedLink(Item parent, Item child, Random ids, Set<Id> fixedLinks) {
+		Id link = id(ids);
 		parent.addSharedKid(child, link);
 		fixedLinks.add(link);
 	}
@@ -229,7 +230,7 @@ final class PublishedStateConvergenceTest {
 	private static void deliver(Client client, List<Action> batch) throws Exception {
 		int count = client.subscription.pending().size();
 		Reply reply = client.send(batch);
-		List<String> expected = batch.stream().map(Action::opId).toList();
+		List<Id> expected = batch.stream().map(Action::opId).toList();
 		assert new ArrayList<>(reply.statuses.keySet()).equals(expected) : "Incorrect receipts for submitted batch";
 		client.apply(reply);
 		assert client.subscription.pending().size() == count - batch.size() : "Outbox did not drain";
@@ -243,7 +244,7 @@ final class PublishedStateConvergenceTest {
 	}
 
 	/** Apply one locally valid action to this replica without reaching the server. */
-	private static void editOffline(Client client, Random random, Random ids, Set<String> fixedLinks, String label)
+	private static void editOffline(Client client, Random random, Random ids, Set<Id> fixedLinks, String label)
 			throws Exception {
 		List<Item> choices = new ArrayList<>(reachableInDisplayOrder(client.root));
 		Item item = choices.get(random.nextInt(choices.size()));
@@ -259,9 +260,9 @@ final class PublishedStateConvergenceTest {
 				return;
 			}
 			case 1: {
-				List<String> links = new ArrayList<>();
+				List<Id> links = new ArrayList<>();
 				for (Item child : item.orderedKids()) {
-					for (String link : item.linkIds(child)) if (!fixedLinks.contains(link)) links.add(link);
+					for (Id link : item.linkIds(child)) if (!fixedLinks.contains(link)) links.add(link);
 				}
 				if (links.isEmpty()) break;
 				client.edit(SyncEdit.remove(id(ids), item.id(), links.get(random.nextInt(links.size()))));
@@ -291,18 +292,18 @@ final class PublishedStateConvergenceTest {
 
 	/** Require both clients to settle to the server and remain there on another empty sync. */
 	static void assertQuiescent(Client a, Client b, Snapshot server, String context) throws Exception {
-		Map<String, ItemState> expected = publishedState(server.items.get(server.root));
+		Map<Id, ItemState> expected = publishedState(server.items.get(server.root));
 		assertSettled(a, server.root, expected, context + ", client A");
 		assertSettled(b, server.root, expected, context + ", client B");
 	}
 
 	/** Compare each full URL view and the nonempty common DAG against the server. */
-	private static void assertDAGQuiescent(Client a, Client b, String shared, String join, String context)
+	private static void assertDAGQuiescent(Client a, Client b, Id shared, Id join, String context)
 			throws Exception {
 		Snapshot serverA = a.server(), serverB = b.server();
 		assert serverA.items.containsKey(shared) && serverB.items.containsKey(shared)
 				: context + " lost the shared subtree";
-		Map<String, ItemState> common = publishedState(serverA.items.get(shared));
+		Map<Id, ItemState> common = publishedState(serverA.items.get(shared));
 		assert common.containsKey(join) && common.get(join).parents().size() >= 3
 				: context + " lost the multi-parent join";
 		assertPublishedState(common, publishedState(serverB.items.get(shared)), context + ", server's other URL");
@@ -313,7 +314,7 @@ final class PublishedStateConvergenceTest {
 	}
 
 	/** Refresh a drained client twice and require the second reply to be a no-op. */
-	private static void assertSettled(Client client, String root, Map<String, ItemState> expected, String context)
+	private static void assertSettled(Client client, Id root, Map<Id, ItemState> expected, String context)
 			throws Exception {
 		assert !client.sharing.hasPending() : context + " still has pending actions";
 		for (int refresh = 0; refresh < 2; refresh++) {
@@ -329,26 +330,26 @@ final class PublishedStateConvergenceTest {
 	}
 
 	/** Find the shared item's visible instance on this device. */
-	private static Item localItem(Client client, String id) {
+	private static Item localItem(Client client, Id id) {
 		return client.model.root.reachableItems().stream().filter(item -> item.id().equals(id))
 				.findFirst().orElse(null);
 	}
 
 	/** Compare shared state by UUID while omitting client-specific incoming links and view settings. */
-	private static Map<String, ItemState> publishedState(Item root) {
+	private static Map<Id, ItemState> publishedState(Item root) {
 		if (root == null) return Map.of();
 		Set<Item> visible = reachableInDisplayOrder(root);
-		Map<String, ItemState> state = new TreeMap<>();
-		Set<String> linkIds = new HashSet<>();
+		Map<Id, ItemState> state = new TreeMap<>();
+		Set<Id> linkIds = new HashSet<>();
 		for (Item item : visible) {
 			assert item.invariant() : "Broken parent/child references for " + item.id();
 			List<Attachment> children = new ArrayList<>();
 			for (Item child : item.orderedKids()) {
-				List<String> links = item.linkIds(child);
-				for (String link : links) assert linkIds.add(link) : "Duplicate link ID " + link;
+				List<Id> links = item.linkIds(child);
+				for (Id link : links) assert linkIds.add(link) : "Duplicate link ID " + link;
 				children.add(new Attachment(child.id(), List.copyOf(links)));
 			}
-			Set<String> parents = new TreeSet<>();
+			Set<Id> parents = new TreeSet<>();
 			for (Item parent : item.parents()) {
 				if (visible.contains(parent)) parents.add(parent.id());
 			}
@@ -361,11 +362,11 @@ final class PublishedStateConvergenceTest {
 	}
 
 	/** Report the first differing item to make a seeded failure reproducible. */
-	private static void assertPublishedState(Map<String, ItemState> expected, Map<String, ItemState> actual,
+	private static void assertPublishedState(Map<Id, ItemState> expected, Map<Id, ItemState> actual,
 			String context) {
 		assert expected.keySet().equals(actual.keySet()) : context + " has different reachable items"
 				+ "\nserver: " + expected.keySet() + "\nclient: " + actual.keySet();
-		for (Map.Entry<String, ItemState> entry : expected.entrySet()) {
+		for (Map.Entry<Id, ItemState> entry : expected.entrySet()) {
 			ItemState local = actual.get(entry.getKey());
 			assert entry.getValue().equals(local) : context + ", item " + entry.getKey()
 					+ "\nserver: " + entry.getValue() + "\nclient: " + local;
@@ -391,13 +392,13 @@ final class PublishedStateConvergenceTest {
 		return item;
 	}
 
-	private static String id(Random ids) {
-		return new UUID((ids.nextLong() & 0xffffffffffff0fffL) | 0x4000L,
-				(ids.nextLong() & 0x3fffffffffffffffL) | 0x8000000000000000L).toString();
+	private static Id id(Random ids) {
+		return Id.parse(new UUID((ids.nextLong() & 0xffffffffffff0fffL) | 0x4000L,
+				(ids.nextLong() & 0x3fffffffffffffffL) | 0x8000000000000000L).toString());
 	}
 
-	private record Attachment(String child, List<String> ids) {}
+	private record Attachment(Id child, List<Id> ids) {}
 
 	private record ItemState(String name, String note, Long due, boolean oneShot, boolean complete,
-			Set<String> completionIds, boolean incompleteDescendants, List<Attachment> children, Set<String> parents) {}
+			Set<Id> completionIds, boolean incompleteDescendants, List<Attachment> children, Set<Id> parents) {}
 }

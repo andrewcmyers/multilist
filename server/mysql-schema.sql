@@ -7,13 +7,17 @@
 -- transaction of its own, which also adds it to store_stamps. Its commit removes it from
 -- store_stamps. The rows a transaction changes record its stamp.
 --
+-- IDs: every UUID (items, links, operations, completions, users, and the store) is kept as its
+-- 16 bytes in a BINARY(16) column. A database made when they were kept as text, in CHAR(36)
+-- columns, needs mysql-binary-ids-migration.sql applied.
+--
 -- Users: an item or link records the user who added it, whose space it uses (owner_id, null
 -- for those added before users or by no user), and an item its size. A database made before
 -- users needs mysql-users-migration.sql applied first.
 
 CREATE TABLE IF NOT EXISTS store_state (
     id TINYINT PRIMARY KEY,
-    store_id CHAR(36) NOT NULL,
+    store_id BINARY(16) NOT NULL,
     last_stamp BIGINT NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
 
@@ -23,22 +27,22 @@ CREATE TABLE IF NOT EXISTS store_stamps (
 ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
 
 CREATE TABLE IF NOT EXISTS store_items (
-    item_id CHAR(36) PRIMARY KEY,
+    item_id BINARY(16) PRIMARY KEY,
     name TEXT CHARACTER SET utf8mb4,
     note MEDIUMTEXT CHARACTER SET utf8mb4,
     due_ms BIGINT,
     one_shot BOOLEAN NOT NULL,
-    item_version CHAR(36),
-    retired_by CHAR(36),
-    retirement_target CHAR(36),
-    owner_id CHAR(36),
+    item_version BINARY(16),
+    retired_by BINARY(16),
+    retirement_target BINARY(16),
+    owner_id BINARY(16),
     size_bytes INT NOT NULL DEFAULT 0,
     stamp BIGINT NOT NULL,
     KEY items_by_owner (owner_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
 
 CREATE TABLE IF NOT EXISTS store_entry_points (
-    item_id CHAR(36) PRIMARY KEY,
+    item_id BINARY(16) PRIMARY KEY,
     since_ms BIGINT NOT NULL,
     rate_minute BIGINT NOT NULL DEFAULT -1,
     used_operations INT NOT NULL DEFAULT 0,
@@ -46,11 +50,11 @@ CREATE TABLE IF NOT EXISTS store_entry_points (
 ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
 
 CREATE TABLE IF NOT EXISTS store_links (
-    link_id CHAR(36) PRIMARY KEY,
-    parent_id CHAR(36) NOT NULL,
-    child_id CHAR(36) NOT NULL,
+    link_id BINARY(16) PRIMARY KEY,
+    parent_id BINARY(16) NOT NULL,
+    child_id BINARY(16) NOT NULL,
     position_no INT NOT NULL,
-    owner_id CHAR(36),
+    owner_id BINARY(16),
     stamp BIGINT NOT NULL,
     KEY links_by_parent (parent_id, position_no),
     KEY links_by_child (child_id),
@@ -60,20 +64,20 @@ CREATE TABLE IF NOT EXISTS store_links (
 ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
 
 CREATE TABLE IF NOT EXISTS store_retired_links (
-    link_id CHAR(36) PRIMARY KEY
+    link_id BINARY(16) PRIMARY KEY
 ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
 
 CREATE TABLE IF NOT EXISTS store_completion_ids (
-    item_id CHAR(36) NOT NULL,
-    completion_id CHAR(36) NOT NULL,
+    item_id BINARY(16) NOT NULL,
+    completion_id BINARY(16) NOT NULL,
     cleared BOOLEAN NOT NULL,
     PRIMARY KEY (item_id, completion_id),
     FOREIGN KEY (item_id) REFERENCES store_items (item_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
 
 CREATE TABLE IF NOT EXISTS store_retirement_visibility (
-    item_id CHAR(36) NOT NULL,
-    root_id CHAR(36) NOT NULL,
+    item_id BINARY(16) NOT NULL,
+    root_id BINARY(16) NOT NULL,
     PRIMARY KEY (item_id, root_id),
     KEY visibility_by_root (root_id),
     FOREIGN KEY (item_id) REFERENCES store_items (item_id),
@@ -81,8 +85,8 @@ CREATE TABLE IF NOT EXISTS store_retirement_visibility (
 ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
 
 CREATE TABLE IF NOT EXISTS store_receipts (
-    op_id CHAR(36) PRIMARY KEY,
-    submitted_root CHAR(36) NOT NULL,
+    op_id BINARY(16) PRIMARY KEY,
+    submitted_root BINARY(16) NOT NULL,
     receipt_order BIGINT NOT NULL AUTO_INCREMENT,
     outcome VARCHAR(12) NOT NULL,
     reason VARCHAR(16),
@@ -95,7 +99,7 @@ CREATE TABLE IF NOT EXISTS store_receipts (
 -- Users sign in with their email address, in lowercase. password_hash records its method.
 -- quota_bytes is the space the items and links they add may use.
 CREATE TABLE IF NOT EXISTS account_users (
-    user_id CHAR(36) PRIMARY KEY,
+    user_id BINARY(16) PRIMARY KEY,
     email VARCHAR(254) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
     password_hash VARCHAR(200) NOT NULL,
     quota_bytes BIGINT NOT NULL,
@@ -116,7 +120,7 @@ CREATE TABLE IF NOT EXISTS account_signups (
 -- Sessions, by the SHA-256 hash of their token, which only the client keeps.
 CREATE TABLE IF NOT EXISTS account_sessions (
     token_hash CHAR(64) PRIMARY KEY,
-    user_id CHAR(36) NOT NULL,
+    user_id BINARY(16) NOT NULL,
     created_ms BIGINT NOT NULL,
     used_ms BIGINT NOT NULL,
     KEY sessions_by_user (user_id),
@@ -127,7 +131,7 @@ CREATE TABLE IF NOT EXISTS account_sessions (
 -- until it expires.
 CREATE TABLE IF NOT EXISTS account_pairings (
     code_hash CHAR(64) PRIMARY KEY,
-    user_id CHAR(36) NOT NULL,
+    user_id BINARY(16) NOT NULL,
     expires_ms BIGINT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES account_users (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;

@@ -1,5 +1,6 @@
 package edu.cornell.cs.multilist.sharing
 
+import edu.cornell.cs.multilist.model.Id
 import edu.cornell.cs.multilist.model.Sharing.Action
 import edu.cornell.cs.multilist.model.Sharing.Snapshot
 import edu.cornell.cs.multilist.model.isCanonicalId
@@ -103,12 +104,12 @@ object SharingProtocol {
     @Throws(SharingException::class)
     fun canonicalLink(input: String): String {
         val trimmed = input.trim()
-        return link(originOfLink(trimmed), trimmed.substring(trimmed.lastIndexOf('/') + 1))
+        return link(originOfLink(trimmed), Id.parse(trimmed.substring(trimmed.lastIndexOf('/') + 1)))
     }
 
     /** Return the share link of the item [id] on the server with the canonical origin [origin]. */
     @JvmStatic
-    fun link(origin: String, id: String): String = origin + ROOT_PATH + id
+    fun link(origin: String, id: Id): String = origin + ROOT_PATH + id
 
     /** Return a request that publishes [graph] at [link] in the session [token]. */
     @JvmStatic

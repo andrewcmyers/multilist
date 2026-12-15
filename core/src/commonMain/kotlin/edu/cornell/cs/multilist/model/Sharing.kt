@@ -5,33 +5,29 @@ import kotlin.jvm.JvmOverloads
 import kotlin.jvm.JvmStatic
 
 /** Device-local subscriptions and pending actions for published checklists. */
-class Sharing : JavaSerializable {
+class Sharing {
     private val subscriptions: MutableMap<String, Subscription> = LinkedHashMap()
 
-    /** The operation IDs of pending actions in the order the user made them. Null in data saved before it existed. */
-    private var outboxOrder: MutableList<String>? = ArrayList()
+    /** The operation IDs of pending actions in the order the user made them. */
+    private var outboxOrder: MutableList<Id> = ArrayList()
     private var confirmedHome: String? = null
 
     /** The complete visible graph of one publication. */
     class Snapshot @JvmOverloads constructor(
         /** The ID of the published root. */
-        @JvmField val root: String,
+        @JvmField val root: Id,
         /** The items, by ID. */
-        @JvmField val items: MutableMap<String, Item>,
+        @JvmField val items: MutableMap<Id, Item>,
         /** The completion version of each item, by ID. */
-        @JvmField val versions: MutableMap<String, String>,
+        @JvmField val versions: MutableMap<Id, Id>,
         /** The IDs of one-shot items known to have been retired. */
-        @JvmField val retiredItems: Set<String> = emptySet(),
-    ) : JavaSerializable {
-        private companion object {
-            private const val serialVersionUID = 1L
-        }
-    }
+        @JvmField val retiredItems: Set<Id> = emptySet(),
+    )
 
     /** One action in an ordered sync batch. */
-    interface Action : JavaSerializable {
+    interface Action {
         /** Return the stable identity used for receipts and retries. */
-        fun opId(): String
+        fun opId(): Id
     }
 
     /** A pending action paired with the subscription through which the user made it. */
@@ -55,36 +51,34 @@ class Sharing : JavaSerializable {
 
     /** A durable check-off or reopen with a stable operation ID. */
     class Checkoff private constructor(
-        @JvmField val opId: String,
+        @JvmField val opId: Id,
         /** The ID of the item checked off or reopened. */
-        @JvmField val itemId: String,
+        @JvmField val itemId: Id,
         /** Whether the action completes the item, rather than reopening it. */
         @JvmField val completed: Boolean,
-        /** The completion IDs a reopen observed. Null in data saved before they were recorded. */
-        internal val observedCompletionIds: List<String>,
+        /** The completion IDs a reopen observed. */
+        internal val observedCompletionIds: List<Id>,
     ) : Action {
-        override fun opId(): String = opId
+        override fun opId(): Id = opId
 
         /** Return the completion IDs a reopen observed when it was queued. */
-        fun observedCompletionIds(): List<String> = ArrayList(observedCompletionIds)
+        fun observedCompletionIds(): List<Id> = ArrayList(observedCompletionIds)
 
         /** Return the completion IDs that result from applying this action to [active]. */
-        fun applyTo(active: Set<String>): Set<String> {
+        fun applyTo(active: Set<Id>): Set<Id> {
             val result = HashSet(active)
             if (completed) result.add(opId) else result.removeAll(observedCompletionIds)
             return sortedIds(result)
         }
 
         companion object {
-            private const val serialVersionUID = 1L
-
             /** Make a completion action, whose operation ID [opId] is also its completion ID. */
             @JvmStatic
-            fun complete(opId: String, itemId: String): Checkoff = Checkoff(opId, itemId, true, emptyList())
+            fun complete(opId: Id, itemId: Id): Checkoff = Checkoff(opId, itemId, true, emptyList())
 
             /** Make a reopen action that clears the completion IDs [observed] that the user saw. */
             @JvmStatic
-            fun openItem(opId: String, itemId: String, observed: Collection<String>): Checkoff =
+            fun openItem(opId: Id, itemId: Id, observed: Collection<Id>): Checkoff =
                 Checkoff(opId, itemId, false, ArrayList(observed))
         }
     }
@@ -93,39 +87,23 @@ class Sharing : JavaSerializable {
     class Publication internal constructor(
         /** The graph to publish. */
         @JvmField val snapshot: Snapshot,
-        internal val items: MutableMap<String, Item>,
+        internal val items: MutableMap<Id, Item>,
         /** The IDs of the items that are already shared, which the server keeps as they are. */
-        internal val referenced: Set<String>,
+        internal val referenced: Set<Id>,
     )
 
     /** One subscribed root and its local views of the published items. */
     class Subscription internal constructor(
         /** The canonical URL of the published root. */
         @JvmField val url: String,
-        internal val items: MutableMap<String, Item>,
-    ) : JavaSerializable {
-        internal val versions: MutableMap<String, String> = LinkedHashMap()
+        internal val items: MutableMap<Id, Item>,
+    ) {
+        internal val versions: MutableMap<Id, Id> = LinkedHashMap()
         internal val pending: MutableList<Action> = ArrayList()
-        internal var drafts: MutableList<SyncEdit> = ArrayList()
+        internal val drafts: MutableList<SyncEdit> = ArrayList()
         internal var refreshRequired = false
         internal var cursor: String? = null
         internal var confirmed: Snapshot? = null
-
-        /**
-         * Repair a subscription read from Java serialization: restore supported edits and refresh any
-         * preview of an obsolete operation. MLObjectInputStream calls this after reading one.
-         */
-        internal fun repairLegacy() {
-            if (missing(drafts)) drafts = ArrayList()
-            val actions = pending.iterator()
-            while (actions.hasNext()) {
-                val action = actions.next()
-                if (action is Checkoff && missing(action.observedCompletionIds)) {
-                    actions.remove()
-                    refreshRequired = true
-                }
-            }
-        }
 
         /** Return the queued operations in their original order. */
         fun pending(): List<Action> = ArrayList(pending)
@@ -157,21 +135,17 @@ class Sharing : JavaSerializable {
         fun publishes(item: Item): Boolean = rootId() == item.id()
 
         /** Return the ID of the published root, which ends its URL. */
-        internal fun rootId(): String = url.substring(url.lastIndexOf('/') + 1)
-
-        private companion object {
-            private const val serialVersionUID = 1L
-        }
+        internal fun rootId(): Id = Id.parse(url.substring(url.lastIndexOf('/') + 1))
     }
 
     /** Return the confirmed server origin recorded when the last subscription was forgotten, or null. */
     internal fun confirmedHome(): String? = confirmedHome
 
     /** Return the operation IDs of all pending actions in the order the user made them. */
-    internal fun outbox(): List<String> = orderedActions().map { it.action.opId() }
+    internal fun outbox(): List<Id> = orderedActions().map { it.action.opId() }
 
     /** Install restored state: [home], the confirmed server origin, the outbox order, and the subscriptions. */
-    internal fun restore(home: String?, outbox: List<String>, restored: List<Subscription>) {
+    internal fun restore(home: String?, outbox: List<Id>, restored: List<Subscription>) {
         confirmedHome = home
         outboxOrder = ArrayList(outbox)
         subscriptions.clear()
@@ -183,13 +157,12 @@ class Sharing : JavaSerializable {
 
     /** Return pending actions in device order, including actions made through overlapping shares. */
     private fun orderedActions(): List<QueuedAction> {
-        val byId = LinkedHashMap<String, QueuedAction>()
+        val byId = LinkedHashMap<Id, QueuedAction>()
         for (view in subscriptions.values) {
             for (action in view.pending) byId[action.opId()] = QueuedAction(view, action)
         }
-        val order = outboxOrder ?: ArrayList(byId.keys).also { outboxOrder = it }
         val result = ArrayList<QueuedAction>()
-        for (id in order) byId.remove(id)?.let { result.add(it) }
+        for (id in outboxOrder) byId.remove(id)?.let { result.add(it) }
         result.addAll(byId.values)
         return result
     }
@@ -222,9 +195,8 @@ class Sharing : JavaSerializable {
 
     /** Queue an action with its durable position in the device's outbox. */
     private fun enqueue(subscription: Subscription, action: Action) {
-        if (outboxOrder == null) orderedActions()
         subscription.pending.add(action)
-        outboxOrder!!.add(action.opId())
+        outboxOrder.add(action.opId())
     }
 
     /** Return the subscriptions with shared items at or under [current]. */
@@ -268,11 +240,11 @@ class Sharing : JavaSerializable {
         (subscription.knows(child) || confirmedItem(child.id()) === child) && !child.reachableItems().contains(parent)
 
     /** Return the local instance of a server item that some subscription has confirmed, or null. */
-    private fun confirmedItem(id: String): Item? =
+    private fun confirmedItem(id: Id): Item? =
         subscriptions.values.firstOrNull { it.versions.containsKey(id) }?.items?.get(id)
 
     /** Return the local instance of a server item already known through any subscription, or null. */
-    private fun knownItem(id: String): Item? {
+    private fun knownItem(id: Id): Item? {
         for (subscription in subscriptions.values) subscription.items[id]?.let { return it }
         return null
     }
@@ -292,7 +264,7 @@ class Sharing : JavaSerializable {
         if (!isSubscribed(subscription)) return false
         confirmedHome = home()
         subscriptions.remove(subscription.url)
-        outboxOrder?.let { order -> for (action in subscription.pending) order.remove(action.opId()) }
+        for (action in subscription.pending) outboxOrder.remove(action.opId())
         subscription.pending.clear()
         return true
     }
@@ -329,14 +301,14 @@ class Sharing : JavaSerializable {
     @Throws(Item.Warning::class)
     fun preparePublish(root: Item): Publication {
         if (subscription(root) != null) throw Item.Warning("This list is already shared.")
-        val items = LinkedHashMap<String, Item>()
-        val referenced = LinkedHashSet<String>()
+        val items = LinkedHashMap<Id, Item>()
+        val referenced = LinkedHashSet<Id>()
         collect(root, items, referenced)
         if (referenced.isNotEmpty() && hasPending()) {
             throw Item.Warning("Sync the shared lists in this list before sharing it.")
         }
-        val detached = LinkedHashMap<String, Item>()
-        val versions = LinkedHashMap<String, String>()
+        val detached = LinkedHashMap<Id, Item>()
+        val versions = LinkedHashMap<Id, Id>()
         for (item in items.values) {
             val copy = Item.sharedItem(item.id())
             copyFields(item, copy)
@@ -355,7 +327,7 @@ class Sharing : JavaSerializable {
     }
 
     /** Collect the items reachable through child links, adding the IDs of those already shared to [referenced]. */
-    private fun collect(item: Item, items: MutableMap<String, Item>, referenced: MutableSet<String>) {
+    private fun collect(item: Item, items: MutableMap<Id, Item>, referenced: MutableSet<Id>) {
         if (items.containsKey(item.id())) return
         if (subscription(item) != null) referenced.add(item.id())
         items[item.id()] = item
@@ -517,8 +489,8 @@ class Sharing : JavaSerializable {
 
     /** Apply changed server state, marking the actions [resolved] accepted; see the other overloads. */
     @Throws(Item.Warning::class)
-    fun acceptSync(localRoot: Item?, subscription: Subscription, snapshot: Snapshot, resolved: List<String>): Boolean {
-        val outcomes = LinkedHashMap<String, String>()
+    fun acceptSync(localRoot: Item?, subscription: Subscription, snapshot: Snapshot, resolved: List<Id>): Boolean {
+        val outcomes = LinkedHashMap<Id, String>()
         for (id in resolved) outcomes[id] = "accepted"
         return acceptSync(localRoot, subscription, snapshot, outcomes)
     }
@@ -533,7 +505,7 @@ class Sharing : JavaSerializable {
     @Throws(Item.Warning::class)
     fun acceptSync(
         localRoot: Item?, subscription: Subscription, snapshot: Snapshot,
-        outcomes: Map<String, String>, cursor: String? = null,
+        outcomes: Map<Id, String>, cursor: String? = null,
     ): Boolean {
         if (!isSubscribed(subscription)) return false
         checkRoot(subscription.url, snapshot)
@@ -549,15 +521,15 @@ class Sharing : JavaSerializable {
             }
         }
 
-        val localDrafts = LinkedHashMap<String, Item>()
+        val localDrafts = LinkedHashMap<Id, Item>()
         for (pending in subscription.pending) {
             if (pending is SyncEdit && pending.kind == SyncEdit.Kind.CREATE) {
                 val itemId = pending.itemId!!
                 if (!snapshot.items.containsKey(itemId)) subscription.items[itemId]?.let { localDrafts[itemId] = it }
             }
         }
-        val children = LinkedHashMap<String, List<Item>>()
-        val links = LinkedHashMap<String, List<List<String>>>()
+        val children = LinkedHashMap<Id, List<Item>>()
+        val links = LinkedHashMap<Id, List<List<Id>>>()
         for (item in snapshot.items.values) {
             val local = knownItem(item.id())
             if (local != null && item.removeWhenComplete() != local.removeWhenComplete()) {
@@ -628,7 +600,7 @@ class Sharing : JavaSerializable {
             val outcome = outcomes[pending.opId()] ?: continue
             if (pending is SyncEdit && outcome != "accepted") subscription.drafts.add(pending)
             actions.remove()
-            outboxOrder?.remove(pending.opId())
+            outboxOrder.remove(pending.opId())
         }
         replayPending(subscription, snapshot.items.keys, localDrafts)
         rememberVisibleItems()
@@ -639,9 +611,9 @@ class Sharing : JavaSerializable {
     }
 
     /** Restore pending previews in device order across the subscriptions that share refreshed items. */
-    private fun replayPending(refreshed: Subscription, updated: Set<String>, localDrafts: Map<String, Item>) {
+    private fun replayPending(refreshed: Subscription, updated: Set<Id>, localDrafts: Map<Id, Item>) {
         val affected = HashSet(updated)
-        val removedLinks = LinkedHashMap<Subscription, MutableSet<String>>()
+        val removedLinks = LinkedHashMap<Subscription, MutableSet<Id>>()
         for (queued in orderedActions()) {
             val view = queued.subscription
             val action = queued.action
@@ -665,7 +637,7 @@ class Sharing : JavaSerializable {
      * Rebase a pending edit on the current view without changing confirmed versions. A CREATE
      * installs [draft], the local instance of the new item, if given.
      */
-    private fun previewEdit(subscription: Subscription, edit: SyncEdit, retiredLinks: MutableSet<String>, draft: Item?): Boolean {
+    private fun previewEdit(subscription: Subscription, edit: SyncEdit, retiredLinks: MutableSet<Id>, draft: Item?): Boolean {
         val versions = LinkedHashMap(subscription.versions)
         versions.remove(edit.target())
         val view = Snapshot(subscription.rootId(), subscription.items, versions)
@@ -677,7 +649,7 @@ class Sharing : JavaSerializable {
     }
 
     /** Update a parent after previewing a shared attachment edit. */
-    private fun previewParent(parent: Item, actionId: String) {
+    private fun previewParent(parent: Item, actionId: Id) {
         val done = parent.childrenComplete()
         if (done == parent.isComplete() || (parent.removeWhenComplete() && parent.isComplete())) return
         parent.applyCompletionIds(
@@ -707,7 +679,7 @@ class Sharing : JavaSerializable {
      * skipped if [privateOnly]; otherwise, when [actionId] is given, they get the completion IDs the
      * server will infer for that action.
      */
-    private fun refreshParents(item: Item, privateOnly: Boolean, actionId: String? = null) {
+    private fun refreshParents(item: Item, privateOnly: Boolean, actionId: Id? = null) {
         for (parent in item.parents()) {
             val published = subscription(parent) != null
             if (parent.isRoot() && !published) continue
@@ -726,11 +698,9 @@ class Sharing : JavaSerializable {
     }
 
     companion object {
-        private const val serialVersionUID = 1L
-
         /** Return the completion ID that both the client preview and the server's replay infer for [parentId] after [actionId]. */
         @JvmStatic
-        fun inferredCompletionId(actionId: String, parentId: String): String {
+        fun inferredCompletionId(actionId: Id, parentId: Id): Id {
             val key = "multilists:parent-completion:$actionId:$parentId"
             return nameId(key)
         }
@@ -744,7 +714,7 @@ class Sharing : JavaSerializable {
 
         /** Throw Warning unless [snapshot] is of the root that ends [url]. */
         private fun checkRoot(url: String, snapshot: Snapshot) {
-            if (snapshot.root != url.substring(url.lastIndexOf('/') + 1)) {
+            if (snapshot.root.toString() != url.substring(url.lastIndexOf('/') + 1)) {
                 throw Item.Warning("The server returned a different list.")
             }
         }

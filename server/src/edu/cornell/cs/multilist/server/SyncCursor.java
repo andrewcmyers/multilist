@@ -1,5 +1,6 @@
 package edu.cornell.cs.multilist.server;
 
+import edu.cornell.cs.multilist.model.Id;
 import edu.cornell.cs.multilist.model.Item;
 import edu.cornell.cs.multilist.model.Sharing.Snapshot;
 import edu.cornell.cs.multilist.sharing.Wire;
@@ -34,7 +35,7 @@ final class SyncCursor {
 	private SyncCursor() {}
 
 	/** Return the cursor for the watermark and the digest, issued through the item root of the store storeId. */
-	static String encode(String storeId, String root, long watermark, long digest) {
+	static String encode(String storeId, Id root, long watermark, long digest) {
 		if ((watermark & ~WATERMARK_MASK) != 0) throw new IllegalArgumentException("The watermark has too many bits.");
 		long high = ((long) check(storeId, root) << 48) | watermark;
 		String hex = String.format("%016x%016x", high, digest);
@@ -43,7 +44,7 @@ final class SyncCursor {
 	}
 
 	/** Return the position of cursor, or null if it was not issued through the item root of the store storeId. */
-	static Position decode(String cursor, String storeId, String root) {
+	static Position decode(String cursor, String storeId, Id root) {
 		String hex = cursor.replace("-", "");
 		long high = Long.parseUnsignedLong(hex.substring(0, 16), 16);
 		long digest = Long.parseUnsignedLong(hex.substring(16), 16);
@@ -51,19 +52,19 @@ final class SyncCursor {
 		return new Position(high & WATERMARK_MASK, digest);
 	}
 
-	private static int check(String storeId, String root) {
+	private static int check(String storeId, Id root) {
 		byte[] hash = sha256(storeId + ":" + root);
 		return ((hash[0] & 0xff) << 8) | (hash[1] & 0xff);
 	}
 
 	/** Return the digest of the stamps of what root reaches in graph and of the retirements it could see. */
-	static long digest(TransactionGraph graph, String root, Map<String, Long> retirements) {
-		Map<String, Long> stamps = new TreeMap<>();
+	static long digest(TransactionGraph graph, Id root, Map<Id, Long> retirements) {
+		Map<Id, Long> stamps = new TreeMap<>();
 		Item rootItem = graph.items.get(root);
 		if (rootItem != null) for (Item item : rootItem.reachableItems()) stamps.put(item.id(), graph.stamp(item.id()));
-		StringBuilder text = new StringBuilder(root);
-		for (Map.Entry<String, Long> entry : stamps.entrySet()) text.append('\n').append(entry.getKey()).append(' ').append(entry.getValue());
-		for (Map.Entry<String, Long> entry : new TreeMap<>(retirements).entrySet()) {
+		StringBuilder text = new StringBuilder(root.toString());
+		for (Map.Entry<Id, Long> entry : stamps.entrySet()) text.append('\n').append(entry.getKey()).append(' ').append(entry.getValue());
+		for (Map.Entry<Id, Long> entry : new TreeMap<>(retirements).entrySet()) {
 			text.append("\nretired ").append(entry.getKey()).append(' ').append(entry.getValue());
 		}
 		return ByteBuffer.wrap(sha256(text.toString())).getLong();
@@ -73,7 +74,7 @@ final class SyncCursor {
 	 * Return the records, among what root reaches, that changed after the watermark since: items
 	 * stamped later, everything below links stamped later, and later retirements that root could see.
 	 */
-	static JSONObject delta(TransactionGraph graph, String root, long since, Map<String, Long> retirements) {
+	static JSONObject delta(TransactionGraph graph, Id root, long since, Map<Id, Long> retirements) {
 		Item rootItem = graph.items.get(root);
 		List<Item> records = new ArrayList<>();
 		if (rootItem != null) {
@@ -82,7 +83,7 @@ final class SyncCursor {
 			for (Item item : rootItem.reachableItems()) {
 				if (graph.stamp(item.id()) > since) selected.add(item);
 				for (Item child : item) {
-					for (String link : item.linkIds(child)) if (graph.linkStamp(link) > since) branches.add(child);
+					for (Id link : item.linkIds(child)) if (graph.linkStamp(link) > since) branches.add(child);
 				}
 			}
 			Set<Item> below = new HashSet<>();
@@ -93,8 +94,8 @@ final class SyncCursor {
 			selected.addAll(below);
 			for (Item item : graph.items.values()) if (selected.contains(item)) records.add(item);
 		}
-		Set<String> retired = new TreeSet<>();
-		for (Map.Entry<String, Long> entry : retirements.entrySet()) if (entry.getValue() > since) retired.add(entry.getKey());
+		Set<Id> retired = new TreeSet<>();
+		for (Map.Entry<Id, Long> entry : retirements.entrySet()) if (entry.getValue() > since) retired.add(entry.getKey());
 		return Wire.records(new Snapshot(root, graph.items, graph.versions, retired), records);
 	}
 

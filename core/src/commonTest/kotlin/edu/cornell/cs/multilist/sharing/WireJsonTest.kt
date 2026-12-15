@@ -63,10 +63,10 @@ class WireJsonTest {
     /** Only lowercase canonical UUIDs are IDs. */
     @Test
     fun acceptOnlyCanonicalIds() {
-        val id = randomId()
+        val id = randomId().toString()
         assertTrue(isCanonicalId(id))
         assertEquals('4', id[14])
-        assertEquals(id, WireJson.id(id))
+        assertEquals(id, WireJson.id(id).toString())
         assertFalse(isCanonicalId(id.uppercase()))
         assertFailsWith<JsonFormatException> { WireJson.id("1-1-1-1-1") }
         assertFailsWith<JsonFormatException> { WireJson.id(id + "0") }

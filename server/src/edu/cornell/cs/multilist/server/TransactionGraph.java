@@ -1,5 +1,6 @@
 package edu.cornell.cs.multilist.server;
 
+import edu.cornell.cs.multilist.model.Id;
 import edu.cornell.cs.multilist.model.Item;
 import edu.cornell.cs.multilist.model.MilliDate;
 import edu.cornell.cs.multilist.model.Sharing.Snapshot;
@@ -40,53 +41,53 @@ import java.util.TreeSet;
 final class TransactionGraph {
 	private final View view;
 	/** The live items read or created, by ID. */
-	final LinkedHashMap<String, Item> items = new LinkedHashMap<>();
+	final LinkedHashMap<Id, Item> items = new LinkedHashMap<>();
 	/** The version of each live item. */
-	final LinkedHashMap<String, String> versions = new LinkedHashMap<>();
+	final LinkedHashMap<Id, Id> versions = new LinkedHashMap<>();
 	/** The item rows as read, by ID; null for an ID that the store does not have. */
-	private final Map<String, ItemRow> read = new HashMap<>();
+	private final Map<Id, ItemRow> read = new HashMap<>();
 	/** The items this transaction created. */
-	private final Set<String> created = new HashSet<>();
+	private final Set<Id> created = new HashSet<>();
 	/** The stamp of each item's row, the transaction's own once it has saved a change to the row. */
-	private final Map<String, Long> stamps = new HashMap<>();
+	private final Map<Id, Long> stamps = new HashMap<>();
 	/** The completion IDs of each live item as read: ID to whether it is cleared. */
-	private final Map<String, Map<String, Boolean>> readCompletions = new HashMap<>();
+	private final Map<Id, Map<Id, Boolean>> readCompletions = new HashMap<>();
 	/** The cleared completion IDs of each live item. */
-	private final Map<String, Set<String>> cleared = new HashMap<>();
+	private final Map<Id, Set<Id>> cleared = new HashMap<>();
 	/** The child links as read of each item whose children are loaded. */
-	private final Map<String, List<LinkRow>> readLinks = new HashMap<>();
-	private final Map<String, Long> linkStamps = new HashMap<>();
-	private final Set<String> parentsLoaded = new HashSet<>();
+	private final Map<Id, List<LinkRow>> readLinks = new HashMap<>();
+	private final Map<Id, Long> linkStamps = new HashMap<>();
+	private final Set<Id> parentsLoaded = new HashSet<>();
 	/** The link IDs whose existence has been checked, and those found retired. */
-	private final Set<String> checkedLinks = new HashSet<>(), readRetiredLinks = new HashSet<>();
+	private final Set<Id> checkedLinks = new HashSet<>(), readRetiredLinks = new HashSet<>();
 	/** Removed link IDs known to this transaction, including those it removes. */
-	final Set<String> retiredLinks = new HashSet<>();
+	final Set<Id> retiredLinks = new HashSet<>();
 	/** The entry points as read and as changed, by ID, with null for an item checked and found not to be one. */
-	private final Map<String, EntryRow> readEntries = new HashMap<>(), entries = new HashMap<>();
+	private final Map<Id, EntryRow> readEntries = new HashMap<>(), entries = new HashMap<>();
 	/** The retirements visible to each entry point, as read, with their stamps. */
-	private final Map<String, Map<String, Long>> visible = new HashMap<>();
+	private final Map<Id, Map<Id, Long>> visible = new HashMap<>();
 	/** The retirements this transaction makes, with the entry points that could see each. */
-	private final Map<String, ItemRow> retiring = new LinkedHashMap<>();
-	private final Map<String, List<String>> retiringRoots = new HashMap<>();
+	private final Map<Id, ItemRow> retiring = new LinkedHashMap<>();
+	private final Map<Id, List<Id>> retiringRoots = new HashMap<>();
 	private final List<Receipt> receipts = new ArrayList<>();
 	/** The user whose space the items and links this transaction adds use, or null if none. */
-	private final String owner;
+	private final Id owner;
 	private boolean saved;
 
 	/** Read and change the store through view, adding items and links that use the space of owner, if not null. */
-	TransactionGraph(View view, String owner) {
+	TransactionGraph(View view, Id owner) {
 		this.view = view;
 		this.owner = owner;
 	}
 
 	/** Return the live item id, reading it if necessary, or null if it is retired or absent. */
-	Item item(String id) throws SQLException {
+	Item item(Id id) throws SQLException {
 		load(List.of(id));
 		return items.get(id);
 	}
 
 	/** Return whether the item id was retired, by an earlier transaction or this one. */
-	boolean retired(String id) throws SQLException {
+	boolean retired(Id id) throws SQLException {
 		load(List.of(id));
 		if (retiring.containsKey(id)) return true;
 		ItemRow row = read.get(id);
@@ -94,37 +95,37 @@ final class TransactionGraph {
 	}
 
 	/** Return the action that retired id and its item, or null if id is not retired. */
-	ItemRow retirement(String id) throws SQLException {
+	ItemRow retirement(Id id) throws SQLException {
 		if (!retired(id)) return null;
 		return retiring.containsKey(id) ? retiring.get(id) : read.get(id);
 	}
 
 	/** Read the item rows of ids that have not been read. */
-	void load(Collection<String> ids) throws SQLException {
-		List<String> needed = new ArrayList<>();
-		for (String id : ids) if (!read.containsKey(id) && !created.contains(id) && !needed.contains(id)) needed.add(id);
+	void load(Collection<Id> ids) throws SQLException {
+		List<Id> needed = new ArrayList<>();
+		for (Id id : ids) if (!read.containsKey(id) && !created.contains(id) && !needed.contains(id)) needed.add(id);
 		if (needed.isEmpty()) return;
-		Map<String, ItemRow> rows = view.items(needed);
-		List<String> live = new ArrayList<>();
-		for (String id : needed) {
+		Map<Id, ItemRow> rows = view.items(needed);
+		List<Id> live = new ArrayList<>();
+		for (Id id : needed) {
 			ItemRow row = rows.get(id);
 			read.put(id, row);
 			if (row != null && !row.retired()) live.add(id);
 		}
-		Map<String, Map<String, Boolean>> completions = new HashMap<>();
-		for (String id : live) completions.put(id, new TreeMap<>());
+		Map<Id, Map<Id, Boolean>> completions = new HashMap<>();
+		for (Id id : live) completions.put(id, new TreeMap<>());
 		if (!live.isEmpty()) {
 			for (CompletionRow row : view.completions(live)) completions.get(row.item()).put(row.completionId(), row.cleared());
 		}
-		for (String id : live) {
+		for (Id id : live) {
 			ItemRow row = rows.get(id);
 			Item item = Item.sharedItem(id);
 			item.setName(row.name());
 			item.setNote(row.note());
 			item.setDueDate(row.due() == null ? null : new MilliDate(row.due()));
 			item.setRemoveOnFulfill(row.oneShot());
-			Set<String> active = new TreeSet<>(), clearedIds = new TreeSet<>();
-			for (Map.Entry<String, Boolean> completion : completions.get(id).entrySet()) {
+			Set<Id> active = new TreeSet<>(), clearedIds = new TreeSet<>();
+			for (Map.Entry<Id, Boolean> completion : completions.get(id).entrySet()) {
 				(completion.getValue() ? clearedIds : active).add(completion.getKey());
 			}
 			item.applyCompletionIds(active);
@@ -137,8 +138,8 @@ final class TransactionGraph {
 	}
 
 	/** Add item, which this transaction created with the given version, with no links in the store. */
-	void create(Item item, String version) {
-		String id = item.id();
+	void create(Item item, Id version) {
+		Id id = item.id();
 		items.put(id, item);
 		versions.put(id, version);
 		created.add(id);
@@ -147,7 +148,7 @@ final class TransactionGraph {
 	}
 
 	/** Return the cleared completion IDs of the live item id, which may be changed. */
-	Set<String> cleared(String id) {
+	Set<Id> cleared(Id id) {
 		return cleared.computeIfAbsent(id, ignored -> new TreeSet<>());
 	}
 
@@ -157,14 +158,14 @@ final class TransactionGraph {
 
 	/** Attach all the child links of the given items. */
 	private void loadChildren(Collection<Item> parents) throws SQLException {
-		List<String> needed = new ArrayList<>();
+		List<Id> needed = new ArrayList<>();
 		for (Item parent : parents) if (!childrenLoaded(parent) && !needed.contains(parent.id())) needed.add(parent.id());
 		if (needed.isEmpty()) return;
 		List<LinkRow> rows = view.linksFrom(needed);
-		List<String> children = new ArrayList<>();
+		List<Id> children = new ArrayList<>();
 		for (LinkRow row : rows) children.add(row.child());
 		load(children);
-		for (String id : needed) readLinks.put(id, new ArrayList<>());
+		for (Id id : needed) readLinks.put(id, new ArrayList<>());
 		for (LinkRow row : rows) {
 			Item child = items.get(row.child());
 			if (child == null) throw new IllegalStateException("A link names an item that is not live.");
@@ -193,14 +194,14 @@ final class TransactionGraph {
 		visited.add(item);
 		List<Item> level = List.of(item);
 		while (!level.isEmpty()) {
-			List<String> needed = new ArrayList<>();
+			List<Id> needed = new ArrayList<>();
 			for (Item child : level) if (!parentsLoaded.contains(child.id())) needed.add(child.id());
 			if (!needed.isEmpty()) {
-				List<String> parentIds = new ArrayList<>();
+				List<Id> parentIds = new ArrayList<>();
 				for (LinkRow row : view.linksTo(needed)) parentIds.add(row.parent());
 				load(parentIds);
 				List<Item> parents = new ArrayList<>();
-				for (String id : parentIds) parents.add(Objects.requireNonNull(items.get(id), "A link names a retired parent."));
+				for (Id id : parentIds) parents.add(Objects.requireNonNull(items.get(id), "A link names a retired parent."));
 				loadChildren(parents);
 				parentsLoaded.addAll(needed);
 			}
@@ -212,18 +213,18 @@ final class TransactionGraph {
 	}
 
 	/** Return which of the given items are entry points. */
-	private Set<String> entryPointsAmong(Collection<String> ids) throws SQLException {
-		List<String> needed = new ArrayList<>();
-		for (String id : ids) if (!entries.containsKey(id) && !created.contains(id)) needed.add(id);
+	private Set<Id> entryPointsAmong(Collection<Id> ids) throws SQLException {
+		List<Id> needed = new ArrayList<>();
+		for (Id id : ids) if (!entries.containsKey(id) && !created.contains(id)) needed.add(id);
 		if (!needed.isEmpty()) {
-			Map<String, EntryRow> rows = view.entryPoints(needed);
-			for (String id : needed) {
+			Map<Id, EntryRow> rows = view.entryPoints(needed);
+			for (Id id : needed) {
 				readEntries.put(id, rows.get(id));
 				entries.put(id, rows.get(id));
 			}
 		}
-		Set<String> found = new TreeSet<>();
-		for (String id : ids) if (entries.get(id) != null) found.add(id);
+		Set<Id> found = new TreeSet<>();
+		for (Id id : ids) if (entries.get(id) != null) found.add(id);
 		return found;
 	}
 
@@ -233,8 +234,8 @@ final class TransactionGraph {
 	}
 
 	/** Return the entry points that reach item, in order. */
-	Set<String> entryPointsAbove(Item item) throws SQLException {
-		List<String> ids = new ArrayList<>();
+	Set<Id> entryPointsAbove(Item item) throws SQLException {
+		List<Id> ids = new ArrayList<>();
 		for (Item ancestor : loadAncestors(item)) ids.add(ancestor.id());
 		return entryPointsAmong(ids);
 	}
@@ -245,7 +246,7 @@ final class TransactionGraph {
 		Set<Item> visited = new HashSet<>();
 		Deque<Item> remaining = new ArrayDeque<>();
 		remaining.add(item);
-		List<String> ids = new ArrayList<>();
+		List<Id> ids = new ArrayList<>();
 		while (!remaining.isEmpty()) {
 			Item next = remaining.remove();
 			if (next == excluded || !visited.add(next)) continue;
@@ -260,7 +261,7 @@ final class TransactionGraph {
 	 * it, which orders the writes through one link: call this before reading anything else, so that
 	 * they wait here rather than deadlock over what they read.
 	 */
-	EntryRow enter(String id) throws SQLException {
+	EntryRow enter(Id id) throws SQLException {
 		if (view.writes() && !entries.containsKey(id) && !created.contains(id)) {
 			EntryRow row = view.lockEntryPoint(id);
 			readEntries.put(id, row);
@@ -276,32 +277,32 @@ final class TransactionGraph {
 	}
 
 	/** Record the operations that the entry point id has used in the minute. */
-	void setRate(String id, long minute, int used) {
+	void setRate(Id id, long minute, int used) {
 		EntryRow entry = entries.get(id);
 		entries.put(id, new EntryRow(id, entry.since(), minute, used));
 	}
 
 	/** Return the retirements that the entry point root could see, with their stamps. */
-	Map<String, Long> visibleRetirements(String root) throws SQLException {
-		Map<String, Long> found = visible.get(root);
+	Map<Id, Long> visibleRetirements(Id root) throws SQLException {
+		Map<Id, Long> found = visible.get(root);
 		if (found == null) {
 			found = new TreeMap<>(view.retirementsVisibleTo(root));
 			visible.put(root, found);
 		}
-		Map<String, Long> result = new TreeMap<>(found);
-		for (Map.Entry<String, List<String>> retirement : retiringRoots.entrySet()) {
+		Map<Id, Long> result = new TreeMap<>(found);
+		for (Map.Entry<Id, List<Id>> retirement : retiringRoots.entrySet()) {
 			if (retirement.getValue().contains(root)) result.put(retirement.getKey(), retiring.get(retirement.getKey()).stamp());
 		}
 		return result;
 	}
 
 	/** Return whether the item id is retired and was visible through the entry point root. */
-	boolean visibleRetirement(String root, String id) throws SQLException {
+	boolean visibleRetirement(Id root, Id id) throws SQLException {
 		return visibleRetirements(root).containsKey(id);
 	}
 
 	/** Return the given receipts. */
-	Map<String, Receipt> receipts(Collection<String> opIds) throws SQLException {
+	Map<Id, Receipt> receipts(Collection<Id> opIds) throws SQLException {
 		return view.receipts(opIds);
 	}
 
@@ -313,29 +314,29 @@ final class TransactionGraph {
 	 * Return which of the given link IDs the store had used, live or removed, when the transaction began. The parents of the
 	 * live links are loaded with their children, so SyncEdit sees those links.
 	 */
-	Set<String> usedLinks(Collection<String> ids) throws SQLException {
-		List<String> needed = new ArrayList<>();
-		for (String id : ids) if (checkedLinks.add(id)) needed.add(id);
+	Set<Id> usedLinks(Collection<Id> ids) throws SQLException {
+		List<Id> needed = new ArrayList<>();
+		for (Id id : ids) if (checkedLinks.add(id)) needed.add(id);
 		if (!needed.isEmpty()) {
 			List<LinkRow> live = view.links(needed);
-			List<String> parents = new ArrayList<>();
+			List<Id> parents = new ArrayList<>();
 			for (LinkRow row : live) parents.add(row.parent());
 			load(parents);
 			List<Item> parentItems = new ArrayList<>();
-			for (String id : parents) parentItems.add(items.get(id));
+			for (Id id : parents) parentItems.add(items.get(id));
 			loadChildren(parentItems);
-			Set<String> removed = view.retiredLinks(needed);
+			Set<Id> removed = view.retiredLinks(needed);
 			readRetiredLinks.addAll(removed);
 			retiredLinks.addAll(removed);
 		}
-		Set<String> used = new HashSet<>();
-		for (String id : ids) if (retiredLinks.contains(id) || linkStamps.containsKey(id)) used.add(id);
+		Set<Id> used = new HashSet<>();
+		for (Id id : ids) if (retiredLinks.contains(id) || linkStamps.containsKey(id)) used.add(id);
 		return used;
 	}
 
 	/** Retire item, which opId on actionItem completed, announcing it to roots. Its links must already be removed. */
-	void retire(Item item, String opId, String actionItem, List<String> roots) {
-		String id = item.id();
+	void retire(Item item, Id opId, Id actionItem, List<Id> roots) {
+		Id id = item.id();
 		items.remove(id);
 		versions.remove(id);
 		ItemRow row = read.get(id);
@@ -345,24 +346,24 @@ final class TransactionGraph {
 	}
 
 	/** Return the user whose space the live item id uses, or null if none. */
-	String ownerOf(String id) {
+	Id ownerOf(Id id) {
 		if (created.contains(id)) return owner;
 		ItemRow row = read.get(id);
 		return row == null ? null : row.owner();
 	}
 
 	/** Return the graph as seen through the item root. */
-	Snapshot scope(String root) {
+	Snapshot scope(Id root) {
 		return new Snapshot(root, items, versions);
 	}
 
 	/** Return the stamp of the live item id's row. */
-	long stamp(String id) {
+	long stamp(Id id) {
 		return stamps.get(id);
 	}
 
 	/** Return the stamp of the link id, which the parent reaches and whose children are loaded. */
-	long linkStamp(String id) {
+	long linkStamp(Id id) {
 		return linkStamps.get(id);
 	}
 
@@ -374,10 +375,10 @@ final class TransactionGraph {
 		if (saved) throw new IllegalStateException("A transaction saves its changes once.");
 		long stamp = view.writes() ? view.stamp() : 0;
 		Changes changes = new Changes();
-		Map<String, Long> stamped = new HashMap<>();
-		Map<String, Long> newLinkStamps = new HashMap<>();
+		Map<Id, Long> stamped = new HashMap<>();
+		Map<Id, Long> newLinkStamps = new HashMap<>();
 		for (Item item : items.values()) {
-			String id = item.id();
+			Id id = item.id();
 			ItemRow before = read.get(id);
 			ItemRow row = new ItemRow(id, item.name(), item.note(), SyncEdit.dueOf(item), item.removeWhenComplete(),
 					versions.get(id), null, null, before == null ? owner : before.owner(),
@@ -393,14 +394,14 @@ final class TransactionGraph {
 			}
 		}
 		for (ItemRow retirement : retiring.values()) {
-			String id = retirement.id();
+			Id id = retirement.id();
 			diffLinks(id, null, stamp, changes, newLinkStamps);
 			diffCompletions(id, Map.of(), changes);
 			(created.contains(id) ? changes.newItems : changes.changedItems).add(retirement.withStamp(stamp));
-			for (String root : retiringRoots.get(id)) changes.visibility.add(new VisibilityRow(id, root));
+			for (Id root : retiringRoots.get(id)) changes.visibility.add(new VisibilityRow(id, root));
 		}
-		for (String link : new TreeSet<>(retiredLinks)) if (!readRetiredLinks.contains(link)) changes.retiredLinks.add(link);
-		for (Map.Entry<String, EntryRow> entry : entries.entrySet()) {
+		for (Id link : new TreeSet<>(retiredLinks)) if (!readRetiredLinks.contains(link)) changes.retiredLinks.add(link);
+		for (Map.Entry<Id, EntryRow> entry : entries.entrySet()) {
 			EntryRow old = readEntries.get(entry.getKey()), current = entry.getValue();
 			if (current == null || current.equals(old)) continue;
 			(old == null ? changes.newEntryPoints : changes.changedEntryPoints).add(current);
@@ -420,25 +421,25 @@ final class TransactionGraph {
 	}
 
 	/** Return the completion IDs of item, as ID to whether it is cleared. */
-	private Map<String, Boolean> completionsOf(Item item) {
-		Map<String, Boolean> current = new TreeMap<>();
-		for (String id : cleared(item.id())) current.put(id, true);
-		for (String id : item.completionIds(versions.get(item.id()))) current.put(id, false);
+	private Map<Id, Boolean> completionsOf(Item item) {
+		Map<Id, Boolean> current = new TreeMap<>();
+		for (Id id : cleared(item.id())) current.put(id, true);
+		for (Id id : item.completionIds(versions.get(item.id()))) current.put(id, false);
 		return current;
 	}
 
 	/** Add the changes from the completion IDs read for the item id to current, and return whether there are any. */
-	private boolean diffCompletions(String id, Map<String, Boolean> current, Changes changes) {
-		Map<String, Boolean> old = readCompletions.getOrDefault(id, Map.of());
+	private boolean diffCompletions(Id id, Map<Id, Boolean> current, Changes changes) {
+		Map<Id, Boolean> old = readCompletions.getOrDefault(id, Map.of());
 		boolean changed = false;
-		for (Map.Entry<String, Boolean> completion : current.entrySet()) {
+		for (Map.Entry<Id, Boolean> completion : current.entrySet()) {
 			Boolean before = old.get(completion.getKey());
 			if (Objects.equals(before, completion.getValue())) continue;
 			CompletionRow row = new CompletionRow(id, completion.getKey(), completion.getValue());
 			(before == null ? changes.newCompletions : changes.changedCompletions).add(row);
 			changed = true;
 		}
-		for (Map.Entry<String, Boolean> completion : old.entrySet()) {
+		for (Map.Entry<Id, Boolean> completion : old.entrySet()) {
 			if (current.containsKey(completion.getKey())) continue;
 			changes.removedCompletions.add(new CompletionRow(id, completion.getKey(), completion.getValue()));
 			changed = true;
@@ -450,16 +451,16 @@ final class TransactionGraph {
 	 * Add the changes from the child links read for the item id to those of item, or to none if item
 	 * is null, and return whether there are any. Items whose children are not loaded are unchanged.
 	 */
-	private boolean diffLinks(String id, Item item, long stamp, Changes changes, Map<String, Long> newLinkStamps) {
+	private boolean diffLinks(Id id, Item item, long stamp, Changes changes, Map<Id, Long> newLinkStamps) {
 		if (!created.contains(id) && !readLinks.containsKey(id)) return false;
-		Map<String, LinkRow> old = new HashMap<>();
+		Map<Id, LinkRow> old = new HashMap<>();
 		for (LinkRow row : readLinks.getOrDefault(id, List.of())) old.put(row.id(), row);
-		Set<String> kept = new HashSet<>();
+		Set<Id> kept = new HashSet<>();
 		boolean changed = false;
 		int position = 0;
 		if (item != null) {
 			for (Item child : item.orderedKids()) {
-				for (String link : item.linkIds(child)) {
+				for (Id link : item.linkIds(child)) {
 					LinkRow before = old.get(link);
 					kept.add(link);
 					if (before == null) {
@@ -474,7 +475,7 @@ final class TransactionGraph {
 				}
 			}
 		}
-		for (String link : old.keySet()) {
+		for (Id link : old.keySet()) {
 			if (kept.contains(link)) continue;
 			changes.removedLinks.add(link);
 			changed = true;

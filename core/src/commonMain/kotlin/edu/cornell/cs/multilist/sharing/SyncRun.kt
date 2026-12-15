@@ -1,5 +1,6 @@
 package edu.cornell.cs.multilist.sharing
 
+import edu.cornell.cs.multilist.model.Id
 import edu.cornell.cs.multilist.model.Item
 import edu.cornell.cs.multilist.model.Sharing
 import edu.cornell.cs.multilist.model.Sharing.Snapshot
@@ -26,7 +27,7 @@ class SyncRun(batches: List<SyncBatch>, private val token: String?) {
 
     /** The result of one batch: the server's snapshot and receipts, or how it failed. */
     private class Update(val subscription: Subscription) {
-        val outcomes = LinkedHashMap<String, String>()
+        val outcomes = LinkedHashMap<Id, String>()
         var snapshot: Snapshot? = null
         var cursor: String? = null
         var unavailable = false
@@ -81,12 +82,12 @@ class SyncRun(batches: List<SyncBatch>, private val token: String?) {
     /** Read the snapshot, cursor, and one receipt for each action of [batch] from [response]. */
     private fun read(batch: SyncBatch, update: Update, response: JsonObject) {
         update.snapshot = WireJson.download(response, batch.baseline)
-        update.cursor = WireJson.id(response.str("cursor"))
-        val expected = HashSet<String>()
+        update.cursor = WireJson.id(response.str("cursor")).toString()
+        val expected = HashSet<Id>()
         for (operation in batch.actions()) expected.add(operation.opId())
         for (element in response.arr("outcomes")) {
             val outcome = element.asObject()
-            val id = outcome.str("opId")
+            val id = WireJson.id(outcome.str("opId"))
             val status = outcome.str("status")
             if (!expected.remove(id)) throw JsonFormatException("Invalid sync receipt.")
             when (status) {

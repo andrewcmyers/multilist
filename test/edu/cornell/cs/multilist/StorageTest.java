@@ -1,5 +1,6 @@
 package edu.cornell.cs.multilist;
 
+import edu.cornell.cs.multilist.model.Id;
 import edu.cornell.cs.multilist.model.Item;
 import edu.cornell.cs.multilist.model.MilliDate;
 import edu.cornell.cs.multilist.model.Model;
@@ -18,8 +19,8 @@ import org.json.JSONObject;
 
 /**
  * Tests of the JSON format for saved state and exported checklists. The fixture state.json is the
- * conversion of state.ser, the app state saved by the Java model; record it with --record, which
- * refuses to overwrite it. Run with Java assertions enabled (-ea), in the UTC time zone, since a
+ * conversion of state.ser, the app state saved by the Java model when IDs were strings, which the
+ * app no longer reads. Run with Java assertions enabled (-ea), in the UTC time zone, since a
  * legacy calendar date converts to milliseconds in the local zone.
  */
 public final class StorageTest {
@@ -27,14 +28,7 @@ public final class StorageTest {
 
 	public static void main(String[] args) throws Exception {
 		assert "UTC".equals(java.util.TimeZone.getDefault().getID()) : "Run in the UTC time zone.";
-		Model legacy = (Model) FixtureTest.read(FixtureTest.fixture("state.ser"));
-		String converted = pretty(Storage.model(legacy));
-		if (args.length == 1 && args[0].equals("--record")) {
-			if (Files.exists(STATE_JSON)) throw new IllegalStateException(STATE_JSON + " already exists.");
-			Files.writeString(STATE_JSON, converted, StandardCharsets.UTF_8);
-			return;
-		}
-		convertsSavedState(converted);
+		readsSavedState();
 		convertsLegacyFiles();
 		keepsLegacyIdentifiers();
 		roundTripsGraphFeatures();
@@ -43,10 +37,9 @@ public final class StorageTest {
 		System.out.println("Storage tests passed.");
 	}
 
-	/** The saved state converts to the recorded JSON, which reads back to the same state. */
-	private static void convertsSavedState(String converted) throws Exception {
+	/** The recorded JSON state reads back to the same state. */
+	private static void readsSavedState() throws Exception {
 		String expected = Files.readString(STATE_JSON);
-		check("state.ser converted", expected, converted);
 		Model restored = Storage.model(new JSONObject(expected));
 		check("state.json rewritten", expected, pretty(Storage.model(restored)));
 		// The sharing state restores to the same snapshots and actions the server exchanges.
@@ -70,19 +63,19 @@ public final class StorageTest {
 	private static void keepsLegacyIdentifiers() throws Exception {
 		Model legacy = (Model) FixtureTest.read(FixtureTest.fixture("todo.mlist"));
 		assert legacy.root.numKids() > 0 && legacy.assignIdentifiers();
-		java.util.Set<String> first = identifiers(legacy.root, new java.util.HashSet<>(), new java.util.HashSet<>());
+		java.util.Set<Id> first = identifiers(legacy.root, new java.util.HashSet<>(), new java.util.HashSet<>());
 		Model saved = roundTrip(legacy);
 		assert !saved.assignIdentifiers();
 		assert identifiers(saved.root, new java.util.HashSet<>(), new java.util.HashSet<>()).equals(first);
 	}
 
 	/** Collect each reachable item and link ID, checking format and uniqueness. */
-	private static java.util.Set<String> identifiers(Item item, java.util.Set<Item> seen, java.util.Set<String> ids) {
+	private static java.util.Set<Id> identifiers(Item item, java.util.Set<Item> seen, java.util.Set<Id> ids) {
 		if (!seen.add(item)) return ids;
-		assert UUID.fromString(item.id()).version() == 4 && ids.add(item.id());
+		assert UUID.fromString(item.id().toString()).version() == 4 && ids.add(item.id());
 		for (Item child : item) {
-			String link = item.linkId(child);
-			assert UUID.fromString(link).version() == 4 && ids.add(link);
+			Id link = item.linkId(child);
+			assert UUID.fromString(link.toString()).version() == 4 && ids.add(link);
 			identifiers(child, seen, ids);
 		}
 		return ids;
@@ -96,7 +89,7 @@ public final class StorageTest {
 		Item shoes = new Item("Shoes", trip);
 		packing.addKid(shoes);
 		Item socks = new Item("Socks", shoes);
-		String extraLink = UUID.randomUUID().toString();
+		Id extraLink = Id.random();
 		shoes.addSharedKid(socks, extraLink);
 		shoes.setNote("Walking shoes\nand \"boots\"");
 		shoes.setDueDate(new MilliDate(1765100000000L));
@@ -104,13 +97,15 @@ public final class StorageTest {
 		trip.setShowComplete(false);
 		socks.setCompleted(true, new MilliDate(0));
 		Item done = new Item("Shared done", packing);
-		done.applyCompletionIds(java.util.List.of(UUID.randomUUID().toString()));
+		done.applyCompletionIds(java.util.List.of(Id.random()));
 
 		Model model = new Model(root);
 		model.assignIdentifiers();
 		String before = ObjectDump.of(model);
 		Model restored = roundTrip(model);
 		check("graph features", before, ObjectDump.of(restored));
+		// IDs and completion IDs are not serialized fields, so the dump omits them; the JSON has them.
+		check("graph features saved", pretty(Storage.model(model)), pretty(Storage.model(restored)));
 		Item restoredTrip = restored.root.orderedKids().iterator().next();
 		Item restoredShoes = restoredTrip.iterator().next();
 		Item restoredSocks = restoredShoes.iterator().next();
@@ -138,14 +133,16 @@ public final class StorageTest {
 		Subscription subscription = sharing.subscription(root);
 		Item milk = root.iterator().next();
 		assert sharing.checkOff(milk, false);
-		sharing.queueEdit(subscription, SyncEdit.content(UUID.randomUUID().toString(), root.id(), "name", "Errands", "Chores"));
-		sharing.queueEdit(subscription, SyncEdit.create(UUID.randomUUID().toString(), UUID.randomUUID().toString(),
-				root.id(), UUID.randomUUID().toString(), "Eggs", "", null, false));
+		sharing.queueEdit(subscription, SyncEdit.content(Id.random(), root.id(), "name", "Errands", "Chores"));
+		sharing.queueEdit(subscription, SyncEdit.create(Id.random(), Id.random(),
+				root.id(), Id.random(), "Eggs", "", null, false));
 
 		model.assignIdentifiers();
 		String before = ObjectDump.of(model);
 		Model restored = roundTrip(model);
 		check("sharing state", before, ObjectDump.of(restored));
+		// The sharing state is not a serialized field, so the dump omits it; the JSON has it.
+		check("sharing state saved", pretty(Storage.model(model)), pretty(Storage.model(restored)));
 		Subscription restoredSubscription = restored.sharing().subscriptions().iterator().next();
 		assert restoredSubscription.pending().size() == 3;
 		Item restoredRoot = restored.root.iterator().next();
@@ -165,16 +162,16 @@ public final class StorageTest {
 		rejects("a newer version", valid, json -> json.put("version", Storage.VERSION + 1));
 		rejects("another format", valid, json -> json.put("format", "other"));
 		rejects("an unknown kind", valid, json -> json.put("kind", "other"));
-		rejects("a missing root", valid, json -> json.put("root", UUID.randomUUID().toString()));
+		rejects("a missing root", valid, json -> json.put("root", Id.random().toString()));
 		rejects("a malformed ID", valid, json -> item(json, a).put("id", "A"));
 		rejects("a duplicate item", valid, json -> json.getJSONArray("items").put(item(json, a)));
 		rejects("a missing child", valid, json -> item(json, b).getJSONArray("children")
-				.put(link(UUID.randomUUID().toString())));
+				.put(link(Id.random())));
 		rejects("a cycle", valid, json -> item(json, b).getJSONArray("children").put(link(a.id())));
 		rejects("a parent of the root", valid, json -> item(json, a).getJSONArray("children").put(link(root.id())));
 		rejects("a duplicate link ID", valid, json -> {
 			JSONArray children = item(json, root).getJSONArray("children");
-			children.put(new JSONObject().put("itemId", b.id()).put("id", children.getJSONObject(0).getString("id")));
+			children.put(new JSONObject().put("itemId", b.id().toString()).put("id", children.getJSONObject(0).getString("id")));
 		});
 		rejects("inconsistent completion", valid, json -> item(json, b).put("completed", true).put("completionIds", new JSONArray()));
 		rejects("a missing field", valid, json -> item(json, b).remove("showCompleted"));
@@ -201,13 +198,13 @@ public final class StorageTest {
 	private static JSONObject item(JSONObject json, Item item) {
 		JSONArray items = json.getJSONArray("items");
 		for (int i = 0; i < items.length(); i++) {
-			if (items.getJSONObject(i).getString("id").equals(item.id())) return items.getJSONObject(i);
+			if (items.getJSONObject(i).getString("id").equals(item.id().toString())) return items.getJSONObject(i);
 		}
 		throw new AssertionError("Missing " + item.name());
 	}
 
-	private static JSONObject link(String child) {
-		return new JSONObject().put("itemId", child).put("id", UUID.randomUUID().toString());
+	private static JSONObject link(Id child) {
+		return new JSONObject().put("itemId", child.toString()).put("id", Id.random().toString());
 	}
 
 	/** Save and reload [model] as the app does. */

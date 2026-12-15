@@ -1,5 +1,6 @@
 package edu.cornell.cs.multilist.server;
 
+import edu.cornell.cs.multilist.model.Id;
 import java.io.IOException;
 import java.sql.SQLException;
 
@@ -14,7 +15,7 @@ interface AccountStore {
 	 * Accounts.hashPassword. quota is the space, in bytes, that the items and links they add may
 	 * use; 0 means they cannot add any. admin is reserved for later use.
 	 */
-	record User(String id, String email, String passwordHash, long quota, boolean admin, long created) {}
+	record User(Id id, String email, String passwordHash, long quota, boolean admin, long created) {}
 
 	/**
 	 * A sign-up waiting for its email address to be confirmed: the password chosen, the hash of the
@@ -26,7 +27,7 @@ interface AccountStore {
 	User userByEmail(String email) throws IOException, SQLException;
 
 	/** Return the user with this ID, or null if there is none. */
-	User userById(String id) throws IOException, SQLException;
+	User userById(Id id) throws IOException, SQLException;
 
 	/** Add user and return true, or return false if another user has its email address. */
 	boolean addUser(User user) throws IOException, SQLException;
@@ -44,7 +45,7 @@ interface AccountStore {
 	void removeSignup(String email) throws IOException, SQLException;
 
 	/** Start a session for the user userId, identified by the hash of its token, at now. */
-	void addSession(String tokenHash, String userId, long now) throws IOException, SQLException;
+	void addSession(String tokenHash, Id userId, long now) throws IOException, SQLException;
 
 	/**
 	 * Return the user of the session with this token hash, recording its use at now, or null if
@@ -53,13 +54,13 @@ interface AccountStore {
 	User sessionUser(String tokenHash, long now, long notUsedSince) throws IOException, SQLException;
 
 	/** Record a pairing code, by its hash, that signs in as the user userId until expires. */
-	void addPairing(String codeHash, String userId, long expires) throws IOException, SQLException;
+	void addPairing(String codeHash, Id userId, long expires) throws IOException, SQLException;
 
 	/**
 	 * Remove the pairing code with this hash and return its user's ID, or null if there is no such
 	 * code or it expired before now. Each code is taken at most once. Expired codes are removed.
 	 */
-	String takePairing(String codeHash, long now) throws IOException, SQLException;
+	Id takePairing(String codeHash, long now) throws IOException, SQLException;
 
 	/** End the session with this token hash, if there is one. */
 	void removeSession(String tokenHash) throws IOException, SQLException;
@@ -68,5 +69,5 @@ interface AccountStore {
 	 * Return the space, in bytes, that the live items and the links that the user userId added
 	 * use, read without locks, outside any transaction.
 	 */
-	long usage(String userId) throws IOException, SQLException;
+	long usage(Id userId) throws IOException, SQLException;
 }

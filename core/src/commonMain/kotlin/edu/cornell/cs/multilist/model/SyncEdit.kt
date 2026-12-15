@@ -11,10 +11,10 @@ import kotlin.jvm.JvmStatic
  */
 class SyncEdit private constructor(
     @JvmField val kind: Kind,
-    @JvmField val opId: String,
-    @JvmField val itemId: String?,
-    @JvmField val parentId: String?,
-    @JvmField val linkId: String?,
+    @JvmField val opId: Id,
+    @JvmField val itemId: Id?,
+    @JvmField val parentId: Id?,
+    @JvmField val linkId: Id?,
     @JvmField val field: String?,
     @JvmField val before: String?,
     @JvmField val after: String?,
@@ -27,10 +27,10 @@ class SyncEdit private constructor(
     /** The kinds of edit. */
     enum class Kind { CREATE, ADD, REMOVE, CONTENT, DUE }
 
-    override fun opId(): String = opId
+    override fun opId(): Id = opId
 
     /** Return the ID that must be reachable through the publication to apply this edit. */
-    fun target(): String = parentId ?: itemId!!
+    fun target(): Id = parentId ?: itemId!!
 
     /** Return the live target within this publication, or null if the root does not reach it. */
     fun visibleTarget(graph: Snapshot): Item? {
@@ -89,7 +89,7 @@ class SyncEdit private constructor(
      * [draft], if given, instead of a new item.
      */
     @JvmOverloads
-    fun apply(graph: Snapshot, retiredLinks: MutableSet<String>, draft: Item? = null): String {
+    fun apply(graph: Snapshot, retiredLinks: MutableSet<Id>, draft: Item? = null): String {
         val target = visibleTarget(graph) ?: return "conflict"
         when (kind) {
             Kind.CONTENT -> {
@@ -144,35 +144,33 @@ class SyncEdit private constructor(
     }
 
     companion object {
-        private const val serialVersionUID = 1L
-
         /** Create an item and its first attachment through one action. */
         @JvmStatic
         fun create(
-            opId: String, itemId: String, parentId: String, linkId: String,
+            opId: Id, itemId: Id, parentId: Id, linkId: Id,
             name: String, note: String, due: Long?, oneShot: Boolean,
         ): SyncEdit = SyncEdit(Kind.CREATE, opId, itemId, parentId, linkId, null, null, null, name, note, null, due, oneShot)
 
         /** Attach a stored item with a fresh link ID. */
         @JvmStatic
-        fun add(opId: String, parentId: String, childId: String, linkId: String): SyncEdit =
+        fun add(opId: Id, parentId: Id, childId: Id, linkId: Id): SyncEdit =
             SyncEdit(Kind.ADD, opId, childId, parentId, linkId, null, null, null, null, null, null, null, false)
 
         /** Detach the link the user observed. */
         @JvmStatic
-        fun remove(opId: String, parentId: String, linkId: String): SyncEdit =
+        fun remove(opId: Id, parentId: Id, linkId: Id): SyncEdit =
             SyncEdit(Kind.REMOVE, opId, null, parentId, linkId, null, null, null, null, null, null, null, false)
 
         /** Change the item's name or note. [field] must be "name" or "note". */
         @JvmStatic
-        fun content(opId: String, itemId: String, field: String, before: String, after: String): SyncEdit {
+        fun content(opId: Id, itemId: Id, field: String, before: String, after: String): SyncEdit {
             require(field == "name" || field == "note") { "Unknown text field." }
             return SyncEdit(Kind.CONTENT, opId, itemId, null, null, field, before, after, null, null, null, null, false)
         }
 
         /** Change or clear the item's due date. */
         @JvmStatic
-        fun due(opId: String, itemId: String, before: Long?, after: Long?): SyncEdit =
+        fun due(opId: Id, itemId: Id, before: Long?, after: Long?): SyncEdit =
             SyncEdit(Kind.DUE, opId, itemId, null, null, null, null, null, null, null, before, after, false)
 
         /** Return the due date of [item] in milliseconds, or null if it has none. */
@@ -185,10 +183,10 @@ class SyncEdit private constructor(
 
         /** Return the child that [parent] reaches through the link [linkId], or null. */
         @JvmStatic
-        fun childWithLink(parent: Item, linkId: String): Item? = parent.firstOrNull { parent.linkIds(it).contains(linkId) }
+        fun childWithLink(parent: Item, linkId: Id): Item? = parent.firstOrNull { parent.linkIds(it).contains(linkId) }
 
         /** Return whether any item in [graph] already uses the link ID [linkId]. */
         @JvmStatic
-        fun hasLink(graph: Snapshot, linkId: String): Boolean = graph.items.values.any { childWithLink(it, linkId) != null }
+        fun hasLink(graph: Snapshot, linkId: Id): Boolean = graph.items.values.any { childWithLink(it, linkId) != null }
     }
 }

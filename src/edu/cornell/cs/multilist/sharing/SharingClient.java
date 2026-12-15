@@ -1,5 +1,6 @@
 package edu.cornell.cs.multilist.sharing;
 
+import edu.cornell.cs.multilist.model.Id;
 import edu.cornell.cs.multilist.model.Sharing.Action;
 import edu.cornell.cs.multilist.model.Sharing.Snapshot;
 import java.io.ByteArrayOutputStream;
@@ -67,7 +68,7 @@ public final class SharingClient {
 	}
 
 	/** Build the share URL from a validated server origin and item ID. */
-	public static String link(String origin, String id) {
+	public static String link(String origin, Id id) {
 		return SharingProtocol.link(origin, id);
 	}
 

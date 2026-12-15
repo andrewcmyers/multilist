@@ -117,13 +117,27 @@ public class IOTest {
 		assert imported.name().equals("Trip") && imported.orderedKids().iterator().next().name().equals("Tent");
 	}
 
-	/** State saved with Java serialization migrates to JSON state that reads back the same. */
+	/**
+	 * State saved with Java serialization before items had IDs migrates to JSON state that reads
+	 * back the same. State serialized when IDs were strings is no longer read, and is rejected.
+	 */
 	private static void migratesSavedState() throws IOException {
-		Model legacy = IO.decodeLegacyState(java.nio.file.Files.readAllBytes(java.nio.file.Path.of("test/fixtures/state.ser")));
+		Model legacy = IO.decodeLegacyState(java.nio.file.Files.readAllBytes(java.nio.file.Path.of("todo.mlist")));
 		String saved = IO.encodeState(legacy);
 		Model restored = IO.decodeState(saved);
 		assert IO.encodeState(restored).equals(saved);
-		assert restored.sharing().subscriptions().size() == 2 && restored.sharing().hasPending();
+		assert restored.root.numKids() > 0 && restored.sharing().subscriptions().isEmpty();
+		try {
+			IO.decodeLegacyState(java.nio.file.Files.readAllBytes(java.nio.file.Path.of("test/fixtures/state.ser")));
+			throw new AssertionError("Expected state saved with string IDs to be rejected");
+		} catch (IOException expected) {
+			// That state's Sharing is no longer serializable.
+		}
+		// The JSON conversion of that state, with its sharing state, reads back the same.
+		Model shared = IO.decodeState(java.nio.file.Files.readString(java.nio.file.Path.of("test/fixtures/state.json")));
+		String sharedSaved = IO.encodeState(shared);
+		assert IO.encodeState(IO.decodeState(sharedSaved)).equals(sharedSaved);
+		assert shared.sharing().subscriptions().size() == 2 && shared.sharing().hasPending();
 		try {
 			IO.decodeState("{}");
 		} catch (IOException expected) {

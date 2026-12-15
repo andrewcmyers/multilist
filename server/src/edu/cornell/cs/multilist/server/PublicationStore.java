@@ -1,5 +1,6 @@
 package edu.cornell.cs.multilist.server;
 
+import edu.cornell.cs.multilist.model.Id;
 import edu.cornell.cs.multilist.server.SharingServer.RequestFailure;
 import edu.cornell.cs.multilist.server.StoreRows.Changes;
 import edu.cornell.cs.multilist.server.StoreRows.CompletionRow;
@@ -57,37 +58,37 @@ interface PublicationStore extends AccountStore {
 		long stamp();
 
 		/** Return the rows, live or retired, of the items with the given IDs that exist. */
-		Map<String, ItemRow> items(Collection<String> ids) throws SQLException;
+		Map<Id, ItemRow> items(Collection<Id> ids) throws SQLException;
 
 		/** Return the completion IDs of the given items. */
-		List<CompletionRow> completions(Collection<String> items) throws SQLException;
+		List<CompletionRow> completions(Collection<Id> items) throws SQLException;
 
 		/** Return the links from the given parents, ordered by parent and position. */
-		List<LinkRow> linksFrom(Collection<String> parents) throws SQLException;
+		List<LinkRow> linksFrom(Collection<Id> parents) throws SQLException;
 
 		/** Return the links to the given children. */
-		List<LinkRow> linksTo(Collection<String> children) throws SQLException;
+		List<LinkRow> linksTo(Collection<Id> children) throws SQLException;
 
 		/** Return the live links with the given IDs. */
-		List<LinkRow> links(Collection<String> ids) throws SQLException;
+		List<LinkRow> links(Collection<Id> ids) throws SQLException;
 
 		/** Return which of the given link IDs belong to removed links. */
-		Set<String> retiredLinks(Collection<String> ids) throws SQLException;
+		Set<Id> retiredLinks(Collection<Id> ids) throws SQLException;
 
 		/** Return the entry points among the given items. */
-		Map<String, EntryRow> entryPoints(Collection<String> ids) throws SQLException;
+		Map<Id, EntryRow> entryPoints(Collection<Id> ids) throws SQLException;
 
 		/**
 		 * Return the entry point id, or null if it is not one, locking it against other writers until
 		 * the transaction ends. Requires a transaction that writes.
 		 */
-		EntryRow lockEntryPoint(String id) throws SQLException;
+		EntryRow lockEntryPoint(Id id) throws SQLException;
 
 		/** Return the retired items that the entry point root could see, with their stamps. */
-		Map<String, Long> retirementsVisibleTo(String root) throws SQLException;
+		Map<Id, Long> retirementsVisibleTo(Id root) throws SQLException;
 
 		/** Return the receipts of the given operations. */
-		Map<String, Receipt> receipts(Collection<String> opIds) throws SQLException;
+		Map<Id, Receipt> receipts(Collection<Id> opIds) throws SQLException;
 
 		/** Make the changes, as part of the transaction. Requires a transaction that writes. */
 		void write(Changes changes) throws SQLException;

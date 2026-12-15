@@ -49,8 +49,12 @@ appear as **MultiList**. To copy checklists from the original app, export a
 
 This version saves its checklists, and exports `.mlist` files, as JSON in the
 format that `core/.../model/Storage.kt` describes. It still imports `.mlist`
-files from earlier versions, which used Java serialization, and the first
-launch after an upgrade converts the saved checklists. The original MultiList
+files from the original MultiList app, which used Java serialization, and the
+first launch after an upgrade from it converts the saved checklists. Versions
+of this app from before December 13, 2026, also used Java serialization, with
+item IDs as text. Their `.mlist` files still import, as new private lists, but
+their saved state, which includes sharing, is no longer read: a phone that
+upgrades from one keeps it aside and starts empty. The original MultiList
 app cannot import the JSON files.
 
 Signing reads `multilist-local.p12` (alias `multilist-local`) and `password`
@@ -277,6 +281,17 @@ the schema again, which adds the account tables:
 ```sh
 mysql --user=admin --password multilist < server/mysql-users-migration.sql
 mysql --user=admin --password multilist < server/mysql-schema.sql
+```
+
+The schema keeps each ID (a UUID) as its 16 bytes in a `BINARY(16)` column.
+A database that keeps them as text, in `CHAR(36)` columns, as servers before
+binary IDs did, needs [the binary ID migration](server/mysql-binary-ids-migration.sql),
+applied once after the steps above; the server refuses to start until it is.
+Stop the server and back up the database first:
+
+```sh
+mysqldump --user=admin --password multilist > multilist-backup.sql
+mysql --user=admin --password multilist < server/mysql-binary-ids-migration.sql
 ```
 
 Servers before users used a sharing key. They no longer read

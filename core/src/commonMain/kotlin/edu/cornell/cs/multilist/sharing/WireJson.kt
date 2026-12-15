@@ -6,11 +6,12 @@ import edu.cornell.cs.multilist.model.Sharing.Action
 import edu.cornell.cs.multilist.model.Sharing.Checkoff
 import edu.cornell.cs.multilist.model.Sharing.Snapshot
 import edu.cornell.cs.multilist.model.SyncEdit
-import edu.cornell.cs.multilist.model.isCanonicalId
+import edu.cornell.cs.multilist.model.Id
 import kotlin.jvm.JvmField
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -59,10 +60,7 @@ object WireJson {
     }
 
     /** Return [id] if it is a UUID in canonical form, and otherwise throw JsonFormatException. */
-    fun id(id: String): String {
-        if (isCanonicalId(id)) return id
-        throw JsonFormatException("Expected a canonical UUID.")
-    }
+    fun id(id: String): Id = Id.parseOrNull(id) ?: throw JsonFormatException("Expected a canonical UUID.")
 
     /** Encode the graph under a published root. */
     fun snapshot(snapshot: Snapshot): JsonObject {
@@ -93,7 +91,7 @@ object WireJson {
     }
 
     /** Encode [item], whose completion version is [version], as a record. */
-    private fun record(item: Item, version: String?): JsonObject = buildJsonObject {
+    private fun record(item: Item, version: Id?): JsonObject = buildJsonObject {
         put("id", item.id())
         put("name", item.name())
         put("note", item.note())
@@ -151,12 +149,12 @@ object WireJson {
             )
         }
 
-        val records = LinkedHashMap<String, JsonObject>()
+        val records = LinkedHashMap<Id, JsonObject>()
         for (row in snapshot(baseline).arr("items")) {
             val record = row.asObject()
-            records[record.str("id")] = record
+            records[id(record.str("id"))] = record
         }
-        val received = HashSet<String>()
+        val received = HashSet<Id>()
         for (row in updates) {
             val record = row.asObject()
             val item = id(record.str("id"))
@@ -165,15 +163,15 @@ object WireJson {
         }
 
         val visibleRecords = ArrayList<JsonElement>()
-        val visible = HashSet<String>()
-        val pending = ArrayDeque<String>()
+        val visible = HashSet<Id>()
+        val pending = ArrayDeque<Id>()
         pending.add(root)
         while (!pending.isEmpty()) {
             val item = pending.removeFirst()
             if (!visible.add(item)) continue
             val row = records[item] ?: throw JsonFormatException("Missing child item.")
             visibleRecords.add(row)
-            for (link in row.arr("children")) pending.add(link.asObject().str("itemId"))
+            for (link in row.arr("children")) pending.add(id(link.asObject().str("itemId")))
         }
         if (!visible.containsAll(received)) throw JsonFormatException("Unreachable item in sync download.")
         return snapshot(
@@ -191,8 +189,8 @@ object WireJson {
     /** Read item and link records, validating the complete graph before installing links. */
     private fun decodeGraph(json: JsonObject, stored: Boolean): Snapshot {
         val root = id(json.str("root"))
-        val items = LinkedHashMap<String, Item>()
-        val versions = LinkedHashMap<String, String>()
+        val items = LinkedHashMap<Id, Item>()
+        val versions = LinkedHashMap<Id, Id>()
         val outgoing = readRecords(json.arr("items"), items, versions)
         val removed = json.optBool("removed")
         if (removed == items.containsKey(root) || (removed && !stored && !items.isEmpty())) {
@@ -200,13 +198,13 @@ object WireJson {
         }
         validateGraph(root, outgoing, stored)
         link(items, outgoing)
-        val retired: Set<String> = if (json.containsKey("retiredItems")) HashSet(ids(json.arr("retiredItems"))) else emptySet()
+        val retired: Set<Id> = if (json.containsKey("retiredItems")) HashSet(ids(json.arr("retiredItems"))) else emptySet()
         if (retired.any { items.containsKey(it) }) throw JsonFormatException("A retired item is still live.")
         return Snapshot(root, items, versions, retired)
     }
 
     /** Install the validated child links [outgoing], by parent ID, among [items]. */
-    private fun link(items: Map<String, Item>, outgoing: Map<String, Map<String, String>>) {
+    private fun link(items: Map<Id, Item>, outgoing: Map<Id, Map<Id, Id>>) {
         for ((parentId, links) in outgoing) {
             val parent = items[parentId]!!
             for ((link, child) in links) parent.addSharedKid(items[child]!!, link)
@@ -218,10 +216,10 @@ object WireJson {
      * links, by item ID, as link ID to child ID.
      */
     private fun readRecords(
-        rows: JsonArray, items: MutableMap<String, Item>, versions: MutableMap<String, String>,
-    ): LinkedHashMap<String, Map<String, String>> {
-        val outgoing = LinkedHashMap<String, Map<String, String>>()
-        val linkIds = HashSet<String>()
+        rows: JsonArray, items: MutableMap<Id, Item>, versions: MutableMap<Id, Id>,
+    ): LinkedHashMap<Id, Map<Id, Id>> {
+        val outgoing = LinkedHashMap<Id, Map<Id, Id>>()
+        val linkIds = HashSet<Id>()
         for (element in rows) {
             val row = element.asObject()
             val itemId = id(row.str("id"))
@@ -232,7 +230,7 @@ object WireJson {
             if (row.containsKey("oneShot")) item.setRemoveOnFulfill(row.bool("oneShot"))
             val version = id(row.str("version"))
             val completed = row.bool("completed")
-            val completions: List<String> = when {
+            val completions: List<Id> = when {
                 row.containsKey("completionIds") -> ids(row.arr("completionIds"))
                 completed -> listOf(version)
                 else -> emptyList()
@@ -247,8 +245,8 @@ object WireJson {
     }
 
     /** Read the child links of the item record [row] as link ID to child ID, adding the link IDs to [linkIds], which must not have them. */
-    internal fun readLinks(row: JsonObject, linkIds: MutableSet<String>): Map<String, String> {
-        val links = LinkedHashMap<String, String>()
+    internal fun readLinks(row: JsonObject, linkIds: MutableSet<Id>): Map<Id, Id> {
+        val links = LinkedHashMap<Id, Id>()
         for (element in row.arr("children")) {
             val edge = element.asObject()
             val child = id(edge.str("itemId"))
@@ -263,8 +261,8 @@ object WireJson {
      * Require that [root], if not null, has no parent and that a topological traversal from the
      * parentless items visits every item: from [root] alone, unless the graph is [stored].
      */
-    internal fun validateGraph(root: String?, outgoing: Map<String, Map<String, String>>, stored: Boolean) {
-        val incoming = HashMap<String, Int>()
+    internal fun validateGraph(root: Id?, outgoing: Map<Id, Map<Id, Id>>, stored: Boolean) {
+        val incoming = HashMap<Id, Int>()
         for (item in outgoing.keys) incoming[item] = 0
         for (links in outgoing.values) {
             for (child in links.values) {
@@ -275,7 +273,7 @@ object WireJson {
         if (root != null && incoming.containsKey(root) && incoming[root] != 0) {
             throw JsonFormatException("List root has a parent.")
         }
-        val ready = ArrayDeque<String>()
+        val ready = ArrayDeque<Id>()
         if (stored) {
             for ((item, parents) in incoming) if (parents == 0) ready.add(item)
         } else if (root != null && incoming.containsKey(root)) {
@@ -417,9 +415,9 @@ object WireJson {
     }
 
     /** Read a list of distinct canonical UUIDs, in order. */
-    internal fun ids(json: JsonArray): List<String> {
-        val ids = ArrayList<String>()
-        val seen = HashSet<String>()
+    internal fun ids(json: JsonArray): List<Id> {
+        val ids = ArrayList<Id>()
+        val seen = HashSet<Id>()
         for (element in json) {
             val value = id(element.asString())
             if (!seen.add(value)) throw JsonFormatException("Duplicate completion ID.")
@@ -428,9 +426,12 @@ object WireJson {
         return ids
     }
 
-    /** Encode [values] as an array of strings. */
-    internal fun strings(values: Iterable<String>): JsonArray = JsonArray(values.map { JsonPrimitive(it) })
+    /** Encode the IDs [values] as an array of their canonical text. */
+    internal fun strings(values: Iterable<Id>): JsonArray = JsonArray(values.map { JsonPrimitive(it.toString()) })
 }
+
+/** Add [id], as its canonical text, or null, under [key]. */
+internal fun JsonObjectBuilder.put(key: String, id: Id?): JsonElement? = put(key, id?.toString())
 
 private val integerLiteral = Regex("-?(0|[1-9][0-9]*)")
 

@@ -1,6 +1,7 @@
 package edu.cornell.cs.multilist.sharing;
 
 import com.sun.net.httpserver.HttpServer;
+import edu.cornell.cs.multilist.model.Id;
 import edu.cornell.cs.multilist.model.Item;
 import edu.cornell.cs.multilist.model.Model;
 import edu.cornell.cs.multilist.model.Storage;
@@ -37,7 +38,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -63,7 +63,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 	/** The session token of the test's user, who signs up when the server first starts. */
 	private String key;
 	private final List<CompletionRetry> retries = new ArrayList<>();
-	private String separatelyPublished, separatelyPublishedTask;
+	private Id separatelyPublished, separatelyPublishedTask;
 	private String origin;
 
 	private ConcurrentSyncTest(Path state, boolean mysql) {
@@ -314,7 +314,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 		JSONObject throughChild = SharingClient.sync(childUrl, b.subscription.pending(), null);
 		JSONArray effects = throughChild.getJSONArray("outcomes").getJSONObject(0).getJSONArray("effects");
 		for (int i = 0; i < effects.length(); i++) {
-			assert direct.items.containsKey(effects.getJSONObject(i).getString("itemId"));
+			assert direct.items.containsKey(Id.parse(effects.getJSONObject(i).getString("itemId")));
 		}
 		a.send(List.of(checkoff)).status(checkoff, "accepted");
 		assert parent.server().items.get(root.id()).isComplete();
@@ -514,7 +514,8 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 
 	/** One published fixture and two independent clients with their own pending queues. */
 	final class Fixture {
-		final String root, link;
+		final Id root;
+		final String link;
 		final Client a, b;
 
 		Fixture(Item root) throws Exception {
@@ -563,7 +564,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 			assert sharing.subscriptionsInView(model.root).contains(subscription);
 		}
 
-		private Client(Model saved, String link, String rootId) {
+		private Client(Model saved, String link, Id rootId) {
 			model = saved;
 			sharing = model.sharing();
 			subscription = sharing.subscriptions().stream().filter(view -> view.url.equals(link)).findFirst().orElseThrow();
@@ -607,8 +608,8 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 		final Snapshot snapshot;
 		final String cursor;
 		final boolean incremental;
-		final Set<String> records = new HashSet<>();
-		final Map<String, String> statuses = new LinkedHashMap<>();
+		final Set<Id> records = new HashSet<>();
+		final Map<Id, String> statuses = new LinkedHashMap<>();
 
 		Reply(JSONObject json) { this(json, null); }
 
@@ -617,11 +618,11 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 			cursor = json.getString("cursor");
 			incremental = json.has("delta");
 			JSONArray rows = json.getJSONObject(incremental ? "delta" : "snapshot").getJSONArray("items");
-			for (int i = 0; i < rows.length(); i++) records.add(rows.getJSONObject(i).getString("id"));
+			for (int i = 0; i < rows.length(); i++) records.add(Id.parse(rows.getJSONObject(i).getString("id")));
 			JSONArray outcomes = json.getJSONArray("outcomes");
 			for (int i = 0; i < outcomes.length(); i++) {
 				JSONObject outcome = outcomes.getJSONObject(i);
-				statuses.put(outcome.getString("opId"), outcome.getString("status"));
+				statuses.put(Id.parse(outcome.getString("opId")), outcome.getString("status"));
 			}
 		}
 
@@ -661,7 +662,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 			assert f.b.get(task).completionIds(task.id()).size() == 2;
 		}
 		f.a.sync(); f.b.sync();
-		Set<String> surviving = Set.of(second.opId());
+		Set<Id> surviving = Set.of(second.opId());
 		assert completions(f.server(), task).equals(surviving);
 		assert f.a.get(task).completionIds(task.id()).equals(surviving);
 		assert f.b.get(task).completionIds(task.id()).equals(surviving);
@@ -674,7 +675,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 		Item root = new Item();
 		Item p = openChild("P", root), q = openChild("Q", root), task = openChild("T", p);
 		q.addKid(task);
-		String l1 = p.linkId(task), lq = q.linkId(task), l2 = id();
+		Id l1 = p.linkId(task), lq = q.linkId(task), l2 = id();
 		Fixture f = new Fixture(root);
 		SyncEdit ar = SyncEdit.remove(id(), p.id(), l1);
 		SyncEdit br = SyncEdit.remove(id(), p.id(), l1);
@@ -795,13 +796,13 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 	}
 
 	/** Check detached records directly in the selected test store. */
-	private void assertDetachedCreation(String source, SyncEdit create, boolean expected) throws Exception {
+	private void assertDetachedCreation(Id source, SyncEdit create, boolean expected) throws Exception {
 		if (mysql) {
 			try (Connection db = mysqlConnection(); PreparedStatement check = db.prepareStatement(
 					"SELECT EXISTS(SELECT 1 FROM store_items WHERE item_id = ?), "
 					+ "EXISTS(SELECT 1 FROM store_links WHERE link_id = ?)")) {
-				check.setString(1, create.itemId);
-				check.setString(2, create.linkId);
+				check.setBytes(1, create.itemId.toBytes());
+				check.setBytes(2, create.linkId.toBytes());
 				try (ResultSet rows = check.executeQuery()) {
 					assert rows.next() && rows.getBoolean(1) == expected && rows.getBoolean(2) == expected;
 				}
@@ -822,8 +823,8 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 	}
 
 	/** Return whether the stored rows include one with the ID id. */
-	private static boolean hasRow(JSONArray rows, String id) {
-		for (int i = 0; i < rows.length(); i++) if (rows.getJSONObject(i).getString("id").equals(id)) return true;
+	private static boolean hasRow(JSONArray rows, Id id) {
+		for (int i = 0; i < rows.length(); i++) if (rows.getJSONObject(i).getString("id").equals(id.toString())) return true;
 		return false;
 	}
 
@@ -868,7 +869,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 		List<Client> clients = new ArrayList<>();
 		for (int i = 0; i < writers; i++) clients.add(new Client(shared.link));
 		for (Fixture f : separate) clients.add(f.a);
-		Map<String, String> expected = new ConcurrentHashMap<>();
+		Map<Id, String> expected = new ConcurrentHashMap<>();
 		AtomicBoolean writing = new AtomicBoolean(true);
 		ExecutorService threads = Executors.newFixedThreadPool(clients.size() + 1);
 		int syncs;
@@ -877,7 +878,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 			for (int w = 0; w < clients.size(); w++) {
 				Client client = clients.get(w);
 				boolean onShared = w < writers;
-				String parent = onShared ? board.id() : client.root.id();
+				Id parent = onShared ? board.id() : client.root.id();
 				String label = "Writer " + w + " item ";
 				work.add(threads.submit(() -> {
 					for (int round = 0; round < rounds; round++) {
@@ -917,8 +918,8 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 				+ " edits, and a reader followed by " + syncs + " deltas without missing any.");
 	}
 
-	private static Map<String, String> childNames(Item parent) {
-		Map<String, String> names = new TreeMap<>();
+	private static Map<Id, String> childNames(Item parent) {
+		Map<Id, String> names = new TreeMap<>();
 		for (Item child : parent) names.put(child.id(), child.name());
 		return names;
 	}
@@ -982,7 +983,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 		}
 	}
 
-	private record CompletionRetry(String root, String item, Checkoff action, Set<String> surviving) {}
+	private record CompletionRetry(Id root, Id item, Checkoff action, Set<Id> surviving) {}
 
 	/** Receipts and incremental cursors survive a process restart, as do compacted completion effects. */
 	private void retryAfterRestart(Client interrupted) throws Exception {
@@ -1024,18 +1025,18 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 			try (Connection db = mysqlConnection(); PreparedStatement delete = db.prepareStatement(
 					"DELETE FROM store_receipts WHERE op_id = ?")) {
 				for (CompletionRetry retry : retries) {
-					delete.setString(1, retry.action.opId());
+					delete.setBytes(1, retry.action.opId().toBytes());
 					assert delete.executeUpdate() == 1;
 				}
 			}
 		} else {
 			JSONObject saved = new JSONObject(Files.readString(state));
-			Set<String> pruned = new HashSet<>();
+			Set<Id> pruned = new HashSet<>();
 			for (CompletionRetry retry : retries) pruned.add(retry.action.opId());
 			JSONArray kept = new JSONArray();
 			JSONArray receipts = saved.getJSONArray("receipts");
 			for (int i = 0; i < receipts.length(); i++) {
-				if (!pruned.remove(receipts.getJSONObject(i).getString("opId"))) kept.put(receipts.getJSONObject(i));
+				if (!pruned.remove(Id.parse(receipts.getJSONObject(i).getString("opId")))) kept.put(receipts.getJSONObject(i));
 			}
 			assert pruned.isEmpty();
 			Files.writeString(state, saved.put("receipts", kept).toString());
@@ -1090,11 +1091,11 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 		}
 	}
 
-	private static Set<String> completions(Snapshot snapshot, Item item) {
+	private static Set<Id> completions(Snapshot snapshot, Item item) {
 		return snapshot.items.get(item.id()).completionIds(snapshot.versions.get(item.id()));
 	}
 
-	private static List<String> links(Snapshot snapshot, Item parent, Item child) {
+	private static List<Id> links(Snapshot snapshot, Item parent, Item child) {
 		Item p = snapshot.items.get(parent.id()), c = snapshot.items.get(child.id());
 		return p.hasKid(c) ? p.linkIds(c) : Collections.emptyList();
 	}
@@ -1105,5 +1106,5 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 		return result;
 	}
 
-	private static String id() { return UUID.randomUUID().toString(); }
+	private static Id id() { return Id.random(); }
 }

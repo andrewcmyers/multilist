@@ -1,5 +1,6 @@
 package edu.cornell.cs.multilist.server;
 
+import edu.cornell.cs.multilist.model.Id;
 import edu.cornell.cs.multilist.server.AccountStore.Signup;
 import edu.cornell.cs.multilist.server.AccountStore.User;
 import edu.cornell.cs.multilist.server.SharingServer.RequestFailure;
@@ -129,7 +130,7 @@ final class Accounts {
 					signup.attempts() + 1));
 			throw new RequestFailure(403, "That code is not right. Check it and try again.");
 		}
-		User user = new User(UUID.randomUUID().toString(), email, signup.passwordHash(), initialQuota, false,
+		User user = new User(Id.random(), email, signup.passwordHash(), initialQuota, false,
 				System.currentTimeMillis());
 		if (!store.addUser(user)) throw new RequestFailure(409, "An account already uses this email address. Sign in instead.");
 		store.removeSignup(email);
@@ -185,7 +186,7 @@ final class Accounts {
 		}
 		// Accept the code in either case, with or without its hyphen or spaces.
 		String code = entered.toUpperCase(Locale.ROOT).replaceAll("[^0-9A-Z]", "");
-		String userId = code.length() == 8 ? store.takePairing(pairingHash(code), now) : null;
+		Id userId = code.length() == 8 ? store.takePairing(pairingHash(code), now) : null;
 		User user = userId == null ? null : store.userById(userId);
 		if (user == null) {
 			synchronized (wrongCodes) {
@@ -299,7 +300,7 @@ final class Accounts {
 	static final class Space {
 		private final AccountStore store;
 		/** By user ID: the quota and the space used. */
-		private final Map<String, long[]> users = new HashMap<>();
+		private final Map<Id, long[]> users = new HashMap<>();
 
 		Space(AccountStore store, User user) throws IOException, SQLException {
 			this.store = store;
@@ -310,7 +311,7 @@ final class Accounts {
 		 * Use bytes of the space of the user owner and return true, or return false if that would
 		 * exceed their quota. An owner of null is no user, whose space is not counted.
 		 */
-		boolean use(String owner, long bytes) throws IOException, SQLException {
+		boolean use(Id owner, long bytes) throws IOException, SQLException {
 			if (owner == null || bytes <= 0) return true;
 			long[] space = users.get(owner);
 			if (space == null) {
@@ -324,7 +325,7 @@ final class Accounts {
 		}
 
 		/** Return the space, in bytes, that remains to owner. */
-		long left(String owner) {
+		long left(Id owner) {
 			long[] space = users.get(owner);
 			return space == null ? 0 : Math.max(0, space[0] - space[1]);
 		}

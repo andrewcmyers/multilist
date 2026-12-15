@@ -1,5 +1,6 @@
 package edu.cornell.cs.multilist;
 
+import edu.cornell.cs.multilist.model.Id;
 import edu.cornell.cs.multilist.model.Item;
 import edu.cornell.cs.multilist.model.MilliDate;
 import edu.cornell.cs.multilist.model.Model;
@@ -18,7 +19,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
 
 /**
  * Records the stored-format fixtures that FixtureTest checks. This was run once with the Java
@@ -87,7 +87,7 @@ public final class FixtureGenerator {
 		assert sharing.checkOff(stakes, false);
 		sharing.queueEdit(published, SyncEdit.content(id(), tent.id(), "name", "Tent", "Big tent"));
 		sharing.queueEdit(published, SyncEdit.create(id(), id(), camping.id(), id(), "Lantern", "", 1_765_100_000_000L, false));
-		set(published, "cursor", id());
+		set(published, "cursor", id().toString());
 		set(published, "confirmed", draft.snapshot);
 		List<SyncEdit> drafts = new ArrayList<>();
 		drafts.add(SyncEdit.due(id(), stove.id(), null, 1_765_200_000_000L));
@@ -105,8 +105,8 @@ public final class FixtureGenerator {
 		return model;
 	}
 
-	private static String id() {
-		return UUID.randomUUID().toString();
+	private static Id id() {
+		return Id.random();
 	}
 
 	private static void set(Object owner, String field, Object value) throws ReflectiveOperationException {

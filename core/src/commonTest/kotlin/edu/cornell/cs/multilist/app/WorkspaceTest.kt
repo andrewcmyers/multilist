@@ -218,7 +218,7 @@ class WorkspaceTest {
         }
         val reply = buildJsonObject {
             put("snapshot", Json.parseToJsonElement(published))
-            put("cursor", randomId())
+            put("cursor", randomId().toString())
             put("outcomes", outcomes)
         }
         run.receive(200, reply.toString())

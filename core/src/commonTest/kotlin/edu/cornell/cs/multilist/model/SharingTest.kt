@@ -31,7 +31,7 @@ class SharingTest {
         )!!
         errands.addKid(draft)
 
-        assertTrue(sharing.acceptSync(localRoot, subscription, WireJson.snapshot(server), emptyMap(), randomId()))
+        assertTrue(sharing.acceptSync(localRoot, subscription, WireJson.snapshot(server), emptyMap(), randomId().toString()))
         assertTrue(shared.hasKid(draft) && errands.hasKid(draft) && subscription.knows(draft))
         for (child in shared) assertTrue(child.id() != itemId || child === draft)
     }
@@ -59,7 +59,7 @@ class SharingTest {
         )!!
         assertTrue(localPacking.hasKid(draft))
 
-        assertTrue(sharing.acceptSync(localRoot, packingShare, WireJson.snapshot(packingServer), emptyMap(), randomId()))
+        assertTrue(sharing.acceptSync(localRoot, packingShare, WireJson.snapshot(packingServer), emptyMap(), randomId().toString()))
         assertTrue(localPacking.hasKid(draft) && tripShare.knows(draft) && localPacking.numKids() == 2)
     }
 
@@ -279,9 +279,9 @@ class SharingTest {
     @Test
     fun inferKnownCompletionIds() {
         // Computed with Java's UUID.nameUUIDFromBytes, which earlier servers used.
-        assertEquals("8f98848a-f549-3f8e-b9d3-85271030f0b7", nameId("multilists:parent-completion:a:b"))
-        assertEquals("d41d8cd9-8f00-3204-a980-0998ecf8427e", nameId(""))
-        assertEquals("77363a47-52ff-3d95-a47e-c96c6b215330", nameId("café 😀"))
+        assertEquals("8f98848a-f549-3f8e-b9d3-85271030f0b7", nameId("multilists:parent-completion:a:b").toString())
+        assertEquals("d41d8cd9-8f00-3204-a980-0998ecf8427e", nameId("").toString())
+        assertEquals("77363a47-52ff-3d95-a47e-c96c6b215330", nameId("café 😀").toString())
     }
 
     /** Allow a completed reachable one-shot to request its own removal once. */

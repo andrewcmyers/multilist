@@ -81,7 +81,7 @@ class StorageJsonTest {
         rejects(valid.with("version", JsonPrimitive(StorageJson.VERSION + 1)))
         rejects(valid.with("format", JsonPrimitive("other")))
         rejects(valid.with("kind", JsonPrimitive("other")))
-        rejects(valid.with("root", JsonPrimitive(randomId())))
+        rejects(valid.with("root", JsonPrimitive(randomId().toString())))
         rejects(valid.withItem(a.id()) { it.with("id", JsonPrimitive("A")) })
         rejects(valid.withItem(b.id()) { it.with("children", JsonArray(listOf(link(a.id())))) })
         rejects(valid.withItem(a.id()) { it.with("children", JsonArray(it["children"]!!.jsonArray + link(root.id()))) })
@@ -98,18 +98,18 @@ class StorageJsonTest {
         assertFailsWith<JsonFormatException> { StorageJson.model(document) }
     }
 
-    private fun link(child: String): JsonObject =
-        JsonObject(mapOf("itemId" to JsonPrimitive(child), "id" to JsonPrimitive(randomId())))
+    private fun link(child: Id): JsonObject =
+        JsonObject(mapOf("itemId" to JsonPrimitive(child.toString()), "id" to JsonPrimitive(randomId().toString())))
 }
 
 /** Return a copy of this object with [key] set to [value]. */
 internal fun JsonObject.with(key: String, value: kotlinx.serialization.json.JsonElement): JsonObject = JsonObject(this + (key to value))
 
 /** Return a copy of this document with the record of the item [id] changed by [change]. */
-internal fun JsonObject.withItem(id: String, change: (JsonObject) -> JsonObject): JsonObject {
+internal fun JsonObject.withItem(id: Id, change: (JsonObject) -> JsonObject): JsonObject {
     val items = this["items"]!!.jsonArray.map {
         val record = it.jsonObject
-        if ((record["id"] as JsonPrimitive).content == id) change(record) else record
+        if ((record["id"] as JsonPrimitive).content == id.toString()) change(record) else record
     }
     return with("items", JsonArray(items))
 }

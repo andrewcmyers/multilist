@@ -4,6 +4,8 @@ import kotlin.jvm.JvmField
 
 /** The persistent state of one user's view of the system: their checklists and shared subscriptions. */
 class Model(@JvmField val root: Item) : JavaSerializable {
+    /** Transient: Java serialization reads only state saved before sharing existed. */
+    @kotlin.jvm.Transient
     private var sharing: Sharing? = null
 
     /** Return this device's shared subscriptions and durable upload queue, creating them if needed. */

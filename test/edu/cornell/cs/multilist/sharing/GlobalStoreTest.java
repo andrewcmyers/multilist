@@ -1,11 +1,11 @@
 package edu.cornell.cs.multilist.sharing;
 
 import edu.cornell.cs.multilist.app.Workspace;
+import edu.cornell.cs.multilist.model.Id;
 import edu.cornell.cs.multilist.model.Item;
 import edu.cornell.cs.multilist.model.Sharing.Checkoff;
 import edu.cornell.cs.multilist.model.Sharing.Snapshot;
 import java.util.List;
-import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -89,11 +89,11 @@ final class GlobalStoreTest {
 		finish(tripPublication);
 		assert !SharingClient.fetch(tripPublication.link).items.get(trip.id()).isComplete();
 
-		Checkoff tent = Checkoff.complete(UUID.randomUUID().toString(), find(gear, "Tent").id());
+		Checkoff tent = Checkoff.complete(Id.random(), find(gear, "Tent").id());
 		JSONObject reply = SharingClient.sync(gearPublication.link, List.of(tent), null);
 		JSONArray effects = reply.getJSONArray("outcomes").getJSONObject(0).getJSONArray("effects");
 		for (int i = 0; i < effects.length(); i++) {
-			assert !effects.getJSONObject(i).getString("itemId").equals(trip.id()) : "The Gear link revealed Trip.";
+			assert !Id.parse(effects.getJSONObject(i).getString("itemId")).equals(trip.id()) : "The Gear link revealed Trip.";
 		}
 		assert SharingClient.fetch(tripPublication.link).items.get(trip.id()).isComplete();
 	}
@@ -113,13 +113,13 @@ final class GlobalStoreTest {
 		author.up();
 		Workspace.Publish publication = author.publish(origin);
 		finish(publication);
-		Checkoff early = Checkoff.complete(UUID.randomUUID().toString(), postOffice.id());
+		Checkoff early = Checkoff.complete(Id.random(), postOffice.id());
 		JSONObject first = SharingClient.sync(publication.link, List.of(early), key);
 		assert oneShotStatus(first).equals("wouldOrphan") : "Without another link, Stamps would be lost.";
 
 		String stampsLink = SharingProtocol.link(origin, stamps.id());
 		SharingClient.fetch(stampsLink);
-		Checkoff retry = Checkoff.complete(UUID.randomUUID().toString(), postOffice.id());
+		Checkoff retry = Checkoff.complete(Id.random(), postOffice.id());
 		JSONObject second = SharingClient.sync(publication.link, List.of(retry), key);
 		assert oneShotStatus(second).equals("accepted");
 		Snapshot after = SharingClient.fetch(publication.link);
@@ -138,8 +138,8 @@ final class GlobalStoreTest {
 		author.open(shared);
 		Workspace.Publish publication = author.publish(origin);
 		finish(publication);
-		String root = UUID.randomUUID().toString(), added = UUID.randomUUID().toString();
-		JSONObject body = new JSONObject().put("root", root).put("items", new JSONArray()
+		Id root = Id.random(), added = Id.random();
+		JSONObject body = new JSONObject().put("root", root.toString()).put("items", new JSONArray()
 				.put(record(root, "Container", new JSONArray().put(link(shared.id()))))
 				.put(record(shared.id(), "Renamed here", new JSONArray().put(link(added))))
 				.put(record(added, "Added", new JSONArray())));
@@ -181,14 +181,14 @@ final class GlobalStoreTest {
 				sent, (System.nanoTime() - start) / 1e9);
 	}
 
-	private static JSONObject record(String id, String name, JSONArray children) {
-		return new JSONObject().put("id", id).put("name", name).put("note", "").put("due", JSONObject.NULL)
+	private static JSONObject record(Id id, String name, JSONArray children) {
+		return new JSONObject().put("id", id.toString()).put("name", name).put("note", "").put("due", JSONObject.NULL)
 				.put("oneShot", false).put("completed", false).put("completionIds", new JSONArray())
-				.put("version", id).put("children", children);
+				.put("version", id.toString()).put("children", children);
 	}
 
-	private static JSONObject link(String child) {
-		return new JSONObject().put("itemId", child).put("id", UUID.randomUUID().toString());
+	private static JSONObject link(Id child) {
+		return new JSONObject().put("itemId", child.toString()).put("id", Id.random().toString());
 	}
 
 	private static String oneShotStatus(JSONObject reply) {
@@ -200,10 +200,10 @@ final class GlobalStoreTest {
 		throw new AssertionError("No one-shot removal effect: " + reply);
 	}
 
-	private static java.util.Set<String> records(JSONObject delta) {
-		java.util.Set<String> ids = new java.util.HashSet<>();
+	private static java.util.Set<Id> records(JSONObject delta) {
+		java.util.Set<Id> ids = new java.util.HashSet<>();
 		JSONArray items = delta.getJSONArray("items");
-		for (int i = 0; i < items.length(); i++) ids.add(items.getJSONObject(i).getString("id"));
+		for (int i = 0; i < items.length(); i++) ids.add(Id.parse(items.getJSONObject(i).getString("id")));
 		return ids;
 	}
 

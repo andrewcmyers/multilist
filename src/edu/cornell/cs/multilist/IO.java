@@ -54,12 +54,18 @@ final class IO {
 		}
 	}
 
+	/// Why Java-serialized data from a version that kept item IDs as text cannot be read.
+	private static final String UNREADABLE_VERSION =
+			"These lists were saved by a version of MultiList from before December 13, 2026, which this version cannot read.";
+
 	/// Read device state saved with Java serialization by earlier versions.
 	static Model decodeLegacyState(byte[] bytes) throws IOException {
 		try (MLObjectInputStream in = new MLObjectInputStream(new ByteArrayInputStream(bytes))) {
 			Model model = (Model) in.readObject();
 			normalizeDates(model.root, new HashSet<Item>());
 			return model;
+		} catch (InvalidClassException e) {
+			throw new IOException(UNREADABLE_VERSION, e);
 		} catch (ClassNotFoundException | RuntimeException | StackOverflowError e) {
 			throw new IOException("Invalid saved state: " + e.getMessage(), e);
 		}

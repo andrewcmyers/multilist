@@ -1,5 +1,6 @@
 package edu.cornell.cs.multilist.sharing;
 
+import edu.cornell.cs.multilist.model.Id;
 import edu.cornell.cs.multilist.model.Item;
 import edu.cornell.cs.multilist.model.Sharing;
 import edu.cornell.cs.multilist.model.Sharing.Checkoff;
@@ -31,14 +32,14 @@ public final class WireTest {
 			StringBuilder name = new StringBuilder();
 			for (int i = 0; i < length; i++) name.append((char) (random.nextInt(0x3000) + 1));
 			String text = name.toString();
-			String expected = UUID.nameUUIDFromBytes(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+			Id expected = Id.parse(UUID.nameUUIDFromBytes(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString());
 			assert edu.cornell.cs.multilist.model.NameIdKt.nameId(text).equals(expected) : text;
 		}
-		String actionId = UUID.randomUUID().toString();
-		String parentId = UUID.randomUUID().toString();
+		Id actionId = Id.random();
+		Id parentId = Id.random();
 		String key = "multilists:parent-completion:" + actionId + ":" + parentId;
 		assert Sharing.inferredCompletionId(actionId, parentId).equals(
-				UUID.nameUUIDFromBytes(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString());
+				Id.parse(UUID.nameUUIDFromBytes(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString()));
 	}
 
 	/** Text sizes match org.json's quoting, which earlier clients and servers measured with. */
@@ -64,19 +65,19 @@ public final class WireTest {
 	private static void roundTripCompletionActions() throws Exception {
 		Item root = new Item();
 		Item child = new Item("Child", root);
-		String completion = UUID.randomUUID().toString();
+		Id completion = Id.random();
 		Checkoff complete = Checkoff.complete(completion, child.id());
 		JSONObject command = Wire.operation(complete);
 		assert command.getString("type").equals("completeItem") && command.length() == 3;
 		assert Wire.checkoff(command).opId.equals(completion);
-		Checkoff reopen = Checkoff.openItem(UUID.randomUUID().toString(), child.id(),
+		Checkoff reopen = Checkoff.openItem(Id.random(), child.id(),
 				Collections.singleton(completion));
 		JSONObject open = Wire.operation(reopen);
 		assert open.getString("type").equals("openItem") && open.length() == 4;
 		assert Wire.checkoff(open).observedCompletionIds().equals(Collections.singletonList(completion));
 
 		Snapshot snapshot = new Sharing().preparePublish(root).snapshot;
-		Set<String> active = new HashSet<>(reopen.observedCompletionIds());
+		Set<Id> active = new HashSet<>(reopen.observedCompletionIds());
 		active.add(child.id());
 		snapshot.items.get(child.id()).applyCompletionIds(active);
 		JSONObject encoded = Wire.snapshot(snapshot);
@@ -88,15 +89,15 @@ public final class WireTest {
 
 	/** Reject obsolete operation types and extra fields on completion actions. */
 	private static void rejectUnsupportedActions() throws JSONException {
-		String opId = UUID.randomUUID().toString();
-		String itemId = UUID.randomUUID().toString();
-		JSONObject base = new JSONObject().put("opId", opId).put("itemId", itemId);
+		Id opId = Id.random();
+		Id itemId = Id.random();
+		JSONObject base = new JSONObject().put("opId", opId.toString()).put("itemId", itemId.toString());
 		expectInvalidAction(base);
-		expectInvalidAction(base.put("type", "removeItem").put("beforeVersion", itemId));
+		expectInvalidAction(base.put("type", "removeItem").put("beforeVersion", itemId.toString()));
 		expectInvalidAction(base.put("type", "setCompleted").put("completed", true));
 		JSONObject complete = Wire.operation(Checkoff.complete(opId, itemId));
 		expectInvalidAction(complete.put("then", new JSONArray()));
-		JSONObject open = new JSONObject().put("opId", opId).put("itemId", itemId).put("type", "openItem");
+		JSONObject open = new JSONObject().put("opId", opId.toString()).put("itemId", itemId.toString()).put("type", "openItem");
 		expectInvalidAction(open);
 		expectInvalidAction(open.put("type", "reopenItem").put("observedCompletionIds", new JSONArray()));
 	}
@@ -125,7 +126,7 @@ public final class WireTest {
 		JSONObject json = Wire.snapshot(sent);
 		JSONObject child = row(json, batteries);
 		assert !child.has("parents");
-		child.put("parents", new JSONArray().put(child.getString("id")).put(local.id()));
+		child.put("parents", new JSONArray().put(child.getString("id")).put(local.id().toString()));
 		Snapshot received = Wire.snapshot(json);
 		assert received.items.size() == 4;
 		Item root = received.items.get(camping.id());
@@ -159,7 +160,7 @@ public final class WireTest {
 		expectInvalid(cycle);
 
 		JSONObject missing = Wire.snapshot(snapshot);
-		addEdge(row(missing, second), UUID.randomUUID().toString());
+		addEdge(row(missing, second), Id.random());
 		expectInvalid(missing);
 	}
 
@@ -168,15 +169,15 @@ public final class WireTest {
 		JSONArray rows = snapshot.getJSONArray("items");
 		for (int i = 0; i < rows.length(); i++) {
 			JSONObject row = rows.getJSONObject(i);
-			if (row.getString("id").equals(item.id())) return row;
+			if (Id.parse(row.getString("id")).equals(item.id())) return row;
 		}
 		throw new AssertionError("Missing item record");
 	}
 
 	/** Add a child reference to a JSON fixture. */
-	private static void addEdge(JSONObject parent, String child) throws JSONException {
+	private static void addEdge(JSONObject parent, Id child) throws JSONException {
 		parent.getJSONArray("children").put(new JSONObject()
-				.put("id", UUID.randomUUID().toString()).put("itemId", child));
+				.put("id", Id.random().toString()).put("itemId", child.toString()));
 	}
 
 	/** Verify that the codec rejects the supplied snapshot. */

@@ -5,20 +5,12 @@ package edu.cornell.cs.multilist.model
  * Java's UUID.nameUUIDFromBytes. Clients and the server derive shared IDs this way, and browsers
  * offer no MD5, so it is computed here.
  */
-fun nameId(name: String): String {
+fun nameId(name: String): Id {
     val hash = md5(name.encodeToByteArray())
     hash[6] = ((hash[6].toInt() and 0x0f) or 0x30).toByte() // Version 3.
     hash[8] = ((hash[8].toInt() and 0x3f) or 0x80).toByte() // The RFC 4122 variant.
-    val hex = StringBuilder()
-    for (i in 0 until 16) {
-        if (i == 4 || i == 6 || i == 8 || i == 10) hex.append('-')
-        val byte = hash[i].toInt() and 0xff
-        hex.append(HEX[byte shr 4]).append(HEX[byte and 0x0f])
-    }
-    return hex.toString()
+    return Id.of(hash)
 }
-
-private const val HEX = "0123456789abcdef"
 
 /** The per-round left rotation amounts of MD5 (RFC 1321). */
 private val SHIFTS = intArrayOf(

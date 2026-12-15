@@ -11,9 +11,14 @@ import kotlin.jvm.JvmStatic
  * and the display order lists exactly the children.
  */
 class Item : Iterable<Item>, JavaSerializable {
-    private var id: String? = null
-    private var linkIds: MutableMap<String, String>? = null
-    private var additionalLinkIds: MutableMap<String, MutableList<String>>? = null
+    // The ID fields are transient: Java serialization, which only reads saved state from versions
+    // that had no IDs, writes items as those versions did.
+    @kotlin.jvm.Transient
+    private var id: Id? = null
+    @kotlin.jvm.Transient
+    private var linkIds: MutableMap<Id, Id>? = null
+    @kotlin.jvm.Transient
+    private var additionalLinkIds: MutableMap<Id, MutableList<Id>>? = null
     private var name: String = "ALL"
     private var parents: MutableSet<Item> = newItems()
     private var kids: MutableSet<Item> = newItems()
@@ -23,7 +28,8 @@ class Item : Iterable<Item>, JavaSerializable {
     private var due_date: ItemDate? = null
     private var quantity = 1
     private var fulfilled = true
-    private var completionIds: MutableSet<String>? = null
+    @kotlin.jvm.Transient
+    private var completionIds: MutableSet<Id>? = null
     private var note: String = ""
 
     /** Whether to show completed children. */
@@ -83,11 +89,11 @@ class Item : Iterable<Item>, JavaSerializable {
     fun copyChecklist(): Item = copyChecklist(HashMap(), newItems(), false)
 
     /** Return the stable item ID, assigning one when reading a legacy item. */
-    fun id(): String = id ?: randomId().also { id = it }
+    fun id(): Id = id ?: randomId().also { id = it }
 
     /** Return the ID of the link to the child [child], assigning one for legacy data. */
-    fun linkId(child: Item): String {
-        val ids = linkIds ?: HashMap<String, String>().also { linkIds = it }
+    fun linkId(child: Item): Id {
+        val ids = linkIds ?: HashMap<Id, Id>().also { linkIds = it }
         val childId = child.id()
         return ids[childId] ?: randomId().also { ids[childId] = it }
     }
@@ -109,23 +115,23 @@ class Item : Iterable<Item>, JavaSerializable {
     }
 
     /** Attach [child], which must not create a cycle, through the existing shared link ID [linkId]. */
-    fun addSharedKid(child: Item, linkId: String) {
+    fun addSharedKid(child: Item, linkId: Id) {
         if (addKid(child, linkId) || linkIds(child).contains(linkId)) return
-        val extras = additionalLinkIds ?: HashMap<String, MutableList<String>>().also { additionalLinkIds = it }
+        val extras = additionalLinkIds ?: HashMap<Id, MutableList<Id>>().also { additionalLinkIds = it }
         extras.getOrPut(child.id()) { ArrayList() }.add(linkId)
     }
 
     /** Return the IDs of every link to the child [child], which one display row represents. */
-    fun linkIds(child: Item): List<String> {
+    fun linkIds(child: Item): List<Id> {
         val extra = additionalLinkIds?.get(child.id()) ?: return listOf(linkId(child))
-        val result = ArrayList<String>()
+        val result = ArrayList<Id>()
         result.add(linkId(child))
         result.addAll(extra)
         return result
     }
 
     /** Remove the link [id] to [child], detaching the child when it loses its last link. */
-    fun removeSharedLink(child: Item, id: String) {
+    fun removeSharedLink(child: Item, id: Id) {
         val extra = additionalLinkIds?.get(child.id())
         if (linkId(child) == id) {
             if (extra == null) {
@@ -151,13 +157,13 @@ class Item : Iterable<Item>, JavaSerializable {
      * one saved before they existed, has [legacyVersion], its saved version, as its only ID; that
      * version must then be non-null. It is null for an item the server has not confirmed.
      */
-    fun completionIds(legacyVersion: String?): Set<String> {
+    fun completionIds(legacyVersion: Id?): Set<Id> {
         completionIds?.let { return it.toSet() }
         return if (fulfilled) setOf(legacyVersion!!) else emptySet()
     }
 
     /** Replace the active completion IDs with [ids] and update the completion state to match. */
-    fun applyCompletionIds(ids: Collection<String>) {
+    fun applyCompletionIds(ids: Collection<Id>) {
         completionIds = sortedIds(ids)
         val completed = !ids.isEmpty()
         if (fulfilled != completed) {
@@ -167,10 +173,10 @@ class Item : Iterable<Item>, JavaSerializable {
     }
 
     /** Return the completion IDs the server last set, or null if a local change or no server set them. */
-    internal fun storedCompletionIds(): Set<String>? = completionIds?.toSet()
+    internal fun storedCompletionIds(): Set<Id>? = completionIds?.toSet()
 
     /** Restore the saved completion state: [completed], with the server's completion IDs [ids] if not null. */
-    internal fun restoreCompletion(completed: Boolean, ids: Collection<String>?) {
+    internal fun restoreCompletion(completed: Boolean, ids: Collection<Id>?) {
         fulfilled = completed
         completionIds = ids?.let { sortedIds(it) }
         invalidateAncestors(newItems())
@@ -252,14 +258,14 @@ class Item : Iterable<Item>, JavaSerializable {
     fun addKid(k: Item): Boolean = addKid(k, null)
 
     /** Attach [k] as the last child with the link ID [existingLinkId], or a new one if null. Return whether it was added. */
-    private fun addKid(k: Item, existingLinkId: String?): Boolean {
+    private fun addKid(k: Item, existingLinkId: Id?): Boolean {
         val result = kids.add(k)
         if (result) {
             kid_ordering.add(k)
             if (existingLinkId == null) {
                 linkId(k)
             } else {
-                val ids = linkIds ?: HashMap<String, String>().also { linkIds = it }
+                val ids = linkIds ?: HashMap<Id, Id>().also { linkIds = it }
                 ids[k.id()] = existingLinkId
             }
         }
@@ -536,7 +542,7 @@ class Item : Iterable<Item>, JavaSerializable {
 
         /** Make a new root item with the existing shared ID [id]. */
         @JvmStatic
-        fun sharedItem(id: String): Item {
+        fun sharedItem(id: Id): Item {
             val item = Item()
             item.id = id
             return item
@@ -545,4 +551,4 @@ class Item : Iterable<Item>, JavaSerializable {
 }
 
 /** Return a mutable copy of [ids] that iterates in sorted order, as the completion IDs are kept. */
-internal fun sortedIds(ids: Collection<String>): MutableSet<String> = ids.sorted().toCollection(LinkedHashSet())
+internal fun sortedIds(ids: Collection<Id>): MutableSet<Id> = ids.sorted().toCollection(LinkedHashSet())

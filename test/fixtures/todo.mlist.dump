@@ -1,14 +1,10 @@
 root = Model {
   root = @item#1
-  sharing = null
 }
 
 @item#1 = Item {
-  additionalLinkIds = null
-  completionIds = null
   due_date = null
   fulfilled = Boolean(true)
-  id = null
   kid_ordering = ArrayList [
     @item#2
     @item#3
@@ -47,7 +43,6 @@ root = Model {
     @item#8
     @item#9
   ]
-  linkIds = null
   name = "ALL"
   note = ""
   parents = HashSet []
@@ -57,14 +52,10 @@ root = Model {
 }
 
 @item#2 = Item {
-  additionalLinkIds = null
-  completionIds = null
   due_date = null
   fulfilled = Boolean(true)
-  id = null
   kid_ordering = ArrayList []
   kids = HashSet []
-  linkIds = null
   name = "make items hide when completed"
   note = ""
   parents = HashSet [
@@ -76,14 +67,10 @@ root = Model {
 }
 
 @item#3 = Item {
-  additionalLinkIds = null
-  completionIds = null
   due_date = null
   fulfilled = Boolean(true)
-  id = null
   kid_ordering = ArrayList []
   kids = HashSet []
-  linkIds = null
   name = "add kid date info in Android version"
   note = ""
   parents = HashSet [
@@ -95,14 +82,10 @@ root = Model {
 }
 
 @item#4 = Item {
-  additionalLinkIds = null
-  completionIds = null
   due_date = null
   fulfilled = Boolean(false)
-  id = null
   kid_ordering = ArrayList []
   kids = HashSet []
-  linkIds = null
   name = "move removed items to the copy buffer"
   note = ""
   parents = HashSet [
@@ -114,18 +97,14 @@ root = Model {
 }
 
 @item#5 = Item {
-  additionalLinkIds = null
-  completionIds = null
   due_date = null
   fulfilled = Boolean(false)
-  id = null
   kid_ordering = ArrayList [
     @item#6
   ]
   kids = HashSet [
     @item#6
   ]
-  linkIds = null
   name = "save to IMAP"
   note = ""
   parents = HashSet [
@@ -137,14 +116,10 @@ root = Model {
 }
 
 @item#7 = Item {
-  additionalLinkIds = null
-  completionIds = null
   due_date = null
   fulfilled = Boolean(false)
-  id = null
   kid_ordering = ArrayList []
   kids = HashSet []
-  linkIds = null
   name = "back button"
   note = ""
   parents = HashSet [
@@ -156,18 +131,14 @@ root = Model {
 }
 
 @item#8 = Item {
-  additionalLinkIds = null
-  completionIds = null
   due_date = null
   fulfilled = Boolean(false)
-  id = null
   kid_ordering = ArrayList [
     @item#6
   ]
   kids = HashSet [
     @item#6
   ]
-  linkIds = null
   name = "undo capability"
   note = ""
   parents = HashSet [
@@ -179,14 +150,10 @@ root = Model {
 }
 
 @item#9 = Item {
-  additionalLinkIds = null
-  completionIds = null
   due_date = null
   fulfilled = Boolean(true)
-  id = null
   kid_ordering = ArrayList []
   kids = HashSet []
-  linkIds = null
   name = "let labels expand to the right when the window is wide enough"
   note = "this may only be in the javafx version.\u000aOn Android there may be a problem that it grows even when the window isn't wide enough.\u000a"
   parents = HashSet [
@@ -198,14 +165,10 @@ root = Model {
 }
 
 @item#10 = Item {
-  additionalLinkIds = null
-  completionIds = null
   due_date = null
   fulfilled = Boolean(false)
-  id = null
   kid_ordering = ArrayList []
   kids = HashSet []
-  linkIds = null
   name = "make it easier to move an item to multiple parents"
   note = "reverse navigation that can be expanded on top?"
   parents = HashSet [
@@ -217,14 +180,10 @@ root = Model {
 }
 
 @item#11 = Item {
-  additionalLinkIds = null
-  completionIds = null
   due_date = null
   fulfilled = Boolean(false)
-  id = null
   kid_ordering = ArrayList []
   kids = HashSet []
-  linkIds = null
   name = "search for items"
   note = ""
   parents = HashSet [
@@ -236,14 +195,10 @@ root = Model {
 }
 
 @item#12 = Item {
-  additionalLinkIds = null
-  completionIds = null
   due_date = null
   fulfilled = Boolean(false)
-  id = null
   kid_ordering = ArrayList []
   kids = HashSet []
-  linkIds = null
   name = "propose merge of items with same name"
   note = ""
   parents = HashSet [
@@ -255,14 +210,10 @@ root = Model {
 }
 
 @item#13 = Item {
-  additionalLinkIds = null
-  completionIds = null
   due_date = null
   fulfilled = Boolean(false)
-  id = null
   kid_ordering = ArrayList []
   kids = HashSet []
-  linkIds = null
   name = "import items from file"
   note = ""
   parents = HashSet [
@@ -274,14 +225,10 @@ root = Model {
 }
 
 @item#14 = Item {
-  additionalLinkIds = null
-  completionIds = null
   due_date = null
   fulfilled = Boolean(false)
-  id = null
   kid_ordering = ArrayList []
   kids = HashSet []
-  linkIds = null
   name = "delete whole folder with confirmation?"
   note = ""
   parents = HashSet [
@@ -293,14 +240,10 @@ root = Model {
 }
 
 @item#15 = Item {
-  additionalLinkIds = null
-  completionIds = null
   due_date = null
   fulfilled = Boolean(false)
-  id = null
   kid_ordering = ArrayList []
   kids = HashSet []
-  linkIds = null
   name = "JavaFX version to save unsaved changes on exit"
   note = ""
   parents = HashSet [
@@ -312,14 +255,10 @@ root = Model {
 }
 
 @item#16 = Item {
-  additionalLinkIds = null
-  completionIds = null
   due_date = null
   fulfilled = Boolean(true)
-  id = null
   kid_ordering = ArrayList []
   kids = HashSet []
-  linkIds = null
   name = "Android: forget due date"
   note = ""
   parents = HashSet [
@@ -331,14 +270,10 @@ root = Model {
 }
 
 @item#17 = Item {
-  additionalLinkIds = null
-  completionIds = null
   due_date = null
   fulfilled = Boolean(false)
-  id = null
   kid_ordering = ArrayList []
   kids = HashSet []
-  linkIds = null
   name = "make 'back' button navigate back rather than exiting"
   note = ""
   parents = HashSet [
@@ -350,18 +285,14 @@ root = Model {
 }
 
 @item#18 = Item {
-  additionalLinkIds = null
-  completionIds = null
   due_date = null
   fulfilled = Boolean(true)
-  id = null
   kid_ordering = ArrayList [
     @item#19
   ]
   kids = HashSet [
     @item#19
   ]
-  linkIds = null
   name = "notes should wrap."
   note = ""
   parents = HashSet [
@@ -373,14 +304,10 @@ root = Model {
 }
 
 @item#20 = Item {
-  additionalLinkIds = null
-  completionIds = null
   due_date = null
   fulfilled = Boolean(false)
-  id = null
   kid_ordering = ArrayList []
   kids = HashSet []
-  linkIds = null
   name = "show first descendant by date, not first kid"
   note = ""
   parents = HashSet [
@@ -392,14 +319,10 @@ root = Model {
 }
 
 @item#6 = Item {
-  additionalLinkIds = null
-  completionIds = null
   due_date = null
   fulfilled = Boolean(false)
-  id = null
   kid_ordering = ArrayList []
   kids = HashSet []
-  linkIds = null
   name = "logging updates"
   note = ""
   parents = HashSet [
@@ -412,14 +335,10 @@ root = Model {
 }
 
 @item#19 = Item {
-  additionalLinkIds = null
-  completionIds = null
   due_date = null
   fulfilled = Boolean(false)
-  id = null
   kid_ordering = ArrayList []
   kids = HashSet []
-  linkIds = null
   name = "check android"
   note = ""
   parents = HashSet [

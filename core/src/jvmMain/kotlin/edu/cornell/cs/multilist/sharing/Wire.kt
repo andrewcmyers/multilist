@@ -1,5 +1,6 @@
 package edu.cornell.cs.multilist.sharing
 
+import edu.cornell.cs.multilist.model.Id
 import edu.cornell.cs.multilist.model.Item
 import edu.cornell.cs.multilist.model.Sharing.Action
 import edu.cornell.cs.multilist.model.Sharing.Checkoff
@@ -17,10 +18,10 @@ object Wire {
     @JvmStatic
     fun textBytes(text: String): Int = WireJson.textBytes(text)
 
-    /** Return [id] if it is a UUID in canonical form, and otherwise throw JSONException. */
+    /** Return the ID whose canonical text is [id], and otherwise throw JSONException. */
     @JvmStatic
     @Throws(JSONException::class)
-    fun id(id: String): String = decoding { WireJson.id(id) }
+    fun id(id: String): Id = decoding { WireJson.id(id) }
 
     /** Encode the graph under a published root. */
     @JvmStatic

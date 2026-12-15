@@ -1,5 +1,6 @@
 package edu.cornell.cs.multilist.server;
 
+import edu.cornell.cs.multilist.model.Id;
 import edu.cornell.cs.multilist.server.SharingServer.RequestFailure;
 import edu.cornell.cs.multilist.server.AccountStore.Signup;
 import edu.cornell.cs.multilist.server.AccountStore.User;
@@ -15,6 +16,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -25,7 +27,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import org.json.JSONObject;
 
@@ -72,6 +73,14 @@ final class MySqlPublicationStore implements PublicationStore {
 					+ "the current server/mysql-schema.sql has been applied (after server/mysql-users-migration.sql, "
 					+ "for a database made before users).", e.getSQLState(), e.getErrorCode(), e);
 		}
+		try (Connection connection = store.connector.connect();
+				PreparedStatement statement = connection.prepareStatement("SELECT item_id FROM store_items LIMIT 0");
+				ResultSet result = statement.executeQuery()) {
+			if (result.getMetaData().getColumnType(1) != Types.BINARY) {
+				throw new SQLException("The MySQL database keeps IDs as text. Stop any server that uses it, back it up, "
+						+ "and apply server/mysql-binary-ids-migration.sql.");
+			}
+		}
 		store.initialize();
 		return store;
 	}
@@ -79,9 +88,8 @@ final class MySqlPublicationStore implements PublicationStore {
 	/** Create the state row if there is none, read the store's ID, and clear stamps left in flight by an earlier process. */
 	private void initialize() throws SQLException {
 		try (Connection connection = autocommit()) {
-			execute(connection, "INSERT IGNORE INTO store_state (id, store_id, last_stamp) VALUES (1, ?, 0)",
-					UUID.randomUUID().toString());
-			storeId = query(connection, "SELECT store_id FROM store_state WHERE id = 1", r -> r.getString(1)).get(0);
+			execute(connection, "INSERT IGNORE INTO store_state (id, store_id, last_stamp) VALUES (1, ?, 0)", Id.random());
+			storeId = query(connection, "SELECT store_id FROM store_state WHERE id = 1", r -> id(r, 1)).get(0).toString();
 			execute(connection, "DELETE FROM store_stamps");
 		}
 	}
@@ -119,11 +127,11 @@ final class MySqlPublicationStore implements PublicationStore {
 	}
 
 	@Override
-	public User userById(String id) throws SQLException {
+	public User userById(Id id) throws SQLException {
 		return user("SELECT " + USER_COLUMNS + " FROM account_users WHERE user_id = ?", id);
 	}
 
-	private User user(String sql, String key) throws SQLException {
+	private User user(String sql, Object key) throws SQLException {
 		try (Connection connection = autocommit()) {
 			List<User> users = query(connection, sql, MySqlPublicationStore::user, key);
 			return users.isEmpty() ? null : users.get(0);
@@ -131,7 +139,7 @@ final class MySqlPublicationStore implements PublicationStore {
 	}
 
 	private static User user(ResultSet r) throws SQLException {
-		return new User(r.getString(1), r.getString(2), r.getString(3), r.getLong(4), r.getBoolean(5), r.getLong(6));
+		return new User(id(r, 1), r.getString(2), r.getString(3), r.getLong(4), r.getBoolean(5), r.getLong(6));
 	}
 
 	@Override
@@ -182,7 +190,7 @@ final class MySqlPublicationStore implements PublicationStore {
 	}
 
 	@Override
-	public void addSession(String tokenHash, String userId, long now) throws SQLException {
+	public void addSession(String tokenHash, Id userId, long now) throws SQLException {
 		try (Connection connection = autocommit()) {
 			execute(connection, "INSERT INTO account_sessions (token_hash, user_id, created_ms, used_ms) VALUES (?, ?, ?, ?)",
 					tokenHash, userId, now, now);
@@ -210,7 +218,7 @@ final class MySqlPublicationStore implements PublicationStore {
 	}
 
 	@Override
-	public void addPairing(String codeHash, String userId, long expires) throws SQLException {
+	public void addPairing(String codeHash, Id userId, long expires) throws SQLException {
 		try (Connection connection = autocommit()) {
 			execute(connection, "INSERT INTO account_pairings (code_hash, user_id, expires_ms) VALUES (?, ?, ?)",
 					codeHash, userId, expires);
@@ -218,11 +226,11 @@ final class MySqlPublicationStore implements PublicationStore {
 	}
 
 	@Override
-	public String takePairing(String codeHash, long now) throws SQLException {
+	public Id takePairing(String codeHash, long now) throws SQLException {
 		try (Connection connection = autocommit()) {
 			execute(connection, "DELETE FROM account_pairings WHERE expires_ms < ?", now);
-			List<String> users = query(connection, "SELECT user_id FROM account_pairings WHERE code_hash = ?",
-					r -> r.getString(1), codeHash);
+			List<Id> users = query(connection, "SELECT user_id FROM account_pairings WHERE code_hash = ?",
+					r -> id(r, 1), codeHash);
 			if (users.isEmpty()) return null;
 			// Of concurrent requests with the same code, only the one whose delete removes it signs in.
 			try (PreparedStatement delete = connection.prepareStatement("DELETE FROM account_pairings WHERE code_hash = ?")) {
@@ -240,7 +248,7 @@ final class MySqlPublicationStore implements PublicationStore {
 	}
 
 	@Override
-	public long usage(String userId) throws SQLException {
+	public long usage(Id userId) throws SQLException {
 		try (Connection connection = autocommit()) {
 			return query(connection, "SELECT (SELECT COALESCE(SUM(size_bytes), 0) FROM store_items "
 					+ "WHERE owner_id = ? AND retired_by IS NULL) + ? * (SELECT COUNT(*) FROM store_links WHERE owner_id = ?)",
@@ -364,24 +372,24 @@ final class MySqlPublicationStore implements PublicationStore {
 		}
 
 		@Override
-		public Map<String, ItemRow> items(Collection<String> ids) throws SQLException {
-			Map<String, ItemRow> found = new HashMap<>();
+		public Map<Id, ItemRow> items(Collection<Id> ids) throws SQLException {
+			Map<Id, ItemRow> found = new HashMap<>();
 			for (ItemRow row : select("SELECT " + ITEM_COLUMNS + " FROM store_items WHERE item_id IN ", "", ids, r ->
-					new ItemRow(r.getString(1), r.getString(2), r.getString(3), r.getObject(4, Long.class), r.getBoolean(5),
-							r.getString(6), r.getString(7), r.getString(8), r.getString(9), r.getInt(10), r.getLong(11)))) {
+					new ItemRow(id(r, 1), r.getString(2), r.getString(3), r.getObject(4, Long.class), r.getBoolean(5),
+							id(r, 6), id(r, 7), id(r, 8), id(r, 9), r.getInt(10), r.getLong(11)))) {
 				found.put(row.id(), row);
 			}
 			return found;
 		}
 
 		@Override
-		public List<CompletionRow> completions(Collection<String> ids) throws SQLException {
+		public List<CompletionRow> completions(Collection<Id> ids) throws SQLException {
 			return select("SELECT item_id, completion_id, cleared FROM store_completion_ids WHERE item_id IN ", "", ids,
-					r -> new CompletionRow(r.getString(1), r.getString(2), r.getBoolean(3)));
+					r -> new CompletionRow(id(r, 1), id(r, 2), r.getBoolean(3)));
 		}
 
 		@Override
-		public List<LinkRow> linksFrom(Collection<String> parents) throws SQLException {
+		public List<LinkRow> linksFrom(Collection<Id> parents) throws SQLException {
 			List<LinkRow> rows = select("SELECT " + LINK_COLUMNS + " FROM store_links WHERE parent_id IN ", "", parents,
 					MySqlPublicationStore::link);
 			rows.sort((left, right) -> {
@@ -394,55 +402,55 @@ final class MySqlPublicationStore implements PublicationStore {
 		}
 
 		@Override
-		public List<LinkRow> linksTo(Collection<String> children) throws SQLException {
+		public List<LinkRow> linksTo(Collection<Id> children) throws SQLException {
 			return select("SELECT " + LINK_COLUMNS + " FROM store_links WHERE child_id IN ", "", children,
 					MySqlPublicationStore::link);
 		}
 
 		@Override
-		public List<LinkRow> links(Collection<String> ids) throws SQLException {
+		public List<LinkRow> links(Collection<Id> ids) throws SQLException {
 			return select("SELECT " + LINK_COLUMNS + " FROM store_links WHERE link_id IN ", "", ids, MySqlPublicationStore::link);
 		}
 
 		@Override
-		public Set<String> retiredLinks(Collection<String> ids) throws SQLException {
+		public Set<Id> retiredLinks(Collection<Id> ids) throws SQLException {
 			return new HashSet<>(select("SELECT link_id FROM store_retired_links WHERE link_id IN ", "", ids,
-					r -> r.getString(1)));
+					r -> id(r, 1)));
 		}
 
 		@Override
-		public Map<String, EntryRow> entryPoints(Collection<String> ids) throws SQLException {
-			Map<String, EntryRow> found = new HashMap<>();
+		public Map<Id, EntryRow> entryPoints(Collection<Id> ids) throws SQLException {
+			Map<Id, EntryRow> found = new HashMap<>();
 			for (EntryRow row : select("SELECT item_id, since_ms, rate_minute, used_operations FROM store_entry_points "
-					+ "WHERE item_id IN ", "", ids, r -> new EntryRow(r.getString(1), r.getLong(2), r.getLong(3), r.getInt(4)))) {
+					+ "WHERE item_id IN ", "", ids, r -> new EntryRow(id(r, 1), r.getLong(2), r.getLong(3), r.getInt(4)))) {
 				found.put(row.id(), row);
 			}
 			return found;
 		}
 
 		@Override
-		public EntryRow lockEntryPoint(String id) throws SQLException {
+		public EntryRow lockEntryPoint(Id id) throws SQLException {
 			if (!write) throw new IllegalStateException("A read-only transaction takes no locks.");
 			List<EntryRow> rows = query(connection, "SELECT item_id, since_ms, rate_minute, used_operations "
 					+ "FROM store_entry_points WHERE item_id = ? FOR UPDATE",
-					r -> new EntryRow(r.getString(1), r.getLong(2), r.getLong(3), r.getInt(4)), id);
+					r -> new EntryRow(id(r, 1), r.getLong(2), r.getLong(3), r.getInt(4)), id);
 			return rows.isEmpty() ? null : rows.get(0);
 		}
 
 		@Override
-		public Map<String, Long> retirementsVisibleTo(String root) throws SQLException {
-			Map<String, Long> found = new TreeMap<>();
+		public Map<Id, Long> retirementsVisibleTo(Id root) throws SQLException {
+			Map<Id, Long> found = new TreeMap<>();
 			query(connection, "SELECT v.item_id, i.stamp FROM store_retirement_visibility v "
-					+ "JOIN store_items i ON i.item_id = v.item_id WHERE v.root_id = ?", r -> found.put(r.getString(1), r.getLong(2)), root);
+					+ "JOIN store_items i ON i.item_id = v.item_id WHERE v.root_id = ?", r -> found.put(id(r, 1), r.getLong(2)), root);
 			return found;
 		}
 
 		@Override
-		public Map<String, Receipt> receipts(Collection<String> opIds) throws SQLException {
-			Map<String, Receipt> found = new HashMap<>();
+		public Map<Id, Receipt> receipts(Collection<Id> opIds) throws SQLException {
+			Map<Id, Receipt> found = new HashMap<>();
 			for (Receipt receipt : select("SELECT op_id, submitted_root, outcome, reason, action_json, effects_json "
 					+ "FROM store_receipts WHERE op_id IN ", "", opIds,
-					r -> new Receipt(r.getString(1), r.getString(2), r.getString(3), r.getString(4), r.getString(5),
+					r -> new Receipt(id(r, 1), id(r, 2), r.getString(3), r.getString(4), r.getString(5),
 							r.getString(6)))) {
 				found.put(receipt.opId(), receipt);
 			}
@@ -450,12 +458,12 @@ final class MySqlPublicationStore implements PublicationStore {
 		}
 
 		/** Run prefix with an IN list of keys, in chunks, followed by suffix. */
-		private <T> List<T> select(String prefix, String suffix, Collection<String> keys, RowReader<T> reader)
+		private <T> List<T> select(String prefix, String suffix, Collection<Id> keys, RowReader<T> reader)
 				throws SQLException {
 			List<T> rows = new ArrayList<>();
-			List<String> distinct = new ArrayList<>(new LinkedHashSet<>(keys));
+			List<Id> distinct = new ArrayList<>(new LinkedHashSet<>(keys));
 			for (int start = 0; start < distinct.size(); start += CHUNK) {
-				List<String> chunk = distinct.subList(start, Math.min(distinct.size(), start + CHUNK));
+				List<Id> chunk = distinct.subList(start, Math.min(distinct.size(), start + CHUNK));
 				String sql = prefix + "(" + String.join(", ", Collections.nCopies(chunk.size(), "?")) + ")" + suffix;
 				rows.addAll(query(connection, sql, reader, chunk.toArray()));
 			}
@@ -484,7 +492,7 @@ final class MySqlPublicationStore implements PublicationStore {
 			batch("UPDATE store_entry_points SET rate_minute = ?, used_operations = ? WHERE item_id = ?", changedEntries);
 
 			List<Object[]> removedLinks = new ArrayList<>(), newLinks = new ArrayList<>(), movedLinks = new ArrayList<>();
-			for (String id : changes.removedLinks) removedLinks.add(new Object[] {id});
+			for (Id id : changes.removedLinks) removedLinks.add(new Object[] {id});
 			for (LinkRow row : changes.newLinks) {
 				newLinks.add(new Object[] {row.parent(), row.child(), row.position(), row.owner(), row.stamp(), row.id()});
 			}
@@ -494,7 +502,7 @@ final class MySqlPublicationStore implements PublicationStore {
 					+ "VALUES (?, ?, ?, ?, ?, ?)", newLinks);
 			batch("UPDATE store_links SET parent_id = ?, child_id = ?, position_no = ? WHERE link_id = ?", movedLinks);
 			List<Object[]> retiredLinks = new ArrayList<>();
-			for (String id : changes.retiredLinks) retiredLinks.add(new Object[] {id});
+			for (Id id : changes.retiredLinks) retiredLinks.add(new Object[] {id});
 			batch("INSERT INTO store_retired_links (link_id) VALUES (?)", retiredLinks);
 
 			List<Object[]> removed = new ArrayList<>(), added = new ArrayList<>(), changed = new ArrayList<>();
@@ -537,7 +545,7 @@ final class MySqlPublicationStore implements PublicationStore {
 	}
 
 	private static LinkRow link(ResultSet r) throws SQLException {
-		return new LinkRow(r.getString(1), r.getString(2), r.getString(3), r.getInt(4), r.getString(5), r.getLong(6));
+		return new LinkRow(id(r, 1), id(r, 2), id(r, 3), r.getInt(4), id(r, 5), r.getLong(6));
 	}
 
 	/** Maps a query result while its statement is open. */
@@ -564,7 +572,17 @@ final class MySqlPublicationStore implements PublicationStore {
 		}
 	}
 
+	/** Bind values to the parameters of statement, each ID as its 16 bytes. */
 	private static void bind(PreparedStatement statement, Object[] values) throws SQLException {
-		for (int i = 0; i < values.length; i++) statement.setObject(i + 1, values[i]);
+		for (int i = 0; i < values.length; i++) {
+			Object value = values[i];
+			statement.setObject(i + 1, value instanceof Id id ? id.toBytes() : value);
+		}
+	}
+
+	/** Return the ID in the BINARY(16) column of row, or null. */
+	private static Id id(ResultSet row, int column) throws SQLException {
+		byte[] bytes = row.getBytes(column);
+		return bytes == null ? null : Id.of(bytes);
 	}
 }

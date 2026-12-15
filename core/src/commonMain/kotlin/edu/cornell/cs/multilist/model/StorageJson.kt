@@ -10,6 +10,7 @@ import edu.cornell.cs.multilist.sharing.bool
 import edu.cornell.cs.multilist.sharing.isNull
 import edu.cornell.cs.multilist.sharing.long
 import edu.cornell.cs.multilist.sharing.obj
+import edu.cornell.cs.multilist.sharing.put
 import edu.cornell.cs.multilist.sharing.str
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -54,7 +55,7 @@ object StorageJson {
     fun model(json: JsonObject): Model {
         if (!isModel(json)) throw JsonFormatException("Expected a model.")
         val items = decodeItems(json)
-        val model = Model(items[json.str("root")]!!)
+        val model = Model(items[WireJson.id(json.str("root"))]!!)
         if (json.containsKey("sharing")) model.restoreSharing(decodeSharing(json.obj("sharing"), items))
         return model
     }
@@ -63,7 +64,7 @@ object StorageJson {
     fun checklist(json: JsonObject): Item {
         if (isModel(json)) throw JsonFormatException("Expected a list.")
         if (json.containsKey("sharing")) throw JsonFormatException("An exported list has no sharing state.")
-        return decodeItems(json)[json.str("root")]!!
+        return decodeItems(json)[WireJson.id(json.str("root"))]!!
     }
 
     private fun checkHeader(json: JsonObject) {
@@ -95,7 +96,7 @@ object StorageJson {
             order.add(item)
             pending.addAll(item.orderedKids())
         }
-        val byId = HashMap<String, Item>()
+        val byId = HashMap<Id, Item>()
         for (item in order) {
             val other = byId.put(item.id(), item)
             check(other == null) { "Two items have the ID ${item.id()}." }
@@ -124,11 +125,11 @@ object StorageJson {
     }
 
     /** Read the item records and install their links, validating the graph first. Return the items by ID. */
-    private fun decodeItems(json: JsonObject): Map<String, Item> {
+    private fun decodeItems(json: JsonObject): Map<Id, Item> {
         val root = WireJson.id(json.str("root"))
-        val items = LinkedHashMap<String, Item>()
-        val outgoing = LinkedHashMap<String, Map<String, String>>()
-        val linkIds = HashSet<String>()
+        val items = LinkedHashMap<Id, Item>()
+        val outgoing = LinkedHashMap<Id, Map<Id, Id>>()
+        val linkIds = HashSet<Id>()
         for (element in json.arr("items")) {
             val row = element.asObject()
             val id = WireJson.id(row.str("id"))
@@ -178,7 +179,7 @@ object StorageJson {
                         buildJsonObject {
                             put("url", subscription.url)
                             put("items", WireJson.strings(subscription.items.keys))
-                            put("versions", buildJsonObject { for ((item, version) in subscription.versions) put(item, version) })
+                            put("versions", buildJsonObject { for ((item, version) in subscription.versions) put(item.toString(), version) })
                             put("cursor", subscription.cursor)
                             put("confirmed", if (confirmed == null) JsonNull else WireJson.records(confirmed, confirmed.items.values))
                             put("pending", WireJson.actions(subscription.pending))
@@ -192,15 +193,15 @@ object StorageJson {
     }
 
     /** Decode sharing state whose subscriptions refer to [items], the decoded items by ID. */
-    private fun decodeSharing(json: JsonObject, items: Map<String, Item>): Sharing {
+    private fun decodeSharing(json: JsonObject, items: Map<Id, Item>): Sharing {
         val subscriptions = ArrayList<Subscription>()
         val urls = HashSet<String>()
-        val opIds = HashSet<String>()
+        val opIds = HashSet<Id>()
         for (element in json.arr("subscriptions")) {
             val row = element.asObject()
             val url = row.str("url")
             if (!urls.add(url)) throw JsonFormatException("Duplicate subscription.")
-            val known = LinkedHashMap<String, Item>()
+            val known = LinkedHashMap<Id, Item>()
             for (id in row.arr("items")) {
                 val itemId = WireJson.id(id.asString())
                 known[itemId] = items[itemId] ?: throw JsonFormatException("Missing subscribed item.")

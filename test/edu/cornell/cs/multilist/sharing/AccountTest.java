@@ -1,5 +1,6 @@
 package edu.cornell.cs.multilist.sharing;
 
+import edu.cornell.cs.multilist.model.Id;
 import edu.cornell.cs.multilist.model.Item;
 import edu.cornell.cs.multilist.model.Sharing;
 import edu.cornell.cs.multilist.model.Sharing.Action;
@@ -13,7 +14,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 
@@ -237,8 +237,8 @@ final class AccountTest {
 		return Path.of(System.getProperty("java.home"), "bin", "java").toString();
 	}
 
-	private static String id() {
-		return UUID.randomUUID().toString();
+	private static Id id() {
+		return Id.random();
 	}
 
 	/** A server of the test's own, started with a configuration file. */

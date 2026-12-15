@@ -5,6 +5,7 @@ package edu.cornell.cs.multilist.web
 import edu.cornell.cs.multilist.app.SessionStore
 import edu.cornell.cs.multilist.app.SignInRequired
 import edu.cornell.cs.multilist.app.Workspace
+import edu.cornell.cs.multilist.model.Id
 import edu.cornell.cs.multilist.model.Item
 import edu.cornell.cs.multilist.model.MilliDate
 import edu.cornell.cs.multilist.model.Model
@@ -272,7 +273,7 @@ class MultiListApp(
             if (!current.showComplete() && item.isComplete()) continue
             rows.add(
                 Row(
-                    item.id(), item.name(), item.isComplete(), item.hasIncompleteKids(), workspace.isSelected(item),
+                    item.id().toString(), item.name(), item.isComplete(), item.hasIncompleteKids(), workspace.isSelected(item),
                     item === editing, item.removeWhenComplete(),
                 ),
             )
@@ -312,7 +313,7 @@ class MultiListApp(
 
     /** Return the child of the current item with ID [id]. */
     private fun child(id: String): Item =
-        position.current().firstOrNull { it.id() == id } ?: throw Item.Warning("That item is no longer here.")
+        Id.parseOrNull(id)?.let { key -> position.current().firstOrNull { it.id() == key } } ?: throw Item.Warning("That item is no longer here.")
 
     /** Run [action] and describe its outcome. */
     internal fun act(action: () -> Unit): Outcome = try {

@@ -1,5 +1,6 @@
 package edu.cornell.cs.multilist;
 
+import edu.cornell.cs.multilist.model.Id;
 import edu.cornell.cs.multilist.model.Item;
 import java.lang.reflect.Array;
 import java.lang.reflect.Field;
@@ -195,7 +196,7 @@ final class ObjectDump {
 
 	private static boolean isScalar(Object value) {
 		return value instanceof String || value instanceof Number || value instanceof Boolean
-				|| value instanceof Character || value instanceof Enum;
+				|| value instanceof Character || value instanceof Enum || value instanceof Id;
 	}
 
 	/** JDK value types such as dates, printed by their own string form. */
@@ -221,10 +222,11 @@ final class ObjectDump {
 		return fields;
 	}
 
-	/** Read an item's text field directly: accessors such as id() may assign missing values. */
+	/** Read an item's field as text directly: accessors such as id() may assign missing values. */
 	private static String text(Item item, String name) {
 		try {
-			return (String) read(Item.class.getDeclaredField(name), item);
+			Object value = read(Item.class.getDeclaredField(name), item);
+			return value == null ? null : value.toString();
 		} catch (NoSuchFieldException e) {
 			throw new AssertionError("Item has no field " + name, e);
 		}

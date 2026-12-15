@@ -37,6 +37,7 @@ import android.widget.*;
 import android.widget.CompoundButton.OnCheckedChangeListener;
 import android.widget.GridLayout.LayoutParams;
 import android.widget.PopupMenu.OnMenuItemClickListener;
+import edu.cornell.cs.multilist.model.Id;
 import edu.cornell.cs.multilist.model.*;
 import edu.cornell.cs.multilist.model.Item.Warning;
 import edu.cornell.cs.multilist.model.Position.DateAnalysis;
@@ -68,7 +69,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -478,7 +478,7 @@ public class MainActivity extends Activity {
 					try {
 						String entered = input.getText().toString().trim();
 						String site = SharingClient.originOfLink(entered);
-						String link = SharingClient.link(site, entered.substring(entered.lastIndexOf('/') + 1));
+						String link = SharingClient.link(site, Id.parse(entered.substring(entered.lastIndexOf('/') + 1)));
 						model.sharing().checkServer(site);
 						submitSharing(() -> SharingClient.fetch(link), snapshot -> {
 							Item root = model.sharing().open(model.root, link, snapshot);
@@ -486,8 +486,8 @@ public class MainActivity extends Activity {
 								model.sharing().attach(parent, root);
 							} else if (!parent.hasKid(root)) {
 								if (!model.sharing().canLink(view, parent, root)) throw new Warning(CANNOT_LINK);
-								model.sharing().queueEdit(view, SyncEdit.add(UUID.randomUUID().toString(),
-										parent.id(), root.id(), UUID.randomUUID().toString()));
+								model.sharing().queueEdit(view, SyncEdit.add(Id.random(),
+										parent.id(), root.id(), Id.random()));
 							}
 							if (!saveModel()) throw new IOException("Could not save the attachment on this device.");
 							pos.moveDownTo(root);
@@ -757,8 +757,8 @@ public class MainActivity extends Activity {
 		sharedDraftParent = null;
 		sharedDraftName = "";
 		if (name.isEmpty()) setup();
-		else queueSharedEdit(parent, SyncEdit.create(UUID.randomUUID().toString(),
-				UUID.randomUUID().toString(), parent.id(), UUID.randomUUID().toString(),
+		else queueSharedEdit(parent, SyncEdit.create(Id.random(),
+				Id.random(), parent.id(), Id.random(),
 				name, "", null, sharedDraftOneShot));
 	}
 
@@ -805,7 +805,7 @@ public class MainActivity extends Activity {
 				.setPositiveButton("Save", (dialog, button) -> {
 					String after = input.getText().toString();
 					if (after.equals(before)) return;
-					Runnable edit = () -> queueSharedEdit(item, SyncEdit.content(UUID.randomUUID().toString(),
+					Runnable edit = () -> queueSharedEdit(item, SyncEdit.content(Id.random(),
 							item.id(), field, before, after));
 					if (Wire.textBytes(after) > Wire.textBytes(before)) withSession(edit);
 					else edit.run();
@@ -816,7 +816,7 @@ public class MainActivity extends Activity {
 	private void setItemDueDate(Item item, Long before, Long after) {
 		if (SyncEdit.sameDue(before, after)) return;
 		if (shared(item)) {
-			queueSharedEdit(item, SyncEdit.due(UUID.randomUUID().toString(), item.id(), before, after));
+			queueSharedEdit(item, SyncEdit.due(Id.random(), item.id(), before, after));
 		} else {
 			item.setDueDate(after == null ? null : AndroidDateFactory.create(after));
 		}
@@ -838,8 +838,8 @@ public class MainActivity extends Activity {
 		try {
 			for (Item child : children) {
 				if (parent.hasKid(child)) continue;
-				model.sharing().queueEdit(subscription, SyncEdit.add(UUID.randomUUID().toString(),
-						parent.id(), child.id(), UUID.randomUUID().toString()));
+				model.sharing().queueEdit(subscription, SyncEdit.add(Id.random(),
+						parent.id(), child.id(), Id.random()));
 			}
 			saveSharedEdit();
 			setup();
@@ -858,9 +858,9 @@ public class MainActivity extends Activity {
 		try {
 			for (Item child : children) {
 				if (!parent.hasKid(child)) continue;
-				for (String linkId : parent.linkIds(child)) {
+				for (Id linkId : parent.linkIds(child)) {
 					model.sharing().queueEdit(subscription,
-							SyncEdit.remove(UUID.randomUUID().toString(), parent.id(), linkId));
+							SyncEdit.remove(Id.random(), parent.id(), linkId));
 				}
 			}
 			saveSharedEdit();
