@@ -1,0 +1,362 @@
+// The app's one screen: the current item's children, with its note and due date, the controls
+// for adding and changing items, and the menu. Opening an item shows its children here, and Up
+// (or swiping from the left edge) goes back to its parent.
+
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ListScreen: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        @Bindable var store = store
+        NavigationStack {
+            List {
+                if !store.drafts.isEmpty {
+                    Button { Task { await store.reviewDrafts() } } label: {
+                        Label(store.drafts.count == 1 ? "The server rejected a shared edit. Review it."
+                            : "The server rejected \(store.drafts.count) shared edits. Review them.",
+                            systemImage: "exclamationmark.triangle")
+                    }
+                    .foregroundStyle(Color("Late"))
+                }
+                if !store.view.isRoot { DetailsSection() }
+                Section {
+                    ForEach(store.rows, id: \.id) { RowView(row: $0) }
+                    if store.rows.isEmpty {
+                        Text("No items yet.").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .refreshable { await store.sync(manual: true) }
+            .simultaneousGesture(edgeSwipe)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { toolbar }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    if let selection = store.view.selection { SelectionBar(selection: selection) }
+                    NewItemBar()
+                }
+            }
+            .overlay(alignment: .top) { MessagesView() }
+        }
+        .sheet(item: $store.dialog) { DialogSheet(dialog: $0) }
+        .sheet(item: $store.exported) { ActivityView(url: $0.url) }
+        .fileImporter(isPresented: $store.importing, allowedContentTypes: [.json, .data]) { result in
+            switch result {
+            case .success(let url): Task { await store.importFile(url) }
+            case .failure(let error): store.warn(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Swiping right from the left edge goes up, as Back does elsewhere in iOS.
+    private var edgeSwipe: some Gesture {
+        DragGesture(minimumDistance: 30).onEnded { drag in
+            if !store.view.isRoot && drag.startLocation.x < 40 && drag.translation.width > 80
+                && abs(drag.translation.height) < abs(drag.translation.width) / 2 {
+                store.up()
+            }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        let view = store.view
+        if !view.isRoot {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { store.up() } label: { Label("Up", systemImage: "chevron.backward") }
+            }
+        }
+        ToolbarItem(placement: .principal) {
+            Text(view.isRoot ? "MultiList" : view.title)
+                .font(.headline)
+                .lineLimit(1)
+                .padding(.horizontal, view.selected ? 6 : 0)
+                .background(view.selected ? Color("Selected") : .clear, in: RoundedRectangle(cornerRadius: 4))
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Button { store.toggleShowCompleted() } label: {
+                Label(view.showCompleted ? "Hide completed" : "Show completed",
+                      systemImage: view.showCompleted ? "eye.slash" : "eye")
+            }
+            Menu { menu } label: { Label("Menu", systemImage: "ellipsis.circle") }
+        }
+    }
+
+    @ViewBuilder
+    private var menu: some View {
+        let view = store.view
+        Section {
+            Toggle(isOn: Binding(get: { view.sort == "name" }, set: { _ in store.sortByName() })) {
+                Label("Sort by name", systemImage: "textformat")
+            }
+            Toggle(isOn: Binding(get: { view.sort == "date" }, set: { _ in store.sortByDate() })) {
+                Label("Sort by date", systemImage: "calendar")
+            }
+            Button { store.selectAll() } label: { Label("Select all", systemImage: "checkmark.circle") }
+        }
+        Section {
+            Button { store.commitEdits(); store.importing = true } label: { Label("Import…", systemImage: "square.and.arrow.down") }
+            Button { store.exportFile() } label: { Label("Export…", systemImage: "square.and.arrow.up") }
+        }
+        Section {
+            Button { Task { await store.publish() } } label: { Label("Share list…", systemImage: "person.2") }
+            Button { Task { await store.attach() } } label: { Label("Open shared list…", systemImage: "link") }
+            Button { Task { await store.sync(manual: true) } } label: {
+                Label("Sync shared lists", systemImage: "arrow.triangle.2.circlepath")
+            }
+            Button { Task { await store.showAccount() } } label: { Label("Account…", systemImage: "person.crop.circle") }
+            if !store.drafts.isEmpty {
+                Button { Task { await store.reviewDrafts() } } label: {
+                    Label("Review shared edits…", systemImage: "exclamationmark.triangle")
+                }
+            }
+            if store.server != nil {
+                Button(role: .destructive) { Task { await store.disconnect() } } label: {
+                    Label("Disconnect from server…", systemImage: "xmark.icloud")
+                }
+            }
+        }
+    }
+}
+
+/// One child of the current item.
+private struct RowView: View {
+    @Environment(Store.self) private var store
+    let row: CoreRow
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        @Bindable var store = store
+        HStack(spacing: 12) {
+            Button { store.tap(row) } label: {
+                // What is left to do stands out in cyan, as in the Android app; what is done is gray.
+                Image(systemName: row.completed ? "checkmark.square.fill" : "square")
+                    .font(.title2.weight(row.completed ? .regular : .semibold))
+                    .foregroundStyle(row.completed ? Color.secondary : Color("Incomplete"))
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(row.hasIncompleteKids ? "Open \(row.name)" : row.completed ? "Reopen \(row.name)" : "Complete \(row.name)")
+
+            if store.editing == row.id {
+                TextField("Name", text: $store.nameDraft)
+                    .focused($focused)
+                    .submitLabel(.done)
+                    .onSubmit { store.commitEdits() }
+                    .onAppear { focused = true }
+                    .onChange(of: focused) { _, now in if !now { store.commitEdits() } }
+            } else {
+                // As in the original app, the name acts like the check box; the arrow opens the item.
+                Button { store.tap(row) } label: {
+                    HStack {
+                        Text(row.name)
+                            .strikethrough(row.completed)
+                            .foregroundStyle(row.completed ? .secondary : .primary)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 4)
+                        if row.oneShot {
+                            Text("one-shot")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .overlay(Capsule().stroke(.secondary.opacity(0.5)))
+                                .accessibilityLabel("Removed when complete")
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                // The check box, which VoiceOver reads with the name, does the same.
+                .accessibilityHidden(true)
+            }
+            // Every item opens, to show or add its children. The arrow stands out when some are incomplete.
+            Button { store.open(row) } label: {
+                Image(systemName: "chevron.forward.circle")
+                    .symbolVariant(row.hasIncompleteKids ? .fill : .none)
+                    .font(.title2)
+                    .foregroundStyle(row.hasIncompleteKids ? Color("Incomplete") : Color.secondary.opacity(0.6))
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Open \(row.name)")
+        }
+        .listRowBackground(row.selected ? Color("Selected") : nil)
+        // Not role: .destructive, which would remove the row before the core decides, perhaps after asking.
+        .swipeActions(edge: .trailing) {
+            Button { store.remove(row) } label: { Label("Remove", systemImage: "trash") }
+                .tint(.red)
+            Button { store.toggleSelected(row) } label: {
+                Label(row.selected ? "Deselect" : "Select", systemImage: row.selected ? "circle" : "checkmark.circle")
+            }
+            .tint(.orange)
+            Button { store.startEditing(row) } label: { Label("Edit", systemImage: "pencil") }
+                .tint(.blue)
+        }
+        .contextMenu {
+            Button { store.startEditing(row) } label: { Label("Edit", systemImage: "pencil") }
+            Button { store.toggleSelected(row) } label: {
+                Label(row.selected ? "Deselect" : "Select", systemImage: row.selected ? "circle" : "checkmark.circle")
+            }
+            Button(role: .destructive) { store.remove(row) } label: { Label("Remove", systemImage: "trash") }
+        }
+    }
+}
+
+/// The current item's note and due date, and when its descendants are due.
+private struct DetailsSection: View {
+    @Environment(Store.self) private var store
+    @FocusState private var noteFocused: Bool
+
+    var body: some View {
+        let view = store.view
+        Section {
+            TextField("Note", text: Binding(get: { store.noteDraft ?? view.note }, set: { store.noteDraft = $0 }), axis: .vertical)
+                .lineLimit(1...6)
+                .focused($noteFocused)
+                .onChange(of: noteFocused) { _, now in if !now { store.commitEdits() } }
+            if view.showDue {
+                if let due = date(view.due) {
+                    HStack {
+                        DatePicker("Due", selection: Binding(get: { due }, set: { store.setDue($0) }))
+                        Button { store.setDue(nil) } label: { Label("Clear due date", systemImage: "xmark.circle.fill") }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Button { store.setDue(Self.tomorrowMorning()) } label: { Label("Add a due date", systemImage: "calendar.badge.plus") }
+                }
+            }
+            ForEach([view.firstDue, view.lastDue].compactMap { $0 }, id: \.label) { note in
+                Text("\(note.label): \(note.name), \(note.date)")
+                    .font(.footnote)
+                    .foregroundStyle(note.late ? Color("Late") : .secondary)
+            }
+        }
+    }
+
+    /// The due date to start from: 9 in the morning tomorrow.
+    private static func tomorrowMorning() -> Date {
+        let calendar = Calendar.current
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+        return calendar.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrow) ?? tomorrow
+    }
+}
+
+/// What to do with the selected items.
+private struct SelectionBar: View {
+    @Environment(Store.self) private var store
+    let selection: String
+
+    var body: some View {
+        HStack {
+            Text("Selected: \(selection)")
+                .lineLimit(1)
+            Spacer()
+            Button("Add here") { store.paste() }
+                .buttonStyle(.borderedProminent)
+            Menu {
+                Button { store.setSelectedCompleted(true) } label: { Label("Complete", systemImage: "checkmark.square") }
+                Button { store.setSelectedCompleted(false) } label: { Label("Reopen", systemImage: "square") }
+                Button(role: .destructive) { store.removeSelected() } label: { Label("Remove from here", systemImage: "trash") }
+                Button { store.clearSelection() } label: { Label("Clear selection", systemImage: "xmark") }
+            } label: {
+                Label("More", systemImage: "ellipsis.circle").labelStyle(.iconOnly).font(.title3)
+            }
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .background(Color("Selected"))
+    }
+}
+
+/**
+ * The box for adding items. +∞ adds an item that stays when completed, and +1 a one-shot item,
+ * removed when completed. Either with an empty box chooses the kind that Return adds.
+ */
+private struct NewItemBar: View {
+    @Environment(Store.self) private var store
+    @State private var name = ""
+    @State private var oneShot = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            TextField(oneShot ? "New one-shot item" : "New item", text: $name)
+                .focused($focused)
+                .submitLabel(.next)
+                .onSubmit { add(oneShot: oneShot) }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+            Button { add(oneShot: false) } label: { Text("+∞").frame(minWidth: 30) }
+                .buttonStyle(.bordered)
+                .tint(oneShot ? .secondary : .accentColor)
+                .accessibilityLabel("Add item")
+            Button { add(oneShot: true) } label: { Text("+1").frame(minWidth: 30) }
+                .buttonStyle(.bordered)
+                .tint(oneShot ? .accentColor : .secondary)
+                .accessibilityLabel("Add one-shot item")
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+
+    private func add(oneShot kind: Bool) {
+        let text = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty {
+            oneShot = kind
+            focused = true
+            return
+        }
+        Task {
+            if await store.newItem(text, oneShot: kind) {
+                name = ""
+                oneShot = false
+            }
+            // Keep the keyboard up to add the next item.
+            focused = true
+        }
+    }
+}
+
+/// The messages over the list: warnings, which stay until dismissed, and notices.
+private struct MessagesView: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ForEach(store.messages) { message in
+                HStack(alignment: .top) {
+                    Text(message.text)
+                        .font(.callout)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button { store.dismiss(message) } label: { Label("Dismiss", systemImage: "xmark") }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(10)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(message.warning ? Color("Late") : .clear))
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .padding(.horizontal)
+        .padding(.top, 4)
+    }
+}
+
+/// The system's sheet for saving or sending a file.
+private struct ActivityView: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}

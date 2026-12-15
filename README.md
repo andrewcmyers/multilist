@@ -58,6 +58,44 @@ from `~/.android/multilist-local-signing/`. Set `MULTILIST_SIGNING_DIR` if you
 keep those two files elsewhere. Keep both files outside the repository. The
 script reads them in place and Git ignores the generated `build/` directory.
 
+## Build the iPhone app
+
+The iPhone app is in `ios/`: a SwiftUI app over the same core as the Android
+and web apps, which Gradle builds for iOS as the `MultiListCore` framework.
+It needs a Mac with Xcode 27 or newer and the JDK. Open
+`ios/MultiList.xcodeproj` in Xcode, choose a simulator or a connected
+iPhone, and run. The project's first build phase, `ios/build-core.sh`, runs
+Gradle to build the core for that configuration and platform, so the first
+build takes a few minutes while Gradle downloads the Kotlin/Native compiler.
+To run on an iPhone, choose your team under Signing & Capabilities; the bundle
+ID is `edu.cornell.cs.multilist`, which you may need to change to one your
+team can register. The app runs on iOS 17 and later, on iPhone, in portrait.
+From the command line:
+
+```sh
+xcodebuild -project ios/MultiList.xcodeproj -scheme MultiList \
+    -destination 'platform=iOS Simulator,name=iPhone 17' build
+```
+
+The app does what the web app does: private lists, saved in the app's
+Application Support folder, plus sharing, opening shared lists, accounts and
+pairing codes, syncing (also by pulling the list down), and import and export
+of `.mlist` files. As in the original app, tapping an item's name
+does what its check box does: it completes the item, or opens it if something
+under it is incomplete. The arrow at the right opens any item, and is filled
+in when something under it is incomplete. Back, or swiping from the left edge,
+goes up. Swipe a row left to edit, select, or remove it, or
+touch and hold it. Since an iPhone has no server of its own, the first share,
+or Account…, asks for the server's address, as the Android app does. Session
+tokens are kept in the keychain, for this device only. App Transport Security
+lets the app reach servers only over HTTPS, except servers on the local
+network, such as a test server at `http://localhost:8765`, which the simulator
+reaches on the Mac.
+
+The app icon, `ios/MultiList/Assets.xcassets/AppIcon.appiconset/icon-1024.png`,
+redraws the Android launcher icon at 1024 pixels, without transparency, as the
+App Store requires.
+
 ## Try the single-server sharing prototype
 
 Install JDK 17 or newer. On a Mac, double-click **Start MultiList
@@ -318,20 +356,33 @@ with npm.
 | `server` | The sharing server |
 | `client-jvm` | The Android app's file import and export and its HTTP client, built for the tests |
 | `web` | The web app, which the server serves at `/multilist/app/` |
+| `ios` | The iPhone app, an Xcode project, built with Xcode rather than Gradle |
 | `tests` | Model, file-format, wire-format, and client-server tests, run by `./gradlew :tests:check` |
 
 The Android app itself is in `src` and `res` and is built by `build-apk.sh`.
 
 The core is Kotlin Multiplatform. Most of it is in `core/src/commonMain`, which
-builds for the JVM and for JavaScript, and its tests are in `core/src/commonTest`,
-which run on both. Besides the model, it holds what the apps share above the
+builds for the JVM, for JavaScript, and, on macOS, for iOS. Its tests are in
+`core/src/commonTest`, which run on each of these; on macOS the iOS tests run
+in the iOS Simulator, which Xcode installs with
+`xcodebuild -downloadPlatform iOS`. Besides the model, it holds what the apps share above the
 model: `app.Workspace`, the user's operations, which apply locally or are queued
 for the server; `sharing.SharingProtocol`, the requests to the server and the
 meaning of its responses; and `sharing.SyncRun`, one round of syncing. The
 platforms only send the requests. `jvmMain` adds reading of the Java-serialized
 data that earlier Android versions saved, and `Wire` and `Storage`, which give
-Java code the JSON formats as org.json values. `jsMain` holds the few platform
-functions for JavaScript and `web.MultiListApp`, the API that the web app uses.
+Java code the JSON formats as org.json values. `jsMain` and `iosMain` hold the few platform
+functions for JavaScript and iOS. `client.MultiListApp`, in `commonMain`, is
+the API that the web app and the iPhone app use: it names items by ID and
+returns plain values to draw, and leaves sending HTTP requests and keeping
+state to the app. Its functions that can throw declare it with `@Throws`,
+since in Swift an undeclared Kotlin exception ends the app.
+
+`./gradlew :core:assembleMultiListCoreXCFramework` builds the core for iOS as
+`core/build/XCFrameworks/release/MultiListCore.xcframework`; the Xcode
+project instead builds just the framework it needs, through
+`:core:embedAndSignAppleFrameworkForXcode`. Other hosts, such as a Linux
+server, skip the iOS targets.
 
 `./gradlew :core:jsNodeProductionLibraryDistribution` builds that API as an ES
 module with TypeScript definitions in `core/build/dist/js/productionLibrary`.

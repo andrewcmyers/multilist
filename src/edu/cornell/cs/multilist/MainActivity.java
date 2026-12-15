@@ -130,6 +130,7 @@ public class MainActivity extends Activity {
 
 	static final int selectedColor = Color.argb(255, 155, 147, 100),
 			scrollerColor = Color.argb(255, 32, 32, 40),
+			/** Things still to do: the arrows of items with incomplete kids, and unchecked boxes. */
 			ikArrowColor = Color.argb(255, 32, 200, 255),
 			/** Completed items, in the web app's muted gray for dark themes. */
 			completedColor = Color.argb(255, 156, 163, 175);
@@ -1495,10 +1496,13 @@ public class MainActivity extends Activity {
 	/** The theme's ordinary text color for a check box, read from the first one shown. */
 	private ColorStateList normalTextColor;
 
-	/** Show a completed item quietly, as the web app does: a gray box and gray, struck-out text. */
+	/**
+	 * Show a completed item quietly, as the web app does: a gray box and gray, struck-out text.
+	 * An incomplete item's box is in the arrows' cyan, so that what is left to do stands out.
+	 */
 	private void showCompletion(CheckBox cb, boolean complete) {
 		if (normalTextColor == null) normalTextColor = cb.getTextColors();
-		cb.setButtonTintList(complete ? ColorStateList.valueOf(completedColor) : null);
+		cb.setButtonTintList(ColorStateList.valueOf(complete ? completedColor : ikArrowColor));
 		if (complete) {
 			cb.setTextColor(completedColor);
 			cb.setPaintFlags(cb.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);

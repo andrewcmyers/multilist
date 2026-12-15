@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFramework
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
@@ -23,6 +24,18 @@ kotlin {
         useEsModules()
         binaries.library()
         generateTypeScriptDefinitions()
+    }
+    // The iPhone app (ios/), as the MultiListCore framework, for devices and for the simulator on
+    // Apple silicon. Apple's tools run only on macOS, so other hosts, such as the server's, skip it.
+    if (System.getProperty("os.name").startsWith("Mac")) {
+        val xcframework = XCFramework("MultiListCore")
+        listOf(iosArm64(), iosSimulatorArm64()).forEach { target ->
+            target.binaries.framework {
+                baseName = "MultiListCore"
+                isStatic = true
+                xcframework.add(this)
+            }
+        }
     }
     sourceSets {
         commonMain.dependencies {

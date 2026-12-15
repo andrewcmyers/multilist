@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The keys that the build settings cannot set. Xcode adds the rest (GENERATE_INFOPLIST_FILE). -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<!-- Sharing servers use HTTPS, except a test server on this computer or the local network. -->
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

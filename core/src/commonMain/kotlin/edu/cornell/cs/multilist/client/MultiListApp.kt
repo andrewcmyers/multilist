@@ -1,6 +1,15 @@
 @file:OptIn(ExperimentalJsExport::class)
 
-package edu.cornell.cs.multilist.web
+/*
+ * The app's interface to the core, for clients whose user interface is written in another
+ * language: the web page in TypeScript and the iPhone app in Swift. Each client draws the views,
+ * turns input into these actions, keeps the state on its device, and sends the HTTP requests
+ * that the core asks for.
+ *
+ * In Swift, a Kotlin exception that a function does not declare with @Throws ends the app, so
+ * every function that can throw declares it.
+ */
+package edu.cornell.cs.multilist.client
 
 import edu.cornell.cs.multilist.app.SessionStore
 import edu.cornell.cs.multilist.app.SignInRequired
@@ -16,6 +25,8 @@ import edu.cornell.cs.multilist.sharing.HttpRequest
 import edu.cornell.cs.multilist.sharing.JsonFormatException
 import edu.cornell.cs.multilist.sharing.SharingException
 import edu.cornell.cs.multilist.sharing.SyncRun
+import kotlin.js.ExperimentalJsExport
+import kotlin.js.JsExport
 
 /** An HTTP request for the page to send. A [body] is JSON; an [authorization] is a bearer token. */
 @JsExport
@@ -96,6 +107,7 @@ class Pending internal constructor(private val exchange: Workspace.Exchange, pri
     val request: Request = Request(exchange.request)
 
     /** Apply the response with HTTP status [status] and body [body]. */
+    @Throws(Exception::class)
     fun finish(status: Int, body: String): Outcome = app.act { exchange.finish(status, body) }
 
     /** Give up on the request, for example because it could not be sent. */
@@ -125,6 +137,7 @@ class AccountPending internal constructor(private val exchange: Workspace.Exchan
     val request: Request = Request(exchange.request)
 
     /** Apply the response with HTTP status [status] and body [body]. */
+    @Throws(Exception::class)
     fun finish(status: Int, body: String): AccountResult {
         try {
             exchange.finish(status, body)
@@ -166,6 +179,7 @@ class Sync internal constructor(private val run: SyncRun, private val workspace:
     fun next(): Request? = run.next()?.let { Request(it) }
 
     /** Report the response to the last request. */
+    @Throws(Exception::class)
     fun receive(status: Int, body: String) {
         run.receive(status, body)
     }
@@ -176,6 +190,7 @@ class Sync internal constructor(private val run: SyncRun, private val workspace:
     }
 
     /** Apply the results. [manual] is whether the user asked for the sync. */
+    @Throws(Exception::class)
     fun finish(manual: Boolean): SyncResult {
         val report = workspace.finishSync(run)
         return SyncResult(report.changed, report.warning(manual), report.notice(manual), report.signInNeeded)
@@ -200,11 +215,13 @@ class ImportFile internal constructor(private val value: Any, private val app: M
     val isBackup: Boolean = value is Model
 
     /** Add the file's checklists to the current item. */
+    @Throws(Exception::class)
     fun add() {
         if (value is Model) app.workspace.addBackup(value) else app.workspace.addChecklist(value as Item)
     }
 
     /** Replace all checklists with the backup. Requires [isBackup]. */
+    @Throws(Exception::class)
     fun restore() {
         app.workspace.restore(value as Model)
     }
@@ -227,7 +244,7 @@ class ExportFile internal constructor(val name: String, val text: String)
  * Error if [saved] is not valid saved state.
  */
 @JsExport
-class MultiListApp(
+class MultiListApp @Throws(IllegalArgumentException::class) constructor(
     saved: String?,
     getToken: (origin: String) -> String?,
     getEmail: (origin: String) -> String?,
@@ -253,6 +270,7 @@ class MultiListApp(
     private val position: Position get() = workspace.position
 
     /** Return the state to save on this device. */
+    @Throws(Exception::class)
     fun save(): String = workspace.save()
 
     /** Return where the current item is, as display positions from the root, to restore after a reload. */
@@ -391,6 +409,7 @@ class MultiListApp(
     fun toggleShowCompleted(): Outcome = act { workspace.toggleShowCompleted() }
 
     /** Return an export of the current item: a full backup from the root, and otherwise one checklist. */
+    @Throws(Exception::class)
     fun export(): ExportFile {
         val current = position.current()
         val name = if (current.isRoot()) "multilist" else current.name().replace('/', '_').replace('\\', '_')
@@ -406,6 +425,15 @@ class MultiListApp(
 
     /** Return the server address to suggest for publishing, given [last], the last one used, if any. */
     fun publishingServer(last: String?): String = workspace.publishingServer(last)
+
+    /** Return the origin of the server this device shares lists with, or null if it has none yet. */
+    fun server(): String? = workspace.server()
+
+    /**
+     * Stop following every shared list and forget the server, keeping the lists here as private
+     * lists, so that lists can be shared with another server.
+     */
+    fun disconnect(): Outcome = act { workspace.disconnect() }
 
     /** Return the email address of the account signed in to on the server at [server], or null if none is. */
     fun signedIn(server: String): String? = workspace.signedIn(server)

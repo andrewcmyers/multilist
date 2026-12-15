@@ -505,7 +505,8 @@ function drawRow(row: Row): HTMLLIElement {
     item.append(input);
     queueMicrotask(() => { input.focus(); input.select(); });
   } else {
-    item.append(button(row.name, () => { void perform(() => app.open(row.id)); }, 'name'));
+    // As on the phone, the name acts like the check box; the arrow opens the item.
+    item.append(button(row.name, () => { void perform(() => app.tap(row.id)); }, 'name'));
   }
   if (row.oneShot) {
     const badge = document.createElement('span');
@@ -513,13 +514,6 @@ function drawRow(row: Row): HTMLLIElement {
     badge.textContent = 'one-shot';
     badge.title = 'Removed when complete';
     item.append(badge);
-  }
-  if (row.hasIncompleteKids) {
-    const opens = document.createElement('span');
-    opens.className = 'opens';
-    opens.textContent = '›';
-    opens.setAttribute('aria-hidden', 'true');
-    item.append(opens);
   }
   if (rowMenu === row.id) {
     const actions = document.createElement('span');
@@ -534,6 +528,10 @@ function drawRow(row: Row): HTMLLIElement {
   const more = button('⋯', () => { rowMenu = rowMenu === row.id ? null : row.id; render(); }, 'more');
   more.setAttribute('aria-label', `Actions for ${row.name}`);
   item.append(more);
+  // Every item opens, to show or add its children. The arrow stands out when some are incomplete.
+  const opens = button('›', () => { void perform(() => app.open(row.id)); }, row.hasIncompleteKids ? 'opens active' : 'opens');
+  opens.setAttribute('aria-label', `Open ${row.name}`);
+  item.append(opens);
   return item;
 }
 

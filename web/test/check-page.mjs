@@ -228,7 +228,7 @@ try {
   assert.equal(await a.title(), 'MultiList');
   await a.add('Groceries');
   await a.add('Trip');
-  await a.clickRow('Groceries');
+  await a.clickRow('Groceries', '.opens');
   assert.equal(await a.title(), 'Groceries');
   await a.add('Milk');
   // +1 with an empty box puts the cursor there for a one-shot item, which Enter then adds.
@@ -244,7 +244,8 @@ try {
   await a.until('document.getElementById("new-name").value === ""', 'adding Bread');
   assert.equal(await a.eval('document.querySelector("#rows .row:last-child .badge")?.textContent'), 'one-shot');
   assert.equal(await a.eval('document.getElementById("new-name").placeholder'), 'New item');
-  await a.clickRow('Milk', 'input[type=checkbox]');
+  // Tapping a name does what its check box does: it completes an item with nothing incomplete under it.
+  await a.clickRow('Milk', '.name');
   assert.deepEqual(await a.rows(), [{ name: 'Milk', done: true }, { name: 'Bread', done: false }]);
   // The server offers the Android app, so the menu links to it.
   await a.until('!document.querySelector("a[data-android-app]").hidden', 'the Android app link');
@@ -385,7 +386,7 @@ try {
   }
   const shots = process.env.MULTILIST_SCREENSHOTS;
   if (shots) {
-    await a.clickRow('Groceries');
+    await a.clickRow('Groceries', '.opens');
     await a.screenshot(join(shots, 'groceries.png'));
     await b.screenshot(join(shots, 'shared.png'));
   }
