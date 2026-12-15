@@ -419,6 +419,21 @@ class Workspace(model: Model, private val keys: KeyStore) {
     /** Return the server address to suggest for publishing: the established server, or else [last], the last one used. */
     fun publishingServer(last: String?): String = sharing().home() ?: last ?: ""
 
+    /** Return the origin of the server this device shares with, or null if it has none yet. */
+    fun server(): String? = sharing().home()
+
+    /**
+     * Stop following every shared list and forget the server, so that lists can be shared with
+     * another. The lists stay here as private lists. Return the server forgotten, or null if there
+     * was none. Throws Item.Warning if a request is in progress or edits are waiting to be sent.
+     */
+    @Throws(Item.Warning::class)
+    fun disconnect(): String? {
+        checkIdle()
+        finishEditing()
+        return sharing().disconnect()
+    }
+
     /** Return the share link of the current item if it is published, and otherwise null. */
     fun publishedLink(): String? = sharing().publishedRoot(position.current())?.url
 

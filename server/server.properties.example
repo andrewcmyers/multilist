@@ -9,6 +9,10 @@ port=8765
 # At least 32 random characters, for example from: openssl rand -hex 24
 publishing.key.file=publishing-key
 
+# Optional: the Android app's APK, which the web app's menu offers for download. Copy a new
+# build over it to update it; the server reads it on each download.
+#android.apk.file=MultiLists.apk
+
 # Storage: file, memory, or mysql.
 storage=mysql
 

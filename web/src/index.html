@@ -28,8 +28,8 @@
       <button type="button" role="menuitem" data-command="sync">Sync shared lists</button>
       <button type="button" role="menuitem" data-command="key">Sharing key…</button>
       <button type="button" role="menuitem" data-command="drafts">Review shared edits…</button>
-      <hr>
-      <a role="menuitem" href="https://play.google.com/store/apps/details?id=edu.cornell.cs.multilist" target="_blank" rel="noopener noreferrer">Get the Android app</a>
+      <hr data-android-app hidden>
+      <a role="menuitem" data-android-app hidden href="MultiLists.apk" download="MultiLists.apk">Get the Android app</a>
     </div>
   </div>
 </header>
@@ -56,7 +56,7 @@
   <p id="empty" hidden>No items yet.</p>
   <form id="new-item">
     <input id="new-name" autocomplete="off" placeholder="New item" aria-label="New item">
-    <!-- Enter adds an ordinary item: the first submit button. -->
+    <!-- Enter adds an ordinary item, or a one-shot item after +1 with an empty box. -->
     <button type="submit" id="add-item" title="Add an item that stays when completed" aria-label="Add item">+∞</button>
     <button type="submit" id="add-one-shot" title="Add a one-shot item, removed when completed" aria-label="Add one-shot item">+1</button>
   </form>

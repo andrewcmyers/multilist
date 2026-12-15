@@ -5,6 +5,11 @@ plugins {
 }
 
 kotlin {
+    // Platform.kt declares expect classes, with an actual class for each platform. Kotlin calls
+    // these Beta and warns unless the build acknowledges them.
+    compilerOptions {
+        freeCompilerArgs.add("-Xexpect-actual-classes")
+    }
     // The Android app compiles for Java 8, so the core does too.
     jvm {
         compilerOptions {

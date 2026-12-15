@@ -190,6 +190,9 @@ async function perform(action: (confirmed: boolean) => Outcome): Promise<boolean
   return true;
 }
 
+/** How long to wait for the server to answer a request, in milliseconds. */
+const REQUEST_TIMEOUT = 30_000;
+
 /** Send a request that the core asks for, and return the response. Throws if the server cannot be reached. */
 async function send(request: Request): Promise<{ status: number; body: string }> {
   const headers: Record<string, string> = {};
@@ -197,9 +200,16 @@ async function send(request: Request): Promise<{ status: number; body: string }>
   if (request.authorization != null) headers.Authorization = `Bearer ${request.authorization}`;
   let response: Response;
   try {
-    response = await fetch(request.url, { method: request.method, headers, body: request.body ?? undefined, cache: 'no-store' });
+    // A request that never ends would leave sharing busy, so give up after a while.
+    response = await fetch(request.url, {
+      method: request.method, headers, body: request.body ?? undefined, cache: 'no-store',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT),
+    });
   } catch (error) {
     const origin = new URL(request.url, location.href).origin;
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new Error(`${origin} did not answer within ${REQUEST_TIMEOUT / 1000} seconds. Try again later.`);
+    }
     if (origin !== location.origin) {
       throw new Error(`Could not reach ${origin}. This page can reach only the server it came from, ${location.origin}.`);
     }
@@ -561,6 +571,17 @@ async function command(name: string): Promise<void> {
   }
 }
 
+/** Show the menu's link to the Android app if this server offers one. */
+async function offerAndroidApp(): Promise<void> {
+  try {
+    const response = await fetch('MultiLists.apk', { method: 'HEAD', cache: 'no-store' });
+    if (!response.ok) return;
+  } catch {
+    return;
+  }
+  for (const item of document.querySelectorAll<HTMLElement>('[data-android-app]')) item.hidden = false;
+}
+
 // Wiring
 
 function setMenuOpen(open: boolean): void {
@@ -584,14 +605,38 @@ function start(): void {
   });
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape') setMenuOpen(false); });
 
-  element('new-item').addEventListener('submit', (event) => {
+  // +1 or +∞ with an empty box chooses the kind of item and puts the cursor in the box,
+  // as on the phone; Enter then adds that kind.
+  const newItem = element<HTMLFormElement>('new-item');
+  const newName = element<HTMLInputElement>('new-name');
+  let chosenKind = 'add-item';
+  const chooseKind = (id: string) => {
+    chosenKind = id;
+    newName.placeholder = id === 'add-one-shot' ? 'New one-shot item' : 'New item';
+    for (const button of newItem.querySelectorAll('button')) {
+      button.classList.toggle('chosen', button.id === id && id === 'add-one-shot');
+    }
+  };
+  newName.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.isComposing) return;
     event.preventDefault();
-    const name = element<HTMLInputElement>('new-name');
-    const oneShot = (event as SubmitEvent).submitter?.id === 'add-one-shot';
-    if (name.value.trim() === '') return;
-    void perform(() => app.newItem(oneShot, name.value.trim())).then((added) => {
-      if (added) name.value = '';
-      name.focus();
+    newItem.requestSubmit(element<HTMLButtonElement>(chosenKind));
+  });
+  newItem.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const kind = (event as SubmitEvent).submitter?.id ?? chosenKind;
+    const name = newName.value.trim();
+    if (name === '') {
+      chooseKind(kind);
+      newName.focus();
+      return;
+    }
+    void perform(() => app.newItem(kind === 'add-one-shot', name)).then((added) => {
+      if (added) {
+        newName.value = '';
+        chooseKind('add-item');
+      }
+      newName.focus();
     });
   });
   const note = element<HTMLTextAreaElement>('note');
@@ -635,6 +680,7 @@ function start(): void {
   render();
   app.interacted(performance.now());
   scheduleSync();
+  void offerAndroidApp();
   // A shared link opened in the browser arrives as #open=ITEM: offer to add that checklist.
   const opened = /^#open=([0-9a-f-]{36})$/.exec(location.hash);
   if (opened) {

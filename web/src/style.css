@@ -200,3 +200,5 @@ dialog h2 { margin: 0 0 0.5rem; font-size: 1.1rem; }
 #dialog-fields ul { padding-left: 1.25rem; }
 #dialog-actions { display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 1rem; }
 #dialog-actions button { font: inherit; padding: 0.4rem 0.9rem; }
+/* The kind of item that Enter in the new-item box will add, when it is not the usual one. */
+#new-item button.chosen { outline: 2px solid currentColor; outline-offset: 1px; }

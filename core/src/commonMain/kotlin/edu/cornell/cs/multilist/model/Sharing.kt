@@ -364,32 +364,49 @@ class Sharing : JavaSerializable {
 
     /**
      * Register the publication [local], which the server accepted at [url] and returned as
-     * [snapshot], keeping the local item instances. Throws Warning if the server's copy differs.
+     * [snapshot], keeping the local item instances. The server keeps its own copies of items it
+     * already had, such as shared items here or items this device shared before it disconnected;
+     * then the server's copies replace the local ones, as when opening the link. Throws Warning if
+     * the server's copy is of another list or was removed, or if an item changed type.
      */
     @Throws(Item.Warning::class)
     fun acceptPublication(url: String, local: Publication, snapshot: Snapshot) {
         checkServer(originOf(url))
         checkRoot(url, snapshot)
-        val differs = "The shared list differs from the local draft. Open its link to add it."
-        if (local.snapshot.root != snapshot.root) throw Item.Warning(differs)
-        if (local.referenced.isEmpty() && local.snapshot.items.keys != snapshot.items.keys) throw Item.Warning(differs)
-        for (draft in local.snapshot.items.values) {
-            if (draft.id() in local.referenced) continue
-            val item = snapshot.items[draft.id()] ?: throw Item.Warning(differs)
-            if (item.removeWhenComplete() != draft.removeWhenComplete() || !sameChildLinks(item, draft)) {
-                throw Item.Warning("The shared list has different child links. Open its link to add it.")
-            }
+        if (snapshot.items.isEmpty()) throw Item.Warning("This shared item was removed.")
+        for (item in snapshot.items.values) {
+            val mine = local.items[item.id()] ?: continue
+            if (mine.removeWhenComplete() != item.removeWhenComplete()) throw Item.Warning("An item type changed on the server.")
         }
         val subscription = Subscription(url, local.items)
         subscriptions[url] = subscription
         confirmedHome = originOf(url)
-        if (local.referenced.isNotEmpty()) {
-            // The server's copies of the shared items may be newer than the ones published.
-            acceptSync(null, subscription, snapshot, emptyMap())
+        if (local.referenced.isEmpty() && matchesDraft(local.snapshot, snapshot)) {
+            copyConfirmedFields(subscription, snapshot)
+            for (item in subscription.items.values) refreshParents(item, true)
             return
         }
-        copyConfirmedFields(subscription, snapshot)
-        for (item in subscription.items.values) refreshParents(item, true)
+        acceptSync(null, subscription, snapshot, emptyMap())
+        // Items the server did not keep are no longer part of the list.
+        subscription.items.keys.retainAll(snapshot.items.keys)
+    }
+
+    /**
+     * Stop following every shared list and forget the server, so that this device can share with
+     * another. The items stay here as private items with their IDs, so opening their links later
+     * reunites them with the server's copies. Return the server forgotten, or null if there was
+     * none. Throws Warning, changing nothing, if edits are waiting to be sent.
+     */
+    @Throws(Item.Warning::class)
+    fun disconnect(): String? {
+        if (subscriptions.values.any { !it.pending.isEmpty() }) {
+            throw Item.Warning("Some changes have not reached the server yet. Sync, then disconnect.")
+        }
+        val server = home()
+        for (subscription in subscriptions()) forget(subscription)
+        confirmedHome = null
+        outboxOrder = ArrayList()
+        return server
     }
 
     /** Open the publication at [url], whose server copy is [snapshot], and return the local instance of its root. */
@@ -733,6 +750,15 @@ class Sharing : JavaSerializable {
         }
 
         /** Compare child IDs, link IDs, and display order. */
+        /** Return whether the server's [stored] copy of a publication is exactly the [draft] sent. */
+        private fun matchesDraft(draft: Snapshot, stored: Snapshot): Boolean {
+            if (draft.items.keys != stored.items.keys) return false
+            return draft.items.values.all { item ->
+                val copy = stored.items[item.id()]!!
+                copy.removeWhenComplete() == item.removeWhenComplete() && sameChildLinks(copy, item)
+            }
+        }
+
         private fun sameChildLinks(left: Item, right: Item): Boolean {
             if (left.numKids() != right.numKids()) return false
             val rightChildren = right.orderedKids().iterator()

@@ -161,6 +161,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 			keepChildShareAfterOneShotCleanup();
 			PublishedStateConvergenceTest.branchMovesAndLostReply(this);
 			WorkspaceSyncTest.run(origin, key);
+			WorkspaceSyncTest.disconnect(origin, key);
 			GlobalStoreTest.run(origin, key);
 			if (mysql) concurrentAliasWrites();
 			concurrentWritersAndReader();
@@ -197,32 +198,37 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 	/** The server serves the web app, and a share link opened in a browser leads to it. */
 	private void checkWebApp() throws Exception {
 		HttpClient client = HttpClient.newHttpClient();
-		HttpResponse<String> page = client.send(HttpRequest.newBuilder(URI.create(origin + "/app/"))
+		HttpResponse<String> page = client.send(HttpRequest.newBuilder(URI.create(origin + "/multilist/app/"))
 				.timeout(Duration.ofSeconds(5)).build(), HttpResponse.BodyHandlers.ofString());
 		assert page.statusCode() == 200 && page.body().contains("<script type=\"module\" src=\"app.js\">");
 		assert page.headers().firstValue("Content-Type").orElse("").startsWith("text/html");
 		assert page.headers().firstValue("Content-Security-Policy").orElse("").contains("script-src 'self'");
-		for (String path : List.of("/app/app.js", "/app/core/multilist-core.mjs")) {
+		for (String path : List.of("/multilist/app/app.js", "/multilist/app/core/multilist-core.mjs")) {
 			HttpResponse<Void> script = client.send(HttpRequest.newBuilder(URI.create(origin + path))
 					.timeout(Duration.ofSeconds(5)).build(), HttpResponse.BodyHandlers.discarding());
 			assert script.statusCode() == 200 && script.headers().firstValue("Content-Type").orElse("").startsWith("text/javascript")
 					: path;
 		}
-		for (String path : List.of("/app/missing.js", "/app/../server.properties", "/app/.hidden.js", "/app/core/x.json")) {
+		for (String path : List.of("/multilist/app/missing.js", "/multilist/app/../server.properties", "/multilist/app/.hidden.js", "/multilist/app/core/x.json", "/app/")) {
 			HttpResponse<Void> missing = client.send(HttpRequest.newBuilder(URI.create(origin + path))
 					.timeout(Duration.ofSeconds(5)).build(), HttpResponse.BodyHandlers.discarding());
 			assert missing.statusCode() == 404 : path;
 		}
+		HttpResponse<String> apk = client.send(HttpRequest.newBuilder(URI.create(origin + "/multilist/app/MultiLists.apk"))
+				.timeout(Duration.ofSeconds(5)).build(), HttpResponse.BodyHandlers.ofString());
+		assert apk.statusCode() == 200 && apk.body().equals(ANDROID_APP);
+		assert apk.headers().firstValue("Content-Type").orElse("").equals("application/vnd.android.package-archive");
+		assert apk.headers().firstValue("Content-Disposition").orElse("").startsWith("attachment");
 		String link = SharingClient.link(origin, id());
 		HttpResponse<Void> opened = client.send(HttpRequest.newBuilder(URI.create(link)).timeout(Duration.ofSeconds(5))
 				.header("Sec-Fetch-Mode", "navigate").header("Sec-Fetch-Dest", "document").build(),
 				HttpResponse.BodyHandlers.discarding());
 		assert opened.statusCode() == 303;
-		assert opened.headers().firstValue("Location").orElse("").equals("/app/#open=" + link.substring(link.lastIndexOf('/') + 1));
+		assert opened.headers().firstValue("Location").orElse("").equals("/multilist/app/#open=" + link.substring(link.lastIndexOf('/') + 1));
 		HttpResponse<Void> fetched = client.send(HttpRequest.newBuilder(URI.create(link)).timeout(Duration.ofSeconds(5)).build(),
 				HttpResponse.BodyHandlers.discarding());
 		assert fetched.statusCode() == 404 : "A client's request gets the checklist, not the page";
-		System.out.println("The server serves the web app, and share links opened in a browser lead to it.");
+		System.out.println("The server serves the web app and the Android app, and share links opened in a browser lead to the web app.");
 	}
 
 	/** Both share URLs address the same item, and the child URL grants access only to what the child reaches. */
@@ -380,12 +386,18 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 		assert remaining.retiredItems.isEmpty();
 	}
 
+	/** The contents of the stand-in APK file that the test servers offer. */
+	private static final String ANDROID_APP = "Not really an APK.";
+
 	private Process startServer() throws Exception {
 		Path dir = Files.createTempDirectory("multilist-server");
 		Path keyFile = dir.resolve("publishing-key");
 		ServerConfig.writeSecret(keyFile, key);
+		Path apk = dir.resolve("MultiLists.apk");
+		Files.writeString(apk, ANDROID_APP);
 		ServerConfig config = (mysql ? mysqlConfig : ServerConfig.empty())
-				.with("port", "0").with("publishing.key.file", keyFile.toString());
+				.with("port", "0").with("publishing.key.file", keyFile.toString())
+				.with("android.apk.file", apk.toString());
 		if (mysql) config = config.with("storage", "mysql");
 		else if (state == null) config = config.with("storage", "memory");
 		else config = config.with("storage", "file").with("state.file", state.toString());

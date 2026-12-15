@@ -29,6 +29,7 @@ import android.view.*;
 import android.view.ContextMenu.ContextMenuInfo;
 import android.view.View.OnClickListener;
 import android.view.View.OnKeyListener;
+import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import android.widget.CompoundButton.OnCheckedChangeListener;
@@ -91,6 +92,11 @@ public class MainActivity extends Activity {
 	Button select_menu;
 	ViewGroup copy_buffer;
 	TextView edit_text;
+	/** The shared list getting a new item typed into its last row, or null. Shared items are
+	 *  created by a queued edit, so the row's name is not an item until it is committed. */
+	private Item sharedDraftParent;
+	private boolean sharedDraftOneShot;
+	private String sharedDraftName = "";
 	TextView notes;
 	Button clear_date;
 	private File pendingExport;
@@ -462,6 +468,36 @@ public class MainActivity extends Activity {
 				}).show();
 	}
 
+	/** Ask, then stop syncing with the sharing server, keeping the lists here as private lists. */
+	private void disconnectFromServer() {
+		finishEditing();
+		String server = model.sharing().home();
+		if (server == null) {
+			warn("This device is not sharing lists with a server.");
+			return;
+		}
+		new AlertDialog.Builder(this).setTitle("Disconnect from server?")
+				.setMessage("This device will stop syncing with " + server + ". Your lists stay here as"
+						+ " private lists, and others keep their shared copies. Afterwards you can share"
+						+ " with another server. To sync a list with this server again, open its link"
+						+ " or share it again.")
+				.setNegativeButton(android.R.string.cancel, null)
+				.setPositiveButton("Disconnect", (dialog, button) -> {
+					if (sharingBusy) {
+						warn("Sharing is busy. Try again shortly.");
+						return;
+					}
+					try {
+						model.sharing().disconnect();
+						if (!saveModel()) warn("Could not save the change on this device.");
+						setup();
+						Toast.makeText(this, "Disconnected from " + server + ".", Toast.LENGTH_SHORT).show();
+					} catch (Warning e) {
+						warn(e.getMessage());
+					}
+				}).show();
+	}
+
 	/** Place the share URL on the clipboard. */
 	private void copyShareLink(String link) {
 		ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
@@ -554,17 +590,57 @@ public class MainActivity extends Activity {
 		}
 	}
 
-	/** Create and attach a named item in one shared action. */
-	private void createSharedItem(Item parent, boolean oneShot) {
-		EditText field = sharingField("Name", InputType.TYPE_CLASS_TEXT);
-		new AlertDialog.Builder(this).setTitle("New item").setView(field)
-				.setNegativeButton(android.R.string.cancel, null)
-				.setPositiveButton("Create", (dialog, button) -> {
-					String name = field.getText().toString().trim();
-					if (!name.isEmpty()) queueSharedEdit(parent, SyncEdit.create(UUID.randomUUID().toString(),
-							UUID.randomUUID().toString(), parent.id(), UUID.randomUUID().toString(),
-							name, "", null, oneShot));
-				}).show();
+	/** Start typing a new item into the last row of the shared list parent. */
+	private void startSharedDraft(Item parent, boolean oneShot) {
+		if (pos.current() != parent) return;
+		sharedDraftParent = parent;
+		sharedDraftOneShot = oneShot;
+		sharedDraftName = "";
+		setup();
+	}
+
+	/** Create the typed item, if it has a name, in one shared action. */
+	private void finishSharedDraft() {
+		Item parent = sharedDraftParent;
+		if (parent == null) return;
+		String name = sharedDraftName.trim();
+		sharedDraftParent = null;
+		sharedDraftName = "";
+		if (name.isEmpty()) setup();
+		else queueSharedEdit(parent, SyncEdit.create(UUID.randomUUID().toString(),
+				UUID.randomUUID().toString(), parent.id(), UUID.randomUUID().toString(),
+				name, "", null, sharedDraftOneShot));
+	}
+
+	/** Add the row for the item being typed into the shared list, after row i. */
+	private void setupSharedDraftRow(int i) {
+		LinearLayout row = new LinearLayout(this);
+		LinearLayout area = new LinearLayout(this);
+		area.setMinimumWidth(180);
+		CheckBox cb = new CheckBox(this);
+		cb.setEnabled(false);
+		EditText field = new EditText(this);
+		field.setSingleLine(true);
+		field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+				| InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+		field.setImeOptions(EditorInfo.IME_ACTION_DONE);
+		field.setHint(sharedDraftOneShot ? "One-shot item" : "New item");
+		field.setMinEms(8);
+		field.setText(sharedDraftName);
+		field.setSelection(sharedDraftName.length());
+		field.addTextChangedListener(new TextWatcher() {
+			@Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+			@Override public void onTextChanged(CharSequence text, int start, int before, int count) {}
+			@Override public void afterTextChanged(Editable text) { sharedDraftName = text.toString(); }
+		});
+		field.setOnEditorActionListener((view, action, event) -> {
+			finishSharedDraft();
+			return true;
+		});
+		add(area, cb, field);
+		add(row, area);
+		grid.addView(row, gridCoord(i, 0));
+		edit_text = field;
 	}
 
 	/** Edit one shared text field while preserving the value originally shown. */
@@ -714,7 +790,7 @@ public class MainActivity extends Activity {
 				if (!saveModel() && manual && !report.conflict) {
 					warning = "Could not save the synced lists on this device.";
 				}
-				if (viewChanged || (!pos.isEditing() && !notes.hasFocus())) setup();
+				if (viewChanged || (!pos.isEditing() && sharedDraftParent == null && !notes.hasFocus())) setup();
 			}
 			if (warning != null) warn(warning);
 			else if (report.notice(manual) != null) {
@@ -809,7 +885,7 @@ public class MainActivity extends Activity {
 		setup_bottom_line();
 
 		/* bring up soft keyboard -- why doesn't this work? */
-		if (pos.isEditing()) {
+		if (pos.isEditing() || sharedDraftParent == pos.current()) {
 			edit_text.requestFocus();
 			InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
 			imm.showSoftInput(edit_text, InputMethodManager.SHOW_IMPLICIT);
@@ -1049,14 +1125,14 @@ public class MainActivity extends Activity {
 			setup_row(k, i);
 			i++;
 		}
-	
+		if (sharedDraftParent == current) setupSharedDraftRow(i);
 	}
 
 	protected void newKid(boolean one_shot) {
 		finishEditing();
 		if (shared(pos.current())) {
 			Item parent = pos.current();
-			withStorageKey(() -> createSharedItem(parent, one_shot));
+			withStorageKey(() -> startSharedDraft(parent, one_shot));
 			return;
 		}
 		Item it = pos.createKid();
@@ -1074,6 +1150,7 @@ public class MainActivity extends Activity {
 
 	private void finishEditing(Item viewedItem) {
 		if (!shared(viewedItem)) viewedItem.setNote(notes.getText().toString());
+		finishSharedDraft();
 		if (pos.isEditing()) {
 			pos.finishEditing(edit_text.getText().toString());
 			setup_row(pos.editItem(), edit_row);
@@ -1362,6 +1439,7 @@ public class MainActivity extends Activity {
 		menu.add("Sync shared lists");
 		menu.add("Sharing key…");
 		menu.add("Review shared edits…");
+		menu.add("Disconnect from server…");
 		return true;
 	}
 
@@ -1374,6 +1452,7 @@ public class MainActivity extends Activity {
 			String op = item.getTitle().toString();
 			if (op.equals("sort by name")) item.setChecked(order == SortOrder.ALPHABETIC);
 			else if (op.equals("sort by date")) item.setChecked(order == SortOrder.DUE_DATE);
+			else if (op.equals("Disconnect from server…")) item.setVisible(model.sharing().home() != null);
 		}
 		return super.onPrepareOptionsMenu(menu);
 	}
@@ -1409,6 +1488,9 @@ public class MainActivity extends Activity {
 			return true;
 		} else if (op.equals("Review shared edits…")) {
 			reviewSharedEdits();
+			return true;
+		} else if (op.equals("Disconnect from server…")) {
+			disconnectFromServer();
 			return true;
 		}
 		return super.onOptionsItemSelected(item);

@@ -14,9 +14,15 @@ import edu.cornell.cs.multilist.server.StoreRows.ItemRow;
 import edu.cornell.cs.multilist.server.StoreRows.Receipt;
 import edu.cornell.cs.multilist.sharing.Wire;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -25,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,7 +50,10 @@ import org.json.JSONObject;
  */
 public final class SharingServer {
 	private static final String ROOT_PATH = "/multilist/";
-	private static final String APP_PATH = "/app/";
+	/** The web app, under ROOT_PATH so that one proxy rule serves everything. An item ID is never "app". */
+	private static final String APP_PATH = ROOT_PATH + "app/";
+	/** Where the web app's menu downloads the Android app, when android.apk.file is set. */
+	private static final String APK_PATH = APP_PATH + "MultiLists.apk";
 	/** The files of the web app, by path under APP_PATH, read from the resources once. */
 	private static final Map<String, byte[]> APP_FILES = new ConcurrentHashMap<>();
 	/** The web app loads only its own files and talks only to this server. */
@@ -58,6 +68,8 @@ public final class SharingServer {
 	private final byte[] credential;
 	private final boolean localDebug;
 	private final Limits limits;
+	/** The Android app's APK file, read on each download so it can be replaced, or null if none is offered. */
+	private final Path androidApp;
 	private long[] totals;
 	private long totalsCounted;
 
@@ -79,7 +91,8 @@ public final class SharingServer {
 			case "file" -> new LocalPublicationStore(config.path("state.file"));
 			default -> throw new IllegalArgumentException("storage must be file, memory, or mysql.");
 		};
-		SharingServer state = new SharingServer(store, token, localDebug);
+		Path androidApp = config.optionalPath("android.apk.file");
+		SharingServer state = new SharingServer(store, token, localDebug, androidApp);
 		System.setProperty("sun.net.httpserver.maxReqTime", "10");
 		HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", config.port()), 16);
 		server.createContext("/", state::handle);
@@ -87,6 +100,9 @@ public final class SharingServer {
 		server.start();
 		System.out.println("MultiList sharing server listening on " + server.getAddress());
 		if (localDebug) System.out.println("Local debug: no sharing key is required. Do not expose this server.");
+		if (androidApp != null && !Files.isRegularFile(androidApp)) {
+			System.out.println("The Android app is not offered until this file exists: " + androidApp);
+		}
 	}
 
 	/**
@@ -97,7 +113,8 @@ public final class SharingServer {
 			int serverItems, int serverLinks) {}
 
 	/** Serve checklists using the selected transaction store. */
-	private SharingServer(PublicationStore store, String token, boolean localDebug) {
+	private SharingServer(PublicationStore store, String token, boolean localDebug, Path androidApp) {
+		this.androidApp = androidApp;
 		this.store = store;
 		credential = token == null ? null : ("Bearer " + token).getBytes(StandardCharsets.UTF_8);
 		this.localDebug = localDebug;
@@ -112,8 +129,12 @@ public final class SharingServer {
 				sendStatus(exchange, method);
 				return;
 			}
-			if (requestPath.equals("/app")) {
+			if (requestPath.equals(ROOT_PATH + "app")) {
 				redirect(exchange, APP_PATH);
+				return;
+			}
+			if (requestPath.equals(APK_PATH)) {
+				sendAndroidApp(exchange, method);
 				return;
 			}
 			if (requestPath.startsWith(APP_PATH)) {
@@ -216,6 +237,46 @@ public final class SharingServer {
 	}
 
 	/** Send the web app's file at path, the index page if path is empty. */
+	/** Send the Android app's APK file, or 404 if none is configured or the file is missing. */
+	private void sendAndroidApp(HttpExchange exchange, String method) throws IOException {
+		if (!method.equals("GET") && !method.equals("HEAD")) {
+			exchange.getResponseHeaders().set("Allow", "GET, HEAD");
+			exchange.sendResponseHeaders(405, -1);
+			return;
+		}
+		// Open the file once, so that a copy moved into its place during a download does not mix versions.
+		try (FileChannel apk = androidApp == null ? null : openFile(androidApp)) {
+			if (apk == null) {
+				exchange.sendResponseHeaders(404, -1);
+				return;
+			}
+			long size = apk.size();
+			exchange.getResponseHeaders().set("Content-Type", "application/vnd.android.package-archive");
+			exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"MultiLists.apk\"");
+			exchange.getResponseHeaders().set("Cache-Control", "no-cache");
+			exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+			if (method.equals("HEAD")) {
+				exchange.getResponseHeaders().set("Content-Length", Long.toString(size));
+				exchange.sendResponseHeaders(200, -1);
+			} else {
+				exchange.sendResponseHeaders(200, size);
+				try (OutputStream body = exchange.getResponseBody()) {
+					Channels.newInputStream(apk).transferTo(body);
+				}
+			}
+		}
+	}
+
+	/** Open a regular file for reading, or return null if there is none. */
+	private static FileChannel openFile(Path file) throws IOException {
+		if (!Files.isRegularFile(file)) return null;
+		try {
+			return FileChannel.open(file, StandardOpenOption.READ);
+		} catch (NoSuchFileException e) {
+			return null;
+		}
+	}
+
 	private static void sendAppFile(HttpExchange exchange, String method, String path) throws IOException {
 		if (!method.equals("GET") && !method.equals("HEAD")) {
 			exchange.getResponseHeaders().set("Allow", "GET, HEAD");
@@ -316,23 +377,32 @@ public final class SharingServer {
 	}
 
 	/**
-	 * Store the checklist in payload, rooted at the new item id, and return its snapshot. Child
-	 * links in payload may name items the server already has, whose records it ignores. If id
-	 * already exists, store nothing and return its snapshot. When a checklist is stored, set
-	 * report[0] to a line describing it.
+	 * Store the checklist in payload, rooted at id, and return its snapshot. The server keeps its
+	 * own copies of the items in payload that it already has, ignoring their records, as when the
+	 * device that publishes was disconnected from this server and later reconnected. New items are
+	 * stored with their links. A link in payload from an item the server has to a new item is added,
+	 * if the checklist reaches that item and the link makes no cycle, so items added while
+	 * disconnected are kept. New items that the checklist does not reach, because their parents
+	 * were completed and removed here, are not stored; neither are links to such items. If nothing
+	 * in payload is new, store nothing and return the snapshot of id. When a checklist is stored,
+	 * set report[0] to a line describing it.
 	 */
 	private JSONObject publish(View view, String id, JSONObject payload, String[] report, long[] totals)
 			throws SQLException, RequestFailure {
 		TransactionGraph graph = new TransactionGraph(view);
 		graph.enter(id);
 		Item existing = graph.item(id);
-		if (existing != null || graph.visibleRetirement(id, id)) {
-			if (existing != null) graph.loadReachable(existing);
+		if (existing == null && graph.visibleRetirement(id, id)) {
 			graph.save();
 			return snapshot(graph, id);
 		}
-		if (graph.retired(id)) throw new RequestFailure(409);
-		if (payload.isEmpty()) throw new RequestFailure(404);
+		if (existing == null && graph.retired(id)) {
+			throw new RequestFailure(409, "This list was completed and removed on the server, so this copy cannot be shared.");
+		}
+		if (payload.isEmpty()) {
+			if (existing == null) throw new RequestFailure(404);
+			return storedSnapshot(graph, existing);
+		}
 		int count = payload.getJSONArray("items").length();
 		if (count > limits.items) {
 			throw new RequestFailure(413, "This list contains " + count + " items. The server allows "
@@ -341,50 +411,99 @@ public final class SharingServer {
 		Snapshot body = Wire.snapshot(payload);
 		if (!id.equals(body.root) || body.items.isEmpty()) throw new RequestFailure(400);
 
-		// Keep the new items and link them to the stored instances of the items they reference.
+		// Sort the items into those the server has, those it removed, and new ones.
 		graph.load(body.items.keySet());
 		Map<String, Item> added = new LinkedHashMap<>();
+		List<Item> stored = new ArrayList<>();
 		for (Item item : body.items.values()) {
-			if (graph.items.containsKey(item.id())) continue;
-			if (graph.retired(item.id())) throw new RequestFailure(409);
-			added.put(item.id(), item);
+			Item kept = graph.items.get(item.id());
+			if (kept != null) stored.add(kept);
+			else if (!graph.retired(item.id())) added.put(item.id(), item);
 		}
+		if (added.isEmpty()) return storedSnapshot(graph, existing);
 		validatePublication(body, added);
+		for (Item item : stored) graph.loadReachable(item);
+
+		// The links of the new items, and the links from stored items to new ones.
 		Map<Item, List<Map.Entry<String, String>>> links = new LinkedHashMap<>();
+		List<String[]> adoptions = new ArrayList<>();
 		List<String> linkIds = new ArrayList<>();
-		for (Item item : added.values()) {
+		for (Item item : body.items.values()) {
+			boolean isNew = added.get(item.id()) == item;
 			List<Map.Entry<String, String>> children = new ArrayList<>();
 			for (Item child : item.orderedKids()) {
 				for (String link : item.linkIds(child)) {
-					children.add(Map.entry(link, child.id()));
+					if (isNew) {
+						children.add(Map.entry(link, child.id()));
+					} else if (added.containsKey(child.id())) {
+						adoptions.add(new String[] { item.id(), link, child.id() });
+					} else {
+						continue;
+					}
 					linkIds.add(link);
 				}
 			}
-			links.put(item, children);
+			if (isNew) links.put(item, children);
 		}
-		if (!graph.usedLinks(linkIds).isEmpty()) throw new RequestFailure(409);
+		Set<String> used = graph.usedLinks(linkIds);
+		for (List<Map.Entry<String, String>> children : links.values()) {
+			for (Map.Entry<String, String> link : children) if (used.contains(link.getKey())) throw new RequestFailure(409);
+		}
 		for (Item item : added.values()) for (Item child : new ArrayList<Item>(toList(item.orderedKids()))) item.detachKid(child);
 		for (Map.Entry<Item, List<Map.Entry<String, String>>> entry : links.entrySet()) {
 			for (Map.Entry<String, String> link : entry.getValue()) {
 				Item child = added.containsKey(link.getValue()) ? added.get(link.getValue())
 						: graph.items.get(link.getValue());
-				entry.getKey().addSharedKid(child, link.getKey());
+				if (child != null) entry.getKey().addSharedKid(child, link.getKey());
 			}
 		}
-		if (!added.get(id).reachableItems().containsAll(added.values())) {
-			throw new RequestFailure(409, "Sync the shared lists in this list before sharing it.");
+
+		// Add the links from stored items that the checklist reaches, until no more apply.
+		Item root = existing != null ? existing : added.get(id);
+		List<String[]> adopted = new ArrayList<>();
+		for (boolean progress = true; progress; ) {
+			progress = false;
+			Set<Item> reachable = root.reachableItems();
+			for (Iterator<String[]> remaining = adoptions.iterator(); remaining.hasNext(); ) {
+				String[] adoption = remaining.next();
+				Item parent = graph.items.get(adoption[0]);
+				if (!reachable.contains(parent)) continue;
+				remaining.remove();
+				Item child = added.get(adoption[2]);
+				if (used.contains(adoption[1]) || child.reachableItems().contains(parent)) continue;
+				parent.addSharedKid(child, adoption[1]);
+				adopted.add(adoption);
+				progress = true;
+			}
 		}
-		if (totals[0] + added.size() > limits.serverItems || totals[1] + linkIds.size() > limits.serverLinks) {
+		Set<Item> reachable = root.reachableItems();
+		for (Iterator<Item> items = added.values().iterator(); items.hasNext(); ) {
+			Item item = items.next();
+			if (reachable.contains(item)) continue;
+			for (Item child : new ArrayList<Item>(toList(item.orderedKids()))) item.detachKid(child);
+			items.remove();
+		}
+		if (added.isEmpty()) return storedSnapshot(graph, existing);
+		int newLinks = adopted.size() + linkCount(added.values());
+		if (totals[0] + added.size() > limits.serverItems || totals[1] + newLinks > limits.serverLinks) {
 			throw new RequestFailure(413, "The server has no room for this list.");
 		}
 		for (Item item : added.values()) graph.create(item, item.id());
-		graph.loadReachable(added.get(id));
+		graph.loadReachable(root);
 		checkChecklist(graph.scope(id));
+		for (String[] adoption : adopted) refreshAfterLinkEdit(graph, new JSONArray(), graph.items.get(adoption[0]), adoption[1]);
 		graph.save();
-		int reachable = added.get(id).reachableItems().size();
-		report[0] = "Shared " + id + " " + quoted(added.get(id).name()) + " with " + reachable
-				+ (reachable == 1 ? " item" : " items") + (reachable == added.size() ? "." : ", " + added.size() + " new.");
+		int total = reachable.size();
+		report[0] = "Shared " + id + " " + quoted(root.name()) + " with " + total
+				+ (total == 1 ? " item" : " items") + (total == added.size() ? "." : ", " + added.size() + " new.");
 		return snapshot(graph, id);
+	}
+
+	/** Return the snapshot of existing, which the server already has, storing nothing. */
+	private JSONObject storedSnapshot(TransactionGraph graph, Item existing) throws SQLException {
+		graph.loadReachable(existing);
+		graph.save();
+		return snapshot(graph, existing.id());
 	}
 
 	/** Throw RequestFailure if the checklist that scope's root reaches exceeds the per-checklist limits. */

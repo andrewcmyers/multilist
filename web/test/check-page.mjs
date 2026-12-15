@@ -212,7 +212,8 @@ class Page {
 
 try {
   const config = join(scratch, 'server.properties');
-  writeFileSync(config, 'port=0\nstorage=memory\n');
+  writeFileSync(join(scratch, 'MultiLists.apk'), 'Not really an APK.');
+  writeFileSync(config, 'port=0\nstorage=memory\nandroid.apk.file=MultiLists.apk\n');
   const port = await launch('java', ['-cp', join(libDir, '*'), 'edu.cornell.cs.multilist.server.SharingServer', config, '--local-debug'],
     /listening on \/127\.0\.0\.1:(\d+)/, 'The server');
   const origin = `http://127.0.0.1:${port}`;
@@ -222,16 +223,31 @@ try {
 
   // A keeps private checklists, which survive a reload.
   const a = await browser.page('Browser A');
-  await a.open(`${origin}/app/`);
+  await a.open(`${origin}/multilist/app/`);
   assert.equal(await a.title(), 'MultiLists');
   await a.add('Groceries');
   await a.add('Trip');
   await a.clickRow('Groceries');
   assert.equal(await a.title(), 'Groceries');
   await a.add('Milk');
-  await a.add('Bread', true);
+  // +1 with an empty box puts the cursor there for a one-shot item, which Enter then adds.
+  await a.click('#add-one-shot');
+  assert.equal(await a.eval('document.activeElement.id'), 'new-name');
+  assert.equal(await a.eval('document.getElementById("new-name").placeholder'), 'New one-shot item');
+  assert.equal((await a.rows()).length, 1, '+1 with an empty box adds nothing');
+  await a.eval(`(() => {
+    const name = document.getElementById("new-name");
+    name.value = "Bread";
+    name.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  })()`);
+  await a.until('document.getElementById("new-name").value === ""', 'adding Bread');
+  assert.equal(await a.eval('document.querySelector("#rows .row:last-child .badge")?.textContent'), 'one-shot');
+  assert.equal(await a.eval('document.getElementById("new-name").placeholder'), 'New item');
   await a.clickRow('Milk', 'input[type=checkbox]');
   assert.deepEqual(await a.rows(), [{ name: 'Milk', done: true }, { name: 'Bread', done: false }]);
+  // The server offers the Android app, so the menu links to it.
+  await a.until('!document.querySelector("a[data-android-app]").hidden', 'the Android app link');
+  assert.equal(await a.eval('document.querySelector("a[data-android-app]").href'), `${origin}/multilist/app/MultiLists.apk`);
   await a.click('#show-completed');
   assert.deepEqual(await a.rows(), [{ name: 'Bread', done: false }], 'Completed items are hidden');
   assert.equal(await a.eval('document.getElementById("show-completed").textContent'), 'Show completed');
@@ -245,7 +261,7 @@ try {
   assert.deepEqual((await a.rows()).map((row) => row.name), ['Milk', 'Bread']);
   assert.equal(await a.eval('document.querySelector(\'[data-command="sort-name"]\').getAttribute("aria-checked")'), 'false');
   await a.eval('(() => { const note = document.getElementById("note"); note.value = "From the corner store"; note.dispatchEvent(new Event("change")); })()');
-  await a.open(`${origin}/app/`);
+  await a.open(`${origin}/multilist/app/`);
   assert.equal(await a.title(), 'Groceries', 'The position survives a reload');
   assert.equal(await a.eval('document.getElementById("note").value'), 'From the corner store');
 
@@ -273,7 +289,7 @@ try {
   // B opens the share link, which leads to the app, and adds the checklist.
   const b = await browser.page('Browser B');
   await b.open(link);
-  assert.equal(await b.eval('location.pathname + location.hash'), '/app/');
+  assert.equal(await b.eval('location.pathname + location.hash'), '/multilist/app/');
   await b.answer('Add it');
   await b.until('document.getElementById("title").textContent === "Groceries"', 'the shared checklist');
   assert.deepEqual(await b.rows(), [{ name: 'Milk', done: true }, { name: 'Rye bread', done: false }]);
@@ -302,7 +318,7 @@ try {
 
   // C, at localhost, opens the 127.0.0.1 link that a phone gives: the same server.
   const c = await browser.page('Browser C');
-  await c.open(`http://localhost:${port}/app/`);
+  await c.open(`http://localhost:${port}/multilist/app/`);
   await c.command('attach');
   await c.answer('Open', { link });
   await c.until('document.getElementById("title").textContent === "Groceries"', 'the list opened at localhost');

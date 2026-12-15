@@ -19,7 +19,7 @@ import java.util.Set;
  */
 public final class ServerConfig {
 	private static final Set<String> PATH_KEYS =
-			Set.of("state.file", "publishing.key.file", "mysql.password.file", "mysql.jar");
+			Set.of("state.file", "publishing.key.file", "mysql.password.file", "mysql.jar", "android.apk.file");
 	private static final Set<PosixFilePermission> SHARED_ACCESS = EnumSet.of(
 			PosixFilePermission.GROUP_READ, PosixFilePermission.GROUP_WRITE, PosixFilePermission.GROUP_EXECUTE,
 			PosixFilePermission.OTHERS_READ, PosixFilePermission.OTHERS_WRITE, PosixFilePermission.OTHERS_EXECUTE);
@@ -88,6 +88,12 @@ public final class ServerConfig {
 	String optional(String key) {
 		String value = settings.getProperty(key);
 		return value == null || value.isBlank() ? null : value.strip();
+	}
+
+	/** An optional path setting, or null. */
+	Path optionalPath(String key) {
+		String value = optional(key);
+		return value == null ? null : Path.of(value);
 	}
 
 	/** A required path setting. */

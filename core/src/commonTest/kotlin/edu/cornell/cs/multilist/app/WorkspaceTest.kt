@@ -102,7 +102,7 @@ class WorkspaceTest {
         val publish = restored.publish("$server/", "key")
         publish.finish(200, publish.request.body!!)
         val reader = Workspace.load(null, Keys())
-        reader.attach(publish.link).finish(200, publish.request.body!!)
+        reader.attach(publish.link).finish(200, publish.request.body)
         assertEquals(listOf("Pears", "Apples", "Figs"), reader.position.items().map { it.name() })
 
         workspace.sort(SortOrder.ALPHABETIC)
@@ -164,7 +164,7 @@ class WorkspaceTest {
         publish.finish(200, publish.request.body!!)
         assertEquals(publish.link, author.publishedLink())
         assertEquals("key", authorKeys.keys[server])
-        val published = publish.request.body!!
+        val published = publish.request.body
 
         val reader = Workspace.load(null, Keys())
         val attach = reader.attach(publish.link)

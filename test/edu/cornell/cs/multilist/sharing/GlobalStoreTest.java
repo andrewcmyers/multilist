@@ -30,7 +30,7 @@ final class GlobalStoreTest {
 		publishAroundASharedChecklist(origin, key);
 		completeThroughAnotherLink(origin, key);
 		retireAOneShotWithAChildElsewhere(origin, key);
-		rejectUnreachableNewItems(origin, key);
+		linkNewItemsUnderStoredOnes(origin, key);
 		System.out.println("Checklists shared items through the global store.");
 	}
 
@@ -135,22 +135,28 @@ final class GlobalStoreTest {
 		assert SharingClient.fetch(stampsLink).items.containsKey(stamps.id());
 	}
 
-	/** New items that the root of a publication does not reach are refused. */
-	private static void rejectUnreachableNewItems(String origin, String key) throws Exception {
+	/**
+	 * New items under items the server already has are linked there, as when a device that was
+	 * disconnected shares its copy again, but the server keeps its own copies of those items.
+	 */
+	private static void linkNewItemsUnderStoredOnes(String origin, String key) throws Exception {
 		Workspace author = Workspace.Companion.load(null, new Keys());
 		author.newItem(false, "Shared");
 		Item shared = child(author, "Shared");
 		author.open(shared);
-		finish(author.publish(origin, key));
-		String root = UUID.randomUUID().toString(), orphan = UUID.randomUUID().toString();
-		// The body claims the new item under the shared item, whose stored links the server keeps.
+		Workspace.Publish publication = author.publish(origin, key);
+		finish(publication);
+		String root = UUID.randomUUID().toString(), added = UUID.randomUUID().toString();
 		JSONObject body = new JSONObject().put("root", root).put("items", new JSONArray()
 				.put(record(root, "Container", new JSONArray().put(link(shared.id()))))
-				.put(record(shared.id(), "Shared", new JSONArray().put(link(orphan))))
-				.put(record(orphan, "Orphan", new JSONArray())));
+				.put(record(shared.id(), "Renamed here", new JSONArray().put(link(added))))
+				.put(record(added, "Added", new JSONArray())));
 		SharingClient.Response response = SharingClient.send(new HttpRequest("PUT", SharingProtocol.link(origin, root), key,
 				body.toString()));
-		assert response.status == 409 : response.status + " " + response.body;
+		assert response.status == 200 : response.status + " " + response.body;
+		Snapshot stored = SharingClient.fetch(publication.link);
+		assert stored.items.get(shared.id()).name().equals("Shared") : "The server keeps its copy of a stored item.";
+		assert stored.items.containsKey(added) : "The new item is linked under the stored item.";
 	}
 
 	private static JSONObject record(String id, String name, JSONArray children) {

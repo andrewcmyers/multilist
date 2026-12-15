@@ -82,9 +82,11 @@ jar cf "$stage/classes.jar" -C "$stage/classes" .
 zip -jq "$stage/unsigned.apk" "$stage"/dex/*.dex
 "$build_tools/zipalign" -f 4 "$stage/unsigned.apk" "$stage/aligned.apk"
 
-"$build_tools/apksigner" sign --ks "$keystore" --ks-key-alias multilist-local \
+# apksigner's crypto library loads native code, which newer JDKs warn about unless it is allowed.
+signer=("$build_tools/apksigner" -J-enable-native-access=ALL-UNNAMED)  # The wrapper adds a "-".
+"${signer[@]}" sign --ks "$keystore" --ks-key-alias multilist-local \
     --ks-pass "file:$password_file" --v4-signing-enabled false \
     --out "$stage/signed.apk" "$stage/aligned.apk"
-"$build_tools/apksigner" verify "$stage/signed.apk"
+"${signer[@]}" verify "$stage/signed.apk"
 mv -- "$stage/signed.apk" "$output_path"
 printf 'Signed APK: %s/%s\n' "$PWD" "$output_path"

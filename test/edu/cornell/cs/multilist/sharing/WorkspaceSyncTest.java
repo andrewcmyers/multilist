@@ -125,6 +125,83 @@ final class WorkspaceSyncTest {
 		System.out.println("Two workspaces shared a checklist through the protocol.");
 	}
 
+	/**
+	 * A device disconnects from the server at origin, changes its copy of a shared list, and shares
+	 * it again: the server's copies of the items it has win, and the items added while disconnected
+	 * join them. Then the device disconnects again and shares with another server address.
+	 */
+	static void disconnect(String origin, String key) throws Exception {
+		Workspace device = Workspace.Companion.load(null, new Keys());
+		device.newItem(false, "Pack");
+		device.open(child(device, "Pack"));
+		device.newItem(false, "Boots");
+		device.newItem(true, "Snacks");
+		device.newItem(false, "Map");
+		Workspace.Publish pack = device.publish(origin + "/", key);
+		finish(pack);
+		Workspace other = Workspace.Companion.load(null, new Keys());
+		finish(other.attach(pack.link));
+		other.saveStorageKey(key);
+
+		String elsewhere = origin.replace("127.0.0.1", "localhost");
+		assert !elsewhere.equals(origin);
+		device.up();
+		device.newItem(false, "Hike");
+		device.open(child(device, "Hike"));
+		try {
+			device.publish(elsewhere + "/", key);
+			throw new AssertionError("A connected device shares with one server.");
+		} catch (Item.Warning expected) {
+			assert expected.getMessage().contains("one sharing server");
+		}
+		device.up();
+		device.open(child(device, "Pack"));
+		device.rename(child(device, "Map"), "Trail map");
+		try {
+			device.disconnect();
+			throw new AssertionError("Edits waiting to be sent keep the device connected.");
+		} catch (Item.Warning expected) {
+			assert expected.getMessage().startsWith("Some changes have not reached the server");
+		}
+		sync(device);
+		assert origin.equals(device.disconnect()) && device.server() == null;
+		assert !device.isShared(device.getPosition().current()) && device.publishedLink() == null;
+
+		// Disconnected, the device edits its copy privately while the other device edits the shared one.
+		device.newItem(false, "Tent");
+		device.rename(child(device, "Boots"), "Old boots");
+		device.open(child(device, "Trail map"));
+		device.newItem(false, "Compass");
+		device.up();
+		other.rename(child(other, "Boots"), "Hiking boots");
+		assert !other.tap(child(other, "Snacks"));
+		other.newItem(false, "Water");
+		sync(other);
+
+		// Sharing again reunites the list with the server's copy and keeps the new items.
+		finish(device.publish(origin + "/", key));
+		assert pack.link.equals(device.publishedLink()) && origin.equals(device.server());
+		assert child(device, "Hiking boots") != null : "The server's copy of an item wins.";
+		assert find(device, "Old boots") == null && find(device, "Snacks") == null;
+		assert child(device, "Water") != null && child(device, "Tent") != null;
+		device.open(child(device, "Trail map"));
+		assert child(device, "Compass") != null : "An item added under a shared item while disconnected is kept.";
+		device.up();
+		assert device.isShared(child(device, "Tent"));
+		sync(other);
+		assert child(other, "Tent") != null;
+		other.open(child(other, "Trail map"));
+		assert child(other, "Compass") != null;
+
+		// Disconnected again, the device can share with another server.
+		device.disconnect();
+		device.up();
+		device.open(child(device, "Hike"));
+		finish(device.publish(elsewhere + "/", key));
+		assert elsewhere.equals(device.server());
+		System.out.println("A device disconnected from its server and shared its lists again.");
+	}
+
 	/** Return the child of the workspace's current item named name, or fail. */
 	private static Item child(Workspace workspace, String name) {
 		Item item = find(workspace, name);

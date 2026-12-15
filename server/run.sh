@@ -155,6 +155,12 @@ if $local_setup; then
     {
         property port "$port"
         if ! $local_debug; then property publishing.key.file "$publishing_key"; fi
+        # Offer the newest Android app built in this checkout, if any, from the web app's menu.
+        newest_apk=""
+        for apk in "$repo"/build/MultiLists-*.apk; do
+            if [[ -f "$apk" && ( -z "$newest_apk" || "$apk" -nt "$newest_apk" ) ]]; then newest_apk=$apk; fi
+        done
+        if [[ -n "$newest_apk" ]]; then property android.apk.file "$newest_apk"; fi
         if $in_memory; then
             property storage memory
         else
@@ -204,7 +210,7 @@ else
 fi
 
 printf 'Phone server address: http://127.0.0.1:%s\n' "$port"
-printf 'Web app: http://127.0.0.1:%s/app/\n' "$port"
+printf 'Web app: http://127.0.0.1:%s/multilist/app/\n' "$port"
 if $local_debug; then
     printf 'Sharing key: none (local debug). Leave the key field empty.\n'
 elif [[ -t 1 ]]; then

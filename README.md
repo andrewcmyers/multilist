@@ -148,8 +148,14 @@ item to edit its note or due date. Creating items, adding links, and growing
 text require the sharing key, which you can enter under **Sharing
 key…**. **Review shared edits…** shows rejected edits saved on the device.
 
-The prototype uses one server and retains detached items for possible
-reattachment. Run `./server/test.sh` to exercise the concurrent sync
+A device shares with one server at a time. To switch, choose **Disconnect
+from server…** on the phone, once your edits have synced. The lists stay on
+the device as private lists, with their item IDs. Opening a list's link again,
+or sharing the list again with the same server, reunites it with the server's
+copy. The server's versions of the items it has replace the device's. Items
+added while disconnected are kept, including those under items that were
+already shared. The web app always uses the server that serves it, so it has
+no such command. Run `./server/test.sh` to exercise the concurrent sync
 scenarios with two client models against a temporary local server.
 Use `./server/test.sh --histories 100` to sample 100 histories per topology.
 The suite tests clients using the same published root and clients using
@@ -158,7 +164,7 @@ By default, randomized histories use the real HTTP server with in-memory
 storage, and the fixed scenarios use a temporary state file for restart and
 recovery. The script runs `./gradlew :tests:check`, which also runs the
 model, file-format, and wire-format tests. The core's own tests run on the JVM
-and in Node.js, so running them needs Node.js 20 or newer with npm on the
+and in Node.js, so running them needs Node.js 22 or newer with npm on the
 `PATH`; npm installs the JavaScript test tools that
 `kotlin-js-store/package-lock.json` pins. Their `test/fixtures` hold state
 recorded by the original Java model; `FixtureTest` checks that it still reads
@@ -171,13 +177,27 @@ uses its usual sharing key and Java dependency.
 
 ### Web app
 
-The sharing server also serves a web version of MultiLists at `/app/`, for
-example `http://127.0.0.1:8765/app/` with the local server. It does what the
+The sharing server also serves a web version of MultiLists at `/multilist/app/`,
+for example `http://127.0.0.1:8765/multilist/app/` with the local server. It does what the
 Android app does, with the same core: private checklists, which stay in the
 browser's storage, plus sharing, opening shared lists, and syncing.
 Opening a share link in a browser leads to the web app, which offers to add
-that checklist. An HTTPS reverse proxy must forward `/app/` as well as
-`/multilist/`.
+that checklist. Everything the server offers is under `/multilist/`, so an
+HTTPS reverse proxy needs to forward only that path, as in this Apache
+configuration:
+
+```apache
+ProxyPass        /multilist/ http://127.0.0.1:8765/multilist/
+ProxyPassReverse /multilist/ http://127.0.0.1:8765/multilist/
+```
+
+The web app's menu offers the Android app for download when the server's
+configuration names an APK file with `android.apk.file`. Build it with
+`./gradlew apk` and copy the file from `build/` to that path on the server,
+for example with `scp build/MultiLists-1.3.0-21.apk server:multilist-server/MultiLists.apk`.
+The server reads the file on each download, so a new copy is offered at once.
+Android asks before installing an app from a browser. The local server
+started by `run.sh` offers the newest APK in `build/`.
 
 The page talks only to the server it came from: it can publish there and open
 that server's share links, but not reach other servers. It keeps publishing
@@ -230,14 +250,15 @@ database after each batch, so give it a database of its own.
 ## Project layout
 
 The project builds with Gradle (`./gradlew`) and needs JDK 17 or newer. The
-JavaScript build and tests of the core also need Node.js with npm.
+JavaScript build, the web app, and their tests also need Node.js 22 or newer
+with npm.
 
 | Module | Contents |
 |---|---|
 | `core` | The checklist model, the sharing rules, and the JSON formats, shared by the server and the apps |
 | `server` | The sharing server |
 | `client-jvm` | The Android app's file import and export and its HTTP client, built for the tests |
-| `web` | The web app, which the server serves at `/app/` |
+| `web` | The web app, which the server serves at `/multilist/app/` |
 | `tests` | Model, file-format, wire-format, and client-server tests, run by `./gradlew :tests:check` |
 
 The Android app itself is in `src` and `res` and is built by `build-apk.sh`.
