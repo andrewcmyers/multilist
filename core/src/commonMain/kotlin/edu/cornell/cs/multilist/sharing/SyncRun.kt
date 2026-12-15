@@ -32,6 +32,8 @@ class SyncRun(batches: List<SyncBatch>, private val token: String?) {
         var unavailable = false
         var conflict = false
         var failed = false
+        /** Why the server forbade actions, as it said. */
+        val reasons = LinkedHashSet<String>()
     }
 
     /** Return the next request to send, or null if the run is complete. */
@@ -71,6 +73,7 @@ class SyncRun(batches: List<SyncBatch>, private val token: String?) {
     private fun failed(batch: SyncBatch, update: Update) {
         update.failed = true
         update.outcomes.clear()
+        update.reasons.clear()
         update.snapshot = null
         if (batch.actions().isNotEmpty()) stopped = true
     }
@@ -88,7 +91,12 @@ class SyncRun(batches: List<SyncBatch>, private val token: String?) {
             if (!expected.remove(id)) throw JsonFormatException("Invalid sync receipt.")
             when (status) {
                 "accepted" -> {}
-                "removed", "forbidden", "conflict" -> update.conflict = true
+                "removed", "conflict" -> update.conflict = true
+                "forbidden" -> {
+                    update.conflict = true
+                    // Older servers give no reason.
+                    if (!outcome.isNull("reason")) update.reasons.add(outcome.str("reason"))
+                }
                 else -> throw JsonFormatException("Invalid sync status.")
             }
             update.outcomes[id] = status
@@ -106,6 +114,7 @@ class SyncRun(batches: List<SyncBatch>, private val token: String?) {
         var unavailable = false
         var conflict = false
         var error: String? = null
+        val reasons = LinkedHashSet<String>()
         for (update in updates) {
             if (!sharing.isSubscribed(update.subscription)) continue
             if (update.unavailable) {
@@ -119,13 +128,14 @@ class SyncRun(batches: List<SyncBatch>, private val token: String?) {
                         localRoot, update.subscription, update.snapshot!!, update.outcomes, update.cursor,
                     )
                     conflict = conflict or update.conflict
+                    reasons.addAll(update.reasons)
                 } catch (e: Item.Warning) {
                     error = e.message
                 }
             }
         }
         if (changed) sharing.pruneDetached(localRoot)
-        return SyncReport(changed, conflict, unavailable, error)
+        return SyncReport(changed, conflict, unavailable, error, reasons)
     }
 }
 
@@ -142,14 +152,36 @@ class SyncReport(
     @JvmField val unavailable: Boolean,
     /** A description of a failure, or null if there was none. */
     @JvmField val error: String?,
+    /**
+     * Why the server forbade edits, as the sync protocol names the reasons: signIn, quota,
+     * listLimit, textLimit, serverFull, or oneShot. Reasons from newer servers are kept too.
+     */
+    @JvmField val reasons: Set<String> = emptySet(),
 ) {
+    /** Whether the server rejected edits because they need a signed-in user, so the user should sign in. */
+    val signInNeeded: Boolean get() = "signIn" in reasons
+
     /** Return a warning to show the user, or null if there is none. [manual] is whether the user asked for the sync. */
     fun warning(manual: Boolean): String? = when {
-        conflict -> "Some shared edits were rejected. Review saved edits from the menu."
+        conflict -> rejected()
         error == SIGNED_OUT -> error
         manual && error != null -> error
         manual && unavailable -> "A shared list is unavailable. Its local copy was kept."
         else -> null
+    }
+
+    /** Describe why edits were rejected, giving the most useful reason the server gave. */
+    private fun rejected(): String {
+        val why = when {
+            "signIn" in reasons -> " because you are not signed in. Sign in, then add them again."
+            "quota" in reasons -> " because the account's space on the server is used up. Ask the server's operator for more."
+            "listLimit" in reasons -> " because the list has reached the server's size limit."
+            "textLimit" in reasons -> " because a name or note is longer than the server allows."
+            "serverFull" in reasons -> " because the server is full."
+            "oneShot" in reasons -> " because a one-shot item cannot be reopened."
+            else -> "."
+        }
+        return "Some shared edits were rejected$why Review saved edits from the menu."
     }
 
     /** Return a brief confirmation to show the user, or null if there is none. [manual] is whether the user asked for the sync. */

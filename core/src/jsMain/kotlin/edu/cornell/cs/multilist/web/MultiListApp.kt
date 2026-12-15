@@ -175,13 +175,16 @@ class Sync internal constructor(private val run: SyncRun, private val workspace:
     /** Apply the results. [manual] is whether the user asked for the sync. */
     fun finish(manual: Boolean): SyncResult {
         val report = workspace.finishSync(run)
-        return SyncResult(report.changed, report.warning(manual), report.notice(manual))
+        return SyncResult(report.changed, report.warning(manual), report.notice(manual), report.signInNeeded)
     }
 }
 
-/** What a sync did: whether the checklists [changed], and a [warning] or [notice] to show, if any. */
+/**
+ * What a sync did: whether the checklists [changed], a [warning] or [notice] to show, if any, and
+ * whether the server rejected edits because the user must [signIn].
+ */
 @JsExport
-class SyncResult internal constructor(val changed: Boolean, val warning: String?, val notice: String?)
+class SyncResult internal constructor(val changed: Boolean, val warning: String?, val notice: String?, val signIn: Boolean)
 
 /** A started sync, or the reason it did not start: [sync] is null if there is nothing to do or the outcome is a warning. */
 @JsExport

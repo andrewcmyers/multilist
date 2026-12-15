@@ -172,6 +172,11 @@ completed and removed as one-shots stop counting; items unlinked from a list
 stay on the server and still count. Items shared before users existed count
 against no one.
 
+When the server rejects an edit, its sync reply says why: the user must sign
+in, their space is used up, the list or a name or note is too large, the server
+is full, or a one-shot item cannot be reopened. The apps say so, and offer to
+sign in when that is the reason and you asked for the sync.
+
 A device shares with one server at a time. To switch, choose **Disconnect
 from server…** on the phone, once your edits have synced. The lists stay on
 the device as private lists, with their item IDs. Opening a list's link again,

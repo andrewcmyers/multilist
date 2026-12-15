@@ -10,3 +10,7 @@ ALTER TABLE store_items
 ALTER TABLE store_links
     ADD COLUMN owner_id CHAR(36) AFTER position_no,
     ADD KEY links_by_owner (owner_id);
+
+-- Why an operation was forbidden.
+ALTER TABLE store_receipts
+    ADD COLUMN reason VARCHAR(16) AFTER outcome;

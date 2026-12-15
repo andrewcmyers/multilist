@@ -210,7 +210,8 @@ class WorkspaceTest {
                 add(
                     buildJsonObject {
                         put("opId", operation.jsonObject["opId"]!!.jsonPrimitive.content)
-                        put("status", if (index == 0) "accepted" else "conflict")
+                        put("status", if (index == 0) "accepted" else "forbidden")
+                        if (index != 0) put("reason", "quota")
                     },
                 )
             }
@@ -224,7 +225,12 @@ class WorkspaceTest {
         assertNull(run.next())
         val report = reader.finishSync(run)
         assertTrue(report.conflict)
-        assertEquals("Some shared edits were rejected. Review saved edits from the menu.", report.warning(false))
+        assertEquals(
+            "Some shared edits were rejected because the account's space on the server is used up. " +
+                "Ask the server's operator for more. Review saved edits from the menu.",
+            report.warning(false),
+        )
+        assertFalse(report.signInNeeded)
         assertEquals("Tent", child(reader, "Tent").name())
         assertEquals(listOf("Tent — name: Big tent"), reader.drafts())
         reader.clearDrafts()

@@ -638,7 +638,7 @@ public final class SharingServer {
 		for (Action operation : operations) {
 			Receipt receipt = receipts.get(operation.opId());
 			JSONObject request = Wire.operation(operation);
-			String status;
+			String status, reason = null;
 			JSONArray effects = null;
 			Set<Item> visible = visibleItems(scope);
 			if (receipt != null) {
@@ -649,6 +649,7 @@ public final class SharingServer {
 						|| graph.visibleRetirement(root, target);
 				boolean matches = inScope && request.similar(new JSONObject(receipt.operation()));
 				status = matches ? receipt.status() : "conflict";
+				if (matches) reason = receipt.reason();
 				if (matches && receipt.effects() != null) {
 					effects = new JSONArray(receipt.effects());
 					if (!sameRoot) effects = scopeEffects(effects, scope, visible, graph);
@@ -658,14 +659,15 @@ public final class SharingServer {
 						? play(graph, scope, (Checkoff) operation)
 						: edit(graph, scope, (SyncEdit) operation, user, space, totals);
 				status = outcome.status;
+				reason = outcome.reason;
 				effects = scopeEffects(outcome.effects, scope, visible, graph);
-				Receipt stored = new Receipt(operation.opId(), root, status, request.toString(),
+				Receipt stored = new Receipt(operation.opId(), root, status, reason, request.toString(),
 						effects == null ? null : effects.toString());
 				receipts.put(operation.opId(), stored);
 				graph.addReceipt(stored);
 			}
 			outcomes.put(new JSONObject().put("opId", operation.opId()).put("status", status)
-					.put("effects", effects));
+					.put("reason", reason).put("effects", effects));
 		}
 		if (newOperations != 0) graph.setRate(root, minute, used + newOperations);
 		if (!graph.save()) throw new IllegalStateException("A sync with operations runs in a transaction that writes.");
@@ -710,10 +712,22 @@ public final class SharingServer {
 		return result;
 	}
 
-	/** Result and effects of one user action. */
-	private record Outcome(String status, JSONArray effects) {
+	/**
+	 * Result and effects of one user action, and for a forbidden one, the reason: signIn (it needs
+	 * a signed-in user with space), quota (the user's space is used up), listLimit, textLimit,
+	 * serverFull, or oneShot (a one-shot item cannot be reopened).
+	 */
+	private record Outcome(String status, JSONArray effects, String reason) {
 		Outcome(String status) {
-			this(status, null);
+			this(status, null, null);
+		}
+
+		Outcome(String status, JSONArray effects) {
+			this(status, effects, null);
+		}
+
+		static Outcome forbidden(String reason) {
+			return new Outcome("forbidden", null, reason);
 		}
 	}
 
@@ -725,6 +739,8 @@ public final class SharingServer {
 	private Outcome edit(TransactionGraph graph, Snapshot scope, SyncEdit action, User user, Accounts.Space space,
 			long[] totals) throws IOException, SQLException {
 		boolean storageGrant = mayAdd(user);
+		// Without the right to add: no user, or one whose quota is 0.
+		Outcome refused = Outcome.forbidden(user == null ? "signIn" : "quota");
 		Item target = action.visibleTarget(scope);
 		if (target == null) {
 			return new Outcome(graph.visibleRetirement(scope.root, action.target()) ? "removed" : "conflict");
@@ -743,42 +759,43 @@ public final class SharingServer {
 		int growth = 0;
 		boolean newLink = false;
 		if (action.kind == SyncEdit.Kind.CREATE || action.kind == SyncEdit.Kind.ADD) {
-			if (!storageGrant) return new Outcome("forbidden");
+			if (!storageGrant) return refused;
 			newLink = !SyncEdit.hasLink(scope, action.linkId) && !graph.retiredLinks.contains(action.linkId);
 			if (newLink) growth = 128;
 		}
 		boolean newItem = action.kind == SyncEdit.Kind.CREATE && !graph.items.containsKey(action.itemId);
 		if (newItem) {
 			if (graph.retired(action.itemId)) return new Outcome("conflict");
-			if (action.name.length() > limits.nameLength || action.note.length() > limits.noteLength
-					|| totals[0] >= limits.serverItems) return new Outcome("forbidden");
+			if (action.name.length() > limits.nameLength || action.note.length() > limits.noteLength) {
+				return Outcome.forbidden("textLimit");
+			}
+			if (totals[0] >= limits.serverItems) return Outcome.forbidden("serverFull");
 			growth += 512 + Wire.textBytes(action.name) + Wire.textBytes(action.note);
 		}
-		if (newLink && totals[1] >= limits.serverLinks) return new Outcome("forbidden");
+		if (newLink && totals[1] >= limits.serverLinks) return Outcome.forbidden("serverFull");
 		if (action.kind == SyncEdit.Kind.CONTENT) {
 			String current = action.textOf(target);
 			String updated = action.mergedText(current);
 			if (updated == null) return new Outcome("conflict");
 			int limit = action.field.equals("name") ? limits.nameLength : limits.noteLength;
 			growth = Wire.textBytes(updated) - Wire.textBytes(current);
-			if (updated.length() > limit || (!storageGrant && growth > 0)) {
-				return new Outcome("forbidden");
-			}
+			if (updated.length() > limit) return Outcome.forbidden("textLimit");
+			if (!storageGrant && growth > 0) return refused;
 		}
 		if (growth > 0) {
 			Set<Item> checklist = scope.items.get(scope.root).reachableItems();
 			Set<Item> after = new HashSet<>(checklist);
 			if (added != null) after.addAll(added.reachableItems());
-			if (newItem && checklist.size() >= limits.items) return new Outcome("forbidden");
-			if (added != null && after.size() > limits.items) return new Outcome("forbidden");
-			if (newLink && linkCount(after) >= limits.links) return new Outcome("forbidden");
-			if (checklistBytes(scope) + growth > limits.bytes) return new Outcome("forbidden");
+			if ((newItem && checklist.size() >= limits.items) || (added != null && after.size() > limits.items)
+					|| (newLink && linkCount(after) >= limits.links) || checklistBytes(scope) + growth > limits.bytes) {
+				return Outcome.forbidden("listLimit");
+			}
 		}
 		if (action.kind == SyncEdit.Kind.CONTENT) {
-			if (!space.use(graph.ownerOf(target.id()), growth)) return new Outcome("forbidden");
+			if (!space.use(graph.ownerOf(target.id()), growth)) return Outcome.forbidden("quota");
 		} else if (newItem || newLink) {
 			long bytes = (newItem ? StoreRows.itemBytes(action.name, action.note) : 0) + (newLink ? StoreRows.LINK_BYTES : 0);
-			if (!space.use(user == null ? null : user.id(), bytes)) return new Outcome("forbidden");
+			if (!space.use(user == null ? null : user.id(), bytes)) return Outcome.forbidden("quota");
 		}
 
 		String version = graph.versions.get(target.id());
@@ -840,7 +857,7 @@ public final class SharingServer {
 			}
 			if (item.hasIncompleteKids()) return new Outcome("conflict");
 		} else if (item.removeWhenComplete()) {
-			return new Outcome("forbidden");
+			return Outcome.forbidden("oneShot");
 		}
 
 		JSONArray effects = new JSONArray();

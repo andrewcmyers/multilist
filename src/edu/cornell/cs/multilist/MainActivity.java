@@ -886,7 +886,9 @@ public class MainActivity extends Activity {
 				}
 				if (viewChanged || (!pos.isEditing() && sharedDraftParent == null && !notes.hasFocus())) setup();
 			}
-			if (warning != null) warn(warning);
+			if (warning != null && manual && report.getSignInNeeded() && home != null) {
+				requestSignIn(home, warning, () -> {});
+			} else if (warning != null) warn(warning);
 			else if (report.notice(manual) != null) {
 				Toast.makeText(this, report.notice(manual), Toast.LENGTH_SHORT).show();
 			}

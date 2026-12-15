@@ -82,8 +82,19 @@
             { "const": "accepted", "description": "The operation committed or the server recognized a committed retry." },
             { "const": "conflict", "description": "An action precondition failed or an action UUID was reused with a different payload." },
             { "const": "removed", "description": "The target item has already been tombstoned." },
-            { "const": "forbidden", "description": "The action requires a storage grant, would exceed a storage limit, or attempts to reopen a one-shot." }
+            { "const": "forbidden", "description": "The action requires a signed-in user with space, would exceed a storage limit, or attempts to reopen a one-shot. reason says which." }
           ]
+        },
+        "reason": {
+          "oneOf": [
+            { "const": "signIn", "description": "Adding items or links, or growing text, needs a signed-in user who may add." },
+            { "const": "quota", "description": "The space of the user who would use it is used up." },
+            { "const": "listLimit", "description": "The list would exceed the server's limits on items, links, or bytes per list." },
+            { "const": "textLimit", "description": "A name or note would exceed the server's length limit." },
+            { "const": "serverFull", "description": "The server has no room for more items or links." },
+            { "const": "oneShot", "description": "A one-shot item cannot be reopened." }
+          ],
+          "description": "Why the operation was forbidden. Older servers send none."
         },
         "effects": {
           "type": "array",
@@ -94,6 +105,9 @@
       "dependentSchemas": {
         "effects": {
           "properties": { "status": { "const": "accepted" } }
+        },
+        "reason": {
+          "properties": { "status": { "const": "forbidden" } }
         }
       }
     }

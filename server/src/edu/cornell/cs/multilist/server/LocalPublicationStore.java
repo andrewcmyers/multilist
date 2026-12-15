@@ -413,7 +413,7 @@ final class LocalPublicationStore implements PublicationStore {
 		for (Object value : stored.getJSONArray("receipts")) {
 			JSONObject row = (JSONObject) value;
 			receipts.put(row.getString("opId"), new Receipt(row.getString("opId"), row.getString("root"),
-					row.getString("status"), row.getJSONObject("operation").toString(),
+					row.getString("status"), optString(row, "reason"), row.getJSONObject("operation").toString(),
 					row.has("effects") ? row.getJSONArray("effects").toString() : null));
 		}
 		// Stores saved before users had none of these.
@@ -474,7 +474,8 @@ final class LocalPublicationStore implements PublicationStore {
 		JSONArray receiptRows = new JSONArray();
 		for (Receipt receipt : receipts.values()) {
 			JSONObject row = new JSONObject().put("opId", receipt.opId()).put("root", receipt.root())
-					.put("status", receipt.status()).put("operation", new JSONObject(receipt.operation()));
+					.put("status", receipt.status()).put("reason", receipt.reason())
+					.put("operation", new JSONObject(receipt.operation()));
 			if (receipt.effects() != null) row.put("effects", new JSONArray(receipt.effects()));
 			receiptRows.put(row);
 		}

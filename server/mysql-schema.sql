@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS store_receipts (
     submitted_root CHAR(36) NOT NULL,
     receipt_order BIGINT NOT NULL AUTO_INCREMENT,
     outcome VARCHAR(12) NOT NULL,
+    reason VARCHAR(16),
     action_json JSON NOT NULL,
     effects_json JSON,
     UNIQUE KEY receipts_by_order (receipt_order),

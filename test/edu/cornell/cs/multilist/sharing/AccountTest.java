@@ -116,17 +116,19 @@ final class AccountTest {
 			assert status(server.origin, link, a, create(list, "Two")).equals("accepted");
 			used += 512 + 128 + Wire.textBytes("Two") + Wire.textBytes("");
 			assert used(server.origin, a) == used;
-			assert status(server.origin, link, a, create(list, "Three")).equals("forbidden");
+			assert status(server.origin, link, a, create(list, "Three")).equals("forbidden quota");
 
 			// Without signing in, people can check items off but not add them.
-			assert status(server.origin, link, null, create(list, "Anonymous")).equals("forbidden");
+			assert status(server.origin, link, null, create(list, "Anonymous")).equals("forbidden signIn");
 			assert status(server.origin, link, null, Checkoff.complete(id(), one.id())).equals("accepted");
 
 			// B adds with B's space, but a note that would enlarge A's item past A's quota is refused.
 			assert status(server.origin, link, b, create(list, "B's")).equals("accepted");
 			assert used(server.origin, b) == 512 + 128 + Wire.textBytes("B's") + Wire.textBytes("");
 			assert status(server.origin, link, b, SyncEdit.content(id(), one.id(), "note", "", "x".repeat(400)))
-					.equals("forbidden");
+					.equals("forbidden quota");
+			assert status(server.origin, link, b, SyncEdit.content(id(), one.id(), "name", "One", "x".repeat(600)))
+					.equals("forbidden textLimit");
 			assert used(server.origin, a) == used;
 		} finally {
 			server.stop();
@@ -153,10 +155,14 @@ final class AccountTest {
 		return SyncEdit.create(id(), id(), parent.id(), id(), name, "", null, false);
 	}
 
-	/** Send action to the checklist at link in the session token, or none if null, and return its status. */
+	/**
+	 * Send action to the checklist at link in the session token, or none if null, and return its
+	 * status, followed by a space and the reason if the server gave one.
+	 */
 	private static String status(String origin, String link, String token, Action action) throws Exception {
 		Response response = send(SharingProtocol.sync(link, List.of(action), token), 200);
-		return new JSONObject(response.body()).getJSONArray("outcomes").getJSONObject(0).getString("status");
+		JSONObject outcome = new JSONObject(response.body()).getJSONArray("outcomes").getJSONObject(0);
+		return outcome.getString("status") + (outcome.has("reason") ? " " + outcome.getString("reason") : "");
 	}
 
 	private static long used(String origin, String token) throws Exception {

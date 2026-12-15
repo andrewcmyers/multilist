@@ -61,7 +61,7 @@ final class MySqlPublicationStore implements PublicationStore {
 			for (String check : List.of("SELECT store_id, last_stamp FROM store_state LIMIT 0",
 					"SELECT stamp FROM store_stamps LIMIT 0", "SELECT owner_id, stamp FROM store_links LIMIT 0",
 					"SELECT owner_id, size_bytes FROM store_items LIMIT 0", "SELECT " + USER_COLUMNS + " FROM account_users LIMIT 0",
-					"SELECT email FROM account_signups LIMIT 0", "SELECT token_hash FROM account_sessions LIMIT 0")) {
+					"SELECT email FROM account_signups LIMIT 0", "SELECT reason FROM store_receipts LIMIT 0", "SELECT token_hash FROM account_sessions LIMIT 0")) {
 				try (PreparedStatement statement = connection.prepareStatement(check)) {
 					statement.executeQuery().close();
 				}
@@ -416,9 +416,10 @@ final class MySqlPublicationStore implements PublicationStore {
 		@Override
 		public Map<String, Receipt> receipts(Collection<String> opIds) throws SQLException {
 			Map<String, Receipt> found = new HashMap<>();
-			for (Receipt receipt : select("SELECT op_id, submitted_root, outcome, action_json, effects_json "
+			for (Receipt receipt : select("SELECT op_id, submitted_root, outcome, reason, action_json, effects_json "
 					+ "FROM store_receipts WHERE op_id IN ", "", opIds,
-					r -> new Receipt(r.getString(1), r.getString(2), r.getString(3), r.getString(4), r.getString(5)))) {
+					r -> new Receipt(r.getString(1), r.getString(2), r.getString(3), r.getString(4), r.getString(5),
+							r.getString(6)))) {
 				found.put(receipt.opId(), receipt);
 			}
 			return found;
@@ -486,10 +487,11 @@ final class MySqlPublicationStore implements PublicationStore {
 
 			List<Object[]> receipts = new ArrayList<>();
 			for (Receipt receipt : changes.receipts) {
-				receipts.add(new Object[] {receipt.opId(), receipt.root(), receipt.status(), receipt.operation(), receipt.effects()});
+				receipts.add(new Object[] {receipt.opId(), receipt.root(), receipt.status(), receipt.reason(),
+						receipt.operation(), receipt.effects()});
 			}
-			batch("INSERT INTO store_receipts (op_id, submitted_root, outcome, action_json, effects_json) "
-					+ "VALUES (?, ?, ?, ?, ?)", receipts);
+			batch("INSERT INTO store_receipts (op_id, submitted_root, outcome, reason, action_json, effects_json) "
+					+ "VALUES (?, ?, ?, ?, ?, ?)", receipts);
 			wroteReceipts |= !receipts.isEmpty();
 		}
 

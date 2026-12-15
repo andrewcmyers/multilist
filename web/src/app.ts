@@ -394,7 +394,9 @@ async function sync(manual: boolean): Promise<void> {
     const result = run.finish(manual);
     persist();
     if (result.changed || manual) render();
-    if (result.warning) warn(result.warning);
+    // Offer to sign in only when the user asked for the sync, not in the middle of something else.
+    if (result.signIn && manual) void signIn(location.origin, result.warning);
+    else if (result.warning) warn(result.warning);
     if (result.notice) notify(result.notice);
   } finally {
     syncing = false;

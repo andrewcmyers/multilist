@@ -60,8 +60,8 @@ final class StoreRows {
 	/** That the entry point root could see the retired item. */
 	record VisibilityRow(String item, String root) {}
 
-	/** The outcome of an operation, submitted through the entry point root. */
-	record Receipt(String opId, String root, String status, String operation, String effects) {}
+	/** The outcome of an operation, submitted through the entry point root, with the reason if it was forbidden. */
+	record Receipt(String opId, String root, String status, String reason, String operation, String effects) {}
 
 	/** Every row that one transaction inserts, updates, or deletes. */
 	static final class Changes {
