@@ -242,7 +242,7 @@ try {
     name.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   })()`);
   await a.until('document.getElementById("new-name").value === ""', 'adding Bread');
-  assert.equal(await a.eval('document.querySelector("#rows .row:last-child .badge")?.textContent'), 'one-shot');
+  assert.ok(await a.eval('document.querySelector("#rows .row:last-child .name").classList.contains("one-shot")'), 'Bread is marked one-shot');
   assert.equal(await a.eval('document.getElementById("new-name").placeholder'), 'New item');
   // Tapping a name does what its check box does: it completes an item with nothing incomplete under it.
   await a.clickRow('Milk', '.name');

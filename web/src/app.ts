@@ -474,7 +474,8 @@ function drawRow(row: Row): HTMLLIElement {
   const check = document.createElement('input');
   check.type = 'checkbox';
   check.checked = row.completed;
-  check.setAttribute('aria-label', row.hasIncompleteKids ? `Open ${row.name}` : `Complete ${row.name}`);
+  check.setAttribute('aria-label', (row.hasIncompleteKids ? `Open ${row.name}` : `Complete ${row.name}`)
+    + (row.oneShot ? ', removed when complete' : ''));
   check.addEventListener('click', (event) => {
     event.preventDefault();
     void perform(() => app.tap(row.id));
@@ -506,14 +507,10 @@ function drawRow(row: Row): HTMLLIElement {
     queueMicrotask(() => { input.focus(); input.select(); });
   } else {
     // As on the phone, the name acts like the check box; the arrow opens the item.
-    item.append(button(row.name, () => { void perform(() => app.tap(row.id)); }, 'name'));
-  }
-  if (row.oneShot) {
-    const badge = document.createElement('span');
-    badge.className = 'badge';
-    badge.textContent = 'one-shot';
-    badge.title = 'Removed when complete';
-    item.append(badge);
+    // A one-shot item, removed when complete, has a small raised ① after its name (style.css).
+    const name = button(row.name, () => { void perform(() => app.tap(row.id)); }, row.oneShot ? 'name one-shot' : 'name');
+    if (row.oneShot) name.title = 'One-shot: removed when complete';
+    item.append(name);
   }
   if (rowMenu === row.id) {
     const actions = document.createElement('span');

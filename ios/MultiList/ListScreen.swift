@@ -138,7 +138,8 @@ private struct RowView: View {
                     .foregroundStyle(row.completed ? Color.secondary : Color("Incomplete"))
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel(row.hasIncompleteKids ? "Open \(row.name)" : row.completed ? "Reopen \(row.name)" : "Complete \(row.name)")
+            .accessibilityLabel((row.hasIncompleteKids ? "Open \(row.name)" : row.completed ? "Reopen \(row.name)" : "Complete \(row.name)")
+                + (row.oneShot ? ", removed when complete" : ""))
 
             if store.editing == row.id {
                 TextField("Name", text: $store.nameDraft)
@@ -151,20 +152,10 @@ private struct RowView: View {
                 // As in the original app, the name acts like the check box; the arrow opens the item.
                 Button { store.tap(row) } label: {
                     HStack {
-                        Text(row.name)
-                            .strikethrough(row.completed)
+                        nameText
                             .foregroundStyle(row.completed ? .secondary : .primary)
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 4)
-                        if row.oneShot {
-                            Text("one-shot")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .overlay(Capsule().stroke(.secondary.opacity(0.5)))
-                                .accessibilityLabel("Removed when complete")
-                        }
                     }
                     .contentShape(Rectangle())
                 }
@@ -201,6 +192,19 @@ private struct RowView: View {
             }
             Button(role: .destructive) { store.remove(row) } label: { Label("Remove", systemImage: "trash") }
         }
+    }
+}
+
+extension RowView {
+    /// The name, struck out when complete, and for a one-shot item, which is removed when
+    /// complete, a small raised ①, like the +1 that adds one.
+    fileprivate var nameText: Text {
+        let name = Text(row.name).strikethrough(row.completed)
+        guard row.oneShot else { return name }
+        return name + Text(" ") + Text(Image(systemName: "1.circle"))
+            .font(.caption2)
+            .baselineOffset(7)
+            .foregroundColor(.secondary)
     }
 }
 
