@@ -13,7 +13,6 @@ import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
-import android.graphics.Paint;
 import android.graphics.Insets;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
@@ -24,6 +23,12 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.Editable;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StrikethroughSpan;
+import android.text.style.SuperscriptSpan;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.util.AtomicFile;
@@ -1355,12 +1360,13 @@ public class MainActivity extends Activity {
 
 		} else {
 			cb = new CheckBox(this);
-			cb.setText(k.name());
+			// The box's label is the name, which showCompletion draws.
+			cb.setTag(k);
 			add(checkbox_area, cb);
 		}
 		// A ticked box means the item is complete, as in the web app.
 		cb.setChecked(k.isComplete());
-		showCompletion(cb, k.isComplete());
+		showCompletion(cb, k);
 
 		ViewGroup buttons = new LinearLayout(this);
 
@@ -1481,7 +1487,7 @@ public class MainActivity extends Activity {
 					finishEditing(viewedItem);
 					setup();
 				} else {
-					showCompletion(cb, k.isComplete());
+					showCompletion(cb, k);
 				}
 			}
 		});
@@ -1500,16 +1506,30 @@ public class MainActivity extends Activity {
 	 * Show a completed item quietly, as the web app does: a gray box and gray, struck-out text.
 	 * An incomplete item's box is in the arrows' cyan, so that what is left to do stands out.
 	 */
-	private void showCompletion(CheckBox cb, boolean complete) {
+	private void showCompletion(CheckBox cb, Item k) {
+		boolean complete = k.isComplete();
 		if (normalTextColor == null) normalTextColor = cb.getTextColors();
 		cb.setButtonTintList(ColorStateList.valueOf(complete ? completedColor : ikArrowColor));
-		if (complete) {
-			cb.setTextColor(completedColor);
-			cb.setPaintFlags(cb.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
+		cb.setTextColor(complete ? ColorStateList.valueOf(completedColor) : normalTextColor);
+		// A box whose name is being edited has no label.
+		if (cb.getTag() != k) return;
+		SpannableStringBuilder label = new SpannableStringBuilder(k.name());
+		if (complete) label.setSpan(new StrikethroughSpan(), 0, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+		if (k.removeWhenComplete()) {
+			// A one-shot item, removed when complete, has a small raised circled 1 after its name,
+			// like the +1 that adds one, as in the web and iPhone apps. Only the name is struck out.
+			label.append(' ');
+			int start = label.length();
+			label.append('\u2460');
+			int end = label.length();
+			label.setSpan(new SuperscriptSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+			label.setSpan(new RelativeSizeSpan(0.8f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+			label.setSpan(new ForegroundColorSpan(completedColor), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+			cb.setContentDescription(k.name() + ", removed when complete");
 		} else {
-			cb.setTextColor(normalTextColor);
-			cb.setPaintFlags(cb.getPaintFlags() & ~Paint.STRIKE_THRU_TEXT_FLAG);
+			cb.setContentDescription(null);
 		}
+		cb.setText(label);
 	}
 
 	void navigateDownTo(Item k) {
