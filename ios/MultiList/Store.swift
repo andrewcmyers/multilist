@@ -399,7 +399,7 @@ final class Store {
      */
     func signIn(_ origin: String, reason: String? = nil, email: String? = nil) async -> Bool {
         let known = email ?? sessions.email(origin) ?? ""
-        guard let answer = await ask("Sign in", "\(reason ?? "Sign in to share lists and add to them.") (\(origin))", fields: [
+        guard let answer = await ask("Sign in", reason ?? "Sign in to share lists and add to them.", fields: [
             Field(name: "email", label: "Email address", value: known, kind: .email),
             Field(name: "password", label: "Password", kind: .password),
         ], choices: [

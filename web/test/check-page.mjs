@@ -381,7 +381,16 @@ try {
 
   // The browser reports the refusals of the short password, wrong code, and wrong password above.
   const refused = /status of 40[013] .*\/multilist\/account\/(signup|verify|signin)$/;
-  for (const page of [a, b, c]) {
+  // An iPhone cannot install the Android app, so the menu does not offer it there. This page
+  // comes last: opening it puts the other pages in the background, where they do not sync.
+  const iphone = await browser.page('iPhone');
+  await iphone.send('Emulation.setUserAgentOverride', {
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+  });
+  await iphone.open(`${origin}/multilist/app/`);
+  await sleep(500);
+  assert.ok(await iphone.eval('document.querySelector("a[data-android-app]").hidden'), 'An iPhone is not offered the Android app');
+  for (const page of [a, b, c, iphone]) {
     assert.deepEqual(page.errors.filter((error) => !refused.test(error)), [], `${page.name} reported errors`);
   }
   const shots = process.env.MULTILIST_SCREENSHOTS;

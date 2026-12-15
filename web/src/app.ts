@@ -718,8 +718,14 @@ async function command(name: string): Promise<void> {
   }
 }
 
-/** Show the menu's link to the Android app if this server offers one. */
+/** Whether the page is on an iPhone or iPad, which cannot install Android apps. An iPad presents itself as a Mac with a touch screen. */
+function onAppleMobile(): boolean {
+  return /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+}
+
+/** Show the menu's link to the Android app if this server offers one, except on an iPhone or iPad. */
 async function offerAndroidApp(): Promise<void> {
+  if (onAppleMobile()) return;
   try {
     const response = await fetch('MultiList.apk', { method: 'HEAD', cache: 'no-store' });
     if (!response.ok) return;
