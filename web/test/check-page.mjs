@@ -275,7 +275,7 @@ try {
 
   // Share Groceries, and read its link. Sharing needs an account, which A creates on the way.
   await a.command('publish');
-  assert.equal(await a.eval('document.querySelector(\'#dialog-fields input[name="server"]\').value'), origin);
+  assert.equal(await a.eval('document.querySelectorAll("#dialog-fields input").length'), 0, 'Sharing asks for no server');
   await a.answer('Share');
   await a.until('document.getElementById("dialog-title").textContent === "Sign in"', 'the sign-in prompt');
   await a.answer('Create an account', { email: 'a@example.com' });

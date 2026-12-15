@@ -371,28 +371,43 @@ public class MainActivity extends Activity {
 			warn("Open the list you want to share.");
 			return;
 		}
+		String home = model.sharing().home();
+		AlertDialog.Builder confirm = new AlertDialog.Builder(this).setTitle("Share list")
+				.setMessage("Anyone with the link can see and change this list.")
+				.setNegativeButton(android.R.string.cancel, null);
+		if (home != null) {
+			// Lists from this device are already shared on one server, the only one it may use.
+			confirm.setPositiveButton("Share", (dialog, button) -> sharePrivateItem(item, home)).show();
+			return;
+		}
 		EditText address = sharingField("Server address", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
 		SharedPreferences preferences = getPreferences(MODE_PRIVATE);
-		String home = model.sharing().home();
-		address.setText(home != null ? home : preferences.getString(LAST_PUBLISH_SERVER_KEY, ""));
+		address.setText(preferences.getString(LAST_PUBLISH_SERVER_KEY, ""));
 		address.setSelection(address.length());
-		new AlertDialog.Builder(this).setTitle("Share list")
-				.setMessage("Anyone with the link can see and change this list.")
-				.setView(address).setNegativeButton(android.R.string.cancel, null)
-				.setPositiveButton("Share", (dialog, button) -> {
-					try {
-						String site = SharingClient.origin(address.getText().toString());
-						preferences.edit().putString(LAST_PUBLISH_SERVER_KEY, site).apply();
-						model.sharing().checkServer(site);
-						if (sessionToken(site) == null) {
-							requestSignIn(site, "Sign in to share this list.", () -> publishPrivateItem(item, site));
-						} else {
-							publishPrivateItem(item, site);
-						}
-					} catch (IOException | Warning e) {
-						warn(e.getMessage());
-					}
-				}).show();
+		confirm.setView(address).setPositiveButton("Share", (dialog, button) -> {
+			try {
+				String site = SharingClient.origin(address.getText().toString());
+				preferences.edit().putString(LAST_PUBLISH_SERVER_KEY, site).apply();
+				sharePrivateItem(item, site);
+			} catch (IOException e) {
+				warn(e.getMessage());
+			}
+		}).show();
+	}
+
+	/** Publish the private item on the server at site, signing in there first if need be. */
+	private void sharePrivateItem(Item item, String site) {
+		try {
+			model.sharing().checkServer(site);
+		} catch (Warning e) {
+			warn(e.getMessage());
+			return;
+		}
+		if (sessionToken(site) == null) {
+			requestSignIn(site, "Sign in to share this list.", () -> publishPrivateItem(item, site));
+		} else {
+			publishPrivateItem(item, site);
+		}
 	}
 
 	/** Publish the private item on the server at site, in this device's session there. */

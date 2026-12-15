@@ -9,7 +9,6 @@ import {
 const STATE = 'multilist.state';
 const UNREADABLE = 'multilist.state.unreadable';
 const SESSION_PREFIX = 'multilist.session:';
-const LAST_SERVER = 'multilist.lastServer';
 const LOCATION = 'multilist.location';
 
 function element<T extends HTMLElement>(id: string): T {
@@ -591,21 +590,18 @@ async function publish(): Promise<void> {
     await showLink(existing, 'This list is already shared.');
     return;
   }
-  const server = app.publishingServer(localStorage.getItem(LAST_SERVER) ?? location.origin);
-  const answer = await ask('Share list', 'Anyone with the link can see and change this list.', [
-    { name: 'server', label: 'Server', value: server, type: 'url' },
-  ], [{ value: 'publish', label: 'Share', primary: true }]);
+  // This page can reach only the server it came from, so there is no server to choose.
+  const server = app.publishingServer(location.origin);
+  const answer = await ask('Share list', 'Anyone with the link can see and change this list.', [],
+    [{ value: 'publish', label: 'Share', primary: true }]);
   if (!answer) return;
-  let started = app.publish(answer.values.server.trim());
+  let started = app.publish(server);
   const origin = started.outcome.signInOrigin;
   if (started.outcome.signInRequired && origin) {
     if (!(await signIn(origin, 'Sign in to share this list.'))) return;
-    started = app.publish(answer.values.server.trim());
+    started = app.publish(server);
   }
-  if (await complete(started)) {
-    localStorage.setItem(LAST_SERVER, answer.values.server.trim());
-    if (started.link) await showLink(started.link, 'The list is shared.');
-  }
+  if (await complete(started) && started.link) await showLink(started.link, 'The list is shared.');
 }
 
 async function showLink(link: string, message: string): Promise<void> {
