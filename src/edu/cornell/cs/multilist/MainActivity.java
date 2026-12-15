@@ -11,7 +11,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Insets;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
@@ -126,7 +128,9 @@ public class MainActivity extends Activity {
 
 	static final int selectedColor = Color.argb(255, 155, 147, 100),
 			scrollerColor = Color.argb(255, 32, 32, 40),
-			ikArrowColor = Color.argb(255, 32, 200, 255);
+			ikArrowColor = Color.argb(255, 32, 200, 255),
+			/** Completed items, in the web app's muted gray for dark themes. */
+			completedColor = Color.argb(255, 156, 163, 175);
 
 	int md5(byte[] b) {
 		MessageDigest md = null;
@@ -1204,6 +1208,7 @@ public class MainActivity extends Activity {
 		}
 		// A ticked box means the item is complete, as in the web app.
 		cb.setChecked(k.isComplete());
+		showCompletion(cb, k.isComplete());
 
 		ViewGroup buttons = new LinearLayout(this);
 
@@ -1323,6 +1328,8 @@ public class MainActivity extends Activity {
 				if (removed || !pos.showCompleted()) {
 					finishEditing(viewedItem);
 					setup();
+				} else {
+					showCompletion(cb, k.isComplete());
 				}
 			}
 		});
@@ -1334,6 +1341,22 @@ public class MainActivity extends Activity {
 		});
 	}
 	
+	/** The theme's ordinary text color for a check box, read from the first one shown. */
+	private ColorStateList normalTextColor;
+
+	/** Show a completed item quietly, as the web app does: a gray box and gray, struck-out text. */
+	private void showCompletion(CheckBox cb, boolean complete) {
+		if (normalTextColor == null) normalTextColor = cb.getTextColors();
+		cb.setButtonTintList(complete ? ColorStateList.valueOf(completedColor) : null);
+		if (complete) {
+			cb.setTextColor(completedColor);
+			cb.setPaintFlags(cb.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
+		} else {
+			cb.setTextColor(normalTextColor);
+			cb.setPaintFlags(cb.getPaintFlags() & ~Paint.STRIKE_THRU_TEXT_FLAG);
+		}
+	}
+
 	void navigateDownTo(Item k) {
 		finishEditing();
 		pos.moveDownTo(k);
