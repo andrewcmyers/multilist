@@ -59,9 +59,16 @@ public final class SharingServer {
 	/** The web app loads only its own files and talks only to this server. */
 	private static final String APP_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; "
 			+ "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
-	private static final int MAX_BODY = 512 * 1024;
-	private static final Limits STANDARD_LIMITS = new Limits(MAX_BODY, 500, 3000, 500, 10_000, 20_000, 60_000);
-	private static final Limits DEBUG_LIMITS = new Limits(2 * 1024 * 1024, 2000, 12_000, 2000, 40_000, 80_000, 240_000);
+	/** The largest sync request, which carries at most MAX_BATCH operations. */
+	private static final int MAX_SYNC_BODY = 512 * 1024;
+	/**
+	 * A list of 10,000 items takes about 4 MB as JSON. A published list must fit in
+	 * SharingProtocol.MAX_RESPONSE, which the clients read, so keep bytes well below it.
+	 */
+	private static final Limits STANDARD_LIMITS = new Limits(8 * 1024 * 1024, 10_000, 60_000, 500, 10_000,
+			1_000_000, 6_000_000);
+	private static final Limits DEBUG_LIMITS = new Limits(16 * 1024 * 1024, 20_000, 120_000, 2000, 40_000,
+			2_000_000, 12_000_000);
 	private static final int MAX_BATCH = 64;
 	private static final int MAX_OPERATIONS_PER_MINUTE = 240;
 	private final PublicationStore store;
@@ -172,7 +179,7 @@ public final class SharingServer {
 				} else if (path.length == 1 && method.equals("GET")) {
 					send(exchange, 200, transact(false, view -> fetch(view, id)));
 				} else if (path.length == 2 && path[1].equals("sync") && method.equals("POST")) {
-					JSONObject body = read(exchange, MAX_BODY);
+					JSONObject body = read(exchange, MAX_SYNC_BODY);
 					String cursor = body.has("cursor") ? Wire.id(body.getString("cursor")) : null;
 					if (body.length() != (cursor == null ? 1 : 2)) throw new RequestFailure(400);
 					JSONArray batch = body.getJSONArray("operations");

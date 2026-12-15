@@ -20,7 +20,7 @@
         "root": { "$ref": "./publish.schema.json#/$defs/uuid" },
         "items": {
           "type": "array",
-          "maxItems": 2000,
+          "maxItems": 20000,
           "items": { "$ref": "./publish.schema.json#/$defs/item" },
           "description": "Current item records that replace their cached records in full. Child links can refer to returned or cached records under this root."
         },

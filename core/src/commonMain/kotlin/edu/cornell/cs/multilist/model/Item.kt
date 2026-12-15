@@ -53,7 +53,6 @@ class Item : Iterable<Item>, JavaSerializable {
 
     /** Make a new item named [name] as the last child of [parent]. */
     constructor(name: String, parent: Item) {
-        debugAssert { parent.invariant() }
         this.name = name
         parent.addKid(this)
         debugAssert { invariant() }
@@ -62,17 +61,22 @@ class Item : Iterable<Item>, JavaSerializable {
     /** A recoverable problem with a requested change, with a message for the user. */
     open class Warning(msg: String) : Exception(msg)
 
+    /**
+     * Return whether the link between this item and [k] is consistent: [k] is a child exactly when
+     * this item is its parent, and the ordering lists as many children as there are. A cheap part of
+     * [invariant], checked after each change to one link, so that large lists stay fast to build.
+     */
+    private fun linkInvariant(k: Item): Boolean =
+        kids.size == kid_ordering.size && kids.contains(k) == k.parents.contains(this)
+
     /** Return whether this item satisfies the class invariant. */
     fun invariant(): Boolean {
         if (quantity < 1) return false
         for (p in parents) if (!p.hasKid(this)) return false
         if (kids.size != kid_ordering.size) return false
-        for (k in kids) {
-            if (!k.hasParent(this)) return false
-            if (!kid_ordering.contains(k)) return false
-        }
-        for (k in kid_ordering) if (!kids.contains(k)) return false
-        return true
+        for (k in kids) if (!k.hasParent(this)) return false
+        // The ordering lists each child once: as a set, it equals kids.
+        return HashSet(kid_ordering) == kids
     }
 
     /** Return an independent copy of this item and its descendants, preserving child order and shared descendants. */
@@ -249,7 +253,6 @@ class Item : Iterable<Item>, JavaSerializable {
 
     /** Attach [k] as the last child with the link ID [existingLinkId], or a new one if null. Return whether it was added. */
     private fun addKid(k: Item, existingLinkId: String?): Boolean {
-        debugAssert { invariant() }
         val result = kids.add(k)
         if (result) {
             kid_ordering.add(k)
@@ -262,7 +265,7 @@ class Item : Iterable<Item>, JavaSerializable {
         }
         k.parents.add(this)
         if (result) invalidateAncestors(newItems())
-        debugAssert { invariant() }
+        debugAssert { linkInvariant(k) }
         return result
     }
 
@@ -285,7 +288,7 @@ class Item : Iterable<Item>, JavaSerializable {
      */
     @Throws(Warning::class)
     fun removeKid(k: Item): Boolean {
-        debugAssert { invariant() }
+        debugAssert { linkInvariant(k) }
         checkRemoveKid(k)
         return detachKid(k)
     }
@@ -305,7 +308,7 @@ class Item : Iterable<Item>, JavaSerializable {
         linkIds?.remove(k.id())
         additionalLinkIds?.remove(k.id())
         invalidateAncestors(newItems())
-        debugAssert { invariant() }
+        debugAssert { linkInvariant(k) }
         return result
     }
 

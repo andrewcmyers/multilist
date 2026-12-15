@@ -40,8 +40,8 @@ object SharingProtocol {
     /** The path under which a server's checklists are published. */
     const val ROOT_PATH = "/multilist/"
 
-    /** The largest successful response body a client reads, in bytes. */
-    const val MAX_RESPONSE = 4 * 1024 * 1024
+    /** The largest successful response body a client reads, in bytes: above a server's largest list. */
+    const val MAX_RESPONSE = 32 * 1024 * 1024
 
     /** The largest error response body a client reads, in bytes. */
     const val MAX_ERROR_RESPONSE = 2048

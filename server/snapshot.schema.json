@@ -12,7 +12,7 @@
     },
     "items": {
       "type": "array",
-      "maxItems": 2000,
+      "maxItems": 20000,
       "items": { "$ref": "./publish.schema.json#/$defs/item" },
       "description": "All items reachable from a live root. Child links refer to other records in this array."
     },

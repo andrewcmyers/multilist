@@ -85,8 +85,9 @@ uses the same checklist data. Add `--local-debug` before a configuration file,
 as in `./server/run.sh --local-debug server.properties`, to debug with that
 file's storage, such as MySQL. Its sharing key is then ignored, so never
 use debug mode on a server that others can reach.
-Debug mode accepts checklists of up to 2,000 items, 12,000 links, and
-2 MiB, counting everything a checklist contains. If a limit is exceeded, the server window shows which
+A normal server accepts lists of up to 10,000 items, 60,000 links, and 8 MiB,
+counting everything a list contains, and up to 1,000,000 items in all. Debug
+mode doubles these limits. If a limit is exceeded, the server window shows which
 one. Use the normal launcher for access through an HTTPS reverse proxy.
 
 For an Android emulator on the same Mac, use `http://10.0.2.2:8765`. A

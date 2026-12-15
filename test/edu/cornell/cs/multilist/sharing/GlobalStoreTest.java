@@ -31,6 +31,7 @@ final class GlobalStoreTest {
 		completeThroughAnotherLink(origin, key);
 		retireAOneShotWithAChildElsewhere(origin, key);
 		linkNewItemsUnderStoredOnes(origin, key);
+		shareTheLargestList(origin, key);
 		System.out.println("Checklists shared items through the global store.");
 	}
 
@@ -157,6 +158,37 @@ final class GlobalStoreTest {
 		Snapshot stored = SharingClient.fetch(publication.link);
 		assert stored.items.get(shared.id()).name().equals("Shared") : "The server keeps its copy of a stored item.";
 		assert stored.items.containsKey(added) : "The new item is linked under the stored item.";
+	}
+
+	/** A list grows to 10,000 items, the regular server's limit, through publishing and syncing, and no further. */
+	private static void shareTheLargestList(String origin, String key) throws Exception {
+		Workspace author = Workspace.Companion.load(null, new Keys());
+		author.newItem(false, "Library");
+		author.open(child(author, "Library"));
+		for (int i = 1; i < 9_999; i++) author.newItem(false, String.format("Book number %05d", i));
+		long start = System.nanoTime();
+		Workspace.Publish publication = author.publish(origin, key);
+		int sent = publication.request.body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+		assert sent < SharingProtocol.MAX_RESPONSE / 4 : sent;
+		finish(publication);
+		Workspace reader = Workspace.Companion.load(null, new Keys());
+		finish(reader.attach(publication.link));
+		assert reader.getPosition().current().numKids() == 9_998;
+		reader.saveStorageKey(key);
+		reader.newItem(false, "One more");
+		sync(reader);
+		sync(author);
+		assert child(author, "One more") != null;
+		reader.newItem(false, "Too many");
+		SyncRun refused = reader.startSync(true, 0);
+		for (HttpRequest request = refused.next(); request != null; request = refused.next()) {
+			SharingClient.Response response = SharingClient.send(request);
+			refused.receive(response.status, response.body);
+		}
+		assert reader.finishSync(refused).warning(true).startsWith("Some shared edits were rejected");
+		for (Item item : reader.getPosition().current()) assert !item.name().equals("Too many");
+		System.out.printf("A list of 10,000 items (%,d bytes) was shared, opened, and synced in %.1f s.%n",
+				sent, (System.nanoTime() - start) / 1e9);
 	}
 
 	private static JSONObject record(String id, String name, JSONArray children) {
