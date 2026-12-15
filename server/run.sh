@@ -57,7 +57,7 @@ connect_phone() {
                     awk -v endpoint="$endpoint" '$2 == endpoint && $3 == endpoint { found = 1 } END { exit !found }'; then
                 linked_serial=$serial
                 notice=""
-                printf 'Phone connected. Use http://127.0.0.1:%s in MultiLists.\n' "$port"
+                printf 'Phone connected. Use http://127.0.0.1:%s in MultiList.\n' "$port"
             elif [[ "$notice" != "$serial" ]]; then
                 notice=$serial
                 printf 'Waiting for USB forwarding. Unlock the phone and approve USB debugging if prompted.\n'
@@ -157,7 +157,7 @@ if $local_setup; then
         if ! $local_debug; then property publishing.key.file "$publishing_key"; fi
         # Offer the newest Android app built in this checkout, if any, from the web app's menu.
         newest_apk=""
-        for apk in "$repo"/build/MultiLists-*.apk; do
+        for apk in "$repo"/build/MultiList-*.apk; do
             if [[ -f "$apk" && ( -z "$newest_apk" || "$apk" -nt "$newest_apk" ) ]]; then newest_apk=$apk; fi
         done
         if [[ -n "$newest_apk" ]]; then property android.apk.file "$newest_apk"; fi

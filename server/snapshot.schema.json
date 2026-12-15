@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "MultiLists server snapshot",
+  "title": "MultiList server snapshot",
   "description": "Successful GET or PUT response at /multilist/{root}, or the snapshot field of a sync response. A live snapshot contains the current published graph and item versions. A tombstoned root has removed set to true and an empty items array.",
   "type": "object",
   "required": ["root", "items"],

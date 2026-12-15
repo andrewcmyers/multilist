@@ -180,7 +180,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 					.timeout(Duration.ofSeconds(5));
 			HttpResponse<String> get = client.send(request.GET().build(), HttpResponse.BodyHandlers.ofString());
 			assert get.statusCode() == 200;
-			assert get.body().equals("MultiLists sharing server is running.\n");
+			assert get.body().equals("MultiList sharing server is running.\n");
 			assert get.headers().firstValue("Content-Type").orElse("").startsWith("text/plain");
 			HttpResponse<String> head = client.send(request.method("HEAD", HttpRequest.BodyPublishers.noBody()).build(),
 					HttpResponse.BodyHandlers.ofString());
@@ -214,7 +214,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 					.timeout(Duration.ofSeconds(5)).build(), HttpResponse.BodyHandlers.discarding());
 			assert missing.statusCode() == 404 : path;
 		}
-		HttpResponse<String> apk = client.send(HttpRequest.newBuilder(URI.create(origin + "/multilist/app/MultiLists.apk"))
+		HttpResponse<String> apk = client.send(HttpRequest.newBuilder(URI.create(origin + "/multilist/app/MultiList.apk"))
 				.timeout(Duration.ofSeconds(5)).build(), HttpResponse.BodyHandlers.ofString());
 		assert apk.statusCode() == 200 && apk.body().equals(ANDROID_APP);
 		assert apk.headers().firstValue("Content-Type").orElse("").equals("application/vnd.android.package-archive");
@@ -393,7 +393,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 		Path dir = Files.createTempDirectory("multilist-server");
 		Path keyFile = dir.resolve("publishing-key");
 		ServerConfig.writeSecret(keyFile, key);
-		Path apk = dir.resolve("MultiLists.apk");
+		Path apk = dir.resolve("MultiList.apk");
 		Files.writeString(apk, ANDROID_APP);
 		ServerConfig config = (mysql ? mysqlConfig : ServerConfig.empty())
 				.with("port", "0").with("publishing.key.file", keyFile.toString())

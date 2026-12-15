@@ -392,9 +392,9 @@ class Workspace(model: Model, private val keys: KeyStore) {
             return if (StorageJson.isModel(json)) Model(StorageJson.model(json).root.copyChecklistForImport())
             else StorageJson.checklist(json).copyChecklistForImport()
         } catch (e: JsonFormatException) {
-            throw Item.Warning("This is not a MultiLists file. " + (e.message ?: ""))
+            throw Item.Warning("This is not a MultiList file. " + (e.message ?: ""))
         } catch (e: kotlinx.serialization.SerializationException) {
-            throw Item.Warning("This is not a MultiLists file.")
+            throw Item.Warning("This is not a MultiList file.")
         }
     }
 

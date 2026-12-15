@@ -164,7 +164,7 @@ class ImportResult internal constructor(val outcome: Outcome, val file: ImportFi
 class ExportFile internal constructor(val name: String, val text: String)
 
 /**
- * The MultiLists app for a web page. It starts from [saved], the text of [save] from an earlier
+ * The MultiList app for a web page. It starts from [saved], the text of [save] from an earlier
  * visit, or with no checklists if [saved] is null. [getKey] and [setKey] read and save the
  * publishing keys on this device by server origin. The page shows [view] and calls the actions,
  * which name items by ID; it should save the state after each action that succeeds. Throws an

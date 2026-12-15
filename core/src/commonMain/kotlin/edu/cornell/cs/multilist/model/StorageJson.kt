@@ -69,7 +69,7 @@ object StorageJson {
     private fun checkHeader(json: JsonObject) {
         val format = json["format"]
         if (format !is JsonPrimitive || !format.isString || format.content != FORMAT) {
-            throw JsonFormatException("Not a MultiLists document.")
+            throw JsonFormatException("Not a MultiList document.")
         }
         val version = json.long("version")
         if (version > VERSION) throw JsonFormatException("This document uses a newer format, version $version.")

@@ -1,4 +1,4 @@
-// The MultiLists web page. The core (multilist-core) does everything that the Android app does;
+// The MultiList web page. The core (multilist-core) does everything that the Android app does;
 // this page draws its views, turns input into its actions, keeps its state in this browser, and
 // sends the HTTP requests it asks for.
 
@@ -28,7 +28,7 @@ function load(): MultiListApp {
     return new MultiListApp(saved, keys.get, keys.set);
   } catch (error) {
     if (saved != null) localStorage.setItem(UNREADABLE, saved);
-    queueMicrotask(() => warn(`${messageOf(error)} They were set aside, and MultiLists started empty.`));
+    queueMicrotask(() => warn(`${messageOf(error)} They were set aside, and MultiList started empty.`));
     return new MultiListApp(null, keys.get, keys.set);
   }
 }
@@ -389,9 +389,9 @@ function drawRow(row: Row): HTMLLIElement {
 function render(): void {
   const view: View = app.view();
   const title = element('title');
-  title.textContent = view.isRoot ? 'MultiLists' : view.title;
+  title.textContent = view.isRoot ? 'MultiList' : view.title;
   title.classList.toggle('selected', view.selected);
-  document.title = view.isRoot ? 'MultiLists' : `${view.title} – MultiLists`;
+  document.title = view.isRoot ? 'MultiList' : `${view.title} – MultiList`;
   element<HTMLButtonElement>('up').disabled = view.isRoot;
   element('show-completed').textContent = view.showCompleted ? 'Hide completed' : 'Show completed';
   for (const item of document.querySelectorAll<HTMLElement>('[data-sort]')) {
@@ -574,7 +574,7 @@ async function command(name: string): Promise<void> {
 /** Show the menu's link to the Android app if this server offers one. */
 async function offerAndroidApp(): Promise<void> {
   try {
-    const response = await fetch('MultiLists.apk', { method: 'HEAD', cache: 'no-store' });
+    const response = await fetch('MultiList.apk', { method: 'HEAD', cache: 'no-store' });
     if (!response.ok) return;
   } catch {
     return;

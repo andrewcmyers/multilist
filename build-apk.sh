@@ -43,7 +43,7 @@ android_jar="$sdk_dir/platforms/$platform/android.jar"
 signing_dir=${MULTILIST_SIGNING_DIR:-"$HOME/.android/multilist-local-signing"}
 keystore="$signing_dir/multilist-local.p12"
 password_file="$signing_dir/password"
-output_path="build/MultiLists-$version_name-$version_code.apk"
+output_path="build/MultiList-$version_name-$version_code.apk"
 
 for command in javac jar zip; do
     command -v "$command" >/dev/null || fail "$command is required on PATH."

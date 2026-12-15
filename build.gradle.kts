@@ -33,7 +33,7 @@ val apk by tasks.registering(Exec::class) {
     inputs.files("AndroidManifest.xml", "project.properties", "build-apk.sh")
     inputs.dir(project(":core").layout.buildDirectory.dir("android-libs"))
     inputs.property("version", "$versionCode $versionName")
-    outputs.file(layout.buildDirectory.file("MultiLists-$versionName-$versionCode.apk"))
+    outputs.file(layout.buildDirectory.file("MultiList-$versionName-$versionCode.apk"))
     commandLine("./build-apk.sh", "--core-built", versionCode, versionName)
 }
 

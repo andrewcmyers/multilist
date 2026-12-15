@@ -212,8 +212,8 @@ class Page {
 
 try {
   const config = join(scratch, 'server.properties');
-  writeFileSync(join(scratch, 'MultiLists.apk'), 'Not really an APK.');
-  writeFileSync(config, 'port=0\nstorage=memory\nandroid.apk.file=MultiLists.apk\n');
+  writeFileSync(join(scratch, 'MultiList.apk'), 'Not really an APK.');
+  writeFileSync(config, 'port=0\nstorage=memory\nandroid.apk.file=MultiList.apk\n');
   const port = await launch('java', ['-cp', join(libDir, '*'), 'edu.cornell.cs.multilist.server.SharingServer', config, '--local-debug'],
     /listening on \/127\.0\.0\.1:(\d+)/, 'The server');
   const origin = `http://127.0.0.1:${port}`;
@@ -224,7 +224,7 @@ try {
   // A keeps private checklists, which survive a reload.
   const a = await browser.page('Browser A');
   await a.open(`${origin}/multilist/app/`);
-  assert.equal(await a.title(), 'MultiLists');
+  assert.equal(await a.title(), 'MultiList');
   await a.add('Groceries');
   await a.add('Trip');
   await a.clickRow('Groceries');
@@ -247,7 +247,7 @@ try {
   assert.deepEqual(await a.rows(), [{ name: 'Milk', done: true }, { name: 'Bread', done: false }]);
   // The server offers the Android app, so the menu links to it.
   await a.until('!document.querySelector("a[data-android-app]").hidden', 'the Android app link');
-  assert.equal(await a.eval('document.querySelector("a[data-android-app]").href'), `${origin}/multilist/app/MultiLists.apk`);
+  assert.equal(await a.eval('document.querySelector("a[data-android-app]").href'), `${origin}/multilist/app/MultiList.apk`);
   await a.click('#show-completed');
   assert.deepEqual(await a.rows(), [{ name: 'Bread', done: false }], 'Completed items are hidden');
   assert.equal(await a.eval('document.getElementById("show-completed").textContent'), 'Show completed');

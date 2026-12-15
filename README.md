@@ -37,17 +37,17 @@ This runs `build-apk.sh` with the version in `gradle.properties`:
 `multilist.versionCode`, Android's integer version code, and
 `multilist.versionName`, the displayed version name. Raise the version code
 for each build you will install over an earlier one. With version 1.3.0 and
-code 21, it writes `build/MultiLists-1.3.0-21.apk`. `./gradlew build` builds the
+code 21, it writes `build/MultiList-1.3.0-21.apk`. `./gradlew build` builds the
 app too, along with everything else, when the SDK and the signing files below
 are installed; elsewhere it skips the app with a warning. The script also runs
 on its own, as `./build-apk.sh` for the version in `gradle.properties` or
-`./build-apk.sh 10 1.0.9` for another. This build appears as
-**MultiLists** and uses the application ID `edu.cornell.cs.multilist.shared`.
-Android installs it alongside the existing MultiList app with separate
-checklist data. To copy checklists between them, export a `.mlist` file from
-MultiList and import it into MultiLists.
+`./build-apk.sh 10 1.0.9` for another. This build uses the application ID
+`edu.cornell.cs.multilist.shared`, so Android installs it alongside the
+original MultiList app from the Play Store, with separate checklist data. Both
+appear as **MultiList**. To copy checklists from the original app, export a
+`.mlist` file from it and import that file into this one.
 
-MultiLists saves its checklists, and exports `.mlist` files, as JSON in the
+This version saves its checklists, and exports `.mlist` files, as JSON in the
 format that `core/.../model/Storage.kt` describes. It still imports `.mlist`
 files from earlier versions, which used Java serialization, and the first
 launch after an upgrade converts the saved checklists. The original MultiList
@@ -60,7 +60,7 @@ script reads them in place and Git ignores the generated `build/` directory.
 
 ## Try the single-server sharing prototype
 
-Install JDK 17 or newer. On a Mac, double-click **Start MultiLists
+Install JDK 17 or newer. On a Mac, double-click **Start MultiList
 Server.command** in Finder or run this command from the repository.
 
 ```sh
@@ -70,7 +70,7 @@ Server.command** in Finder or run this command from the repository.
 The launcher finds Android Platform-Tools and waits for one Android phone
 over USB. Enable USB debugging and approve the prompt on the phone. The
 launcher forwards the port and shows the address and sharing key to
-enter in MultiLists. Leave the terminal open while testing and press Ctrl+C
+enter in MultiList. Leave the terminal open while testing and press Ctrl+C
 to stop the server.
 
 The first run builds the server with Gradle, which downloads its pinned
@@ -78,7 +78,7 @@ dependencies, and creates a random sharing key. The key and checklist data stay 
 `~/Library/Application Support/MultiLists/sharing/` between runs. To retrieve
 the key from a separate command, use `./server/run.sh --print-sharing-key`.
 
-For local Mac or USB debugging, double-click **Start MultiLists Debug
+For local Mac or USB debugging, double-click **Start MultiList Debug
 Server.command** or run `./server/run.sh --local-debug`. The server then
 requires no sharing key, so leave the key field empty when sharing. It
 uses the same checklist data. Add `--local-debug` before a configuration file,
@@ -98,7 +98,7 @@ to the item and everything it contains, including checklists inside it that
 were shared separately.
 
 Open `/multilist/` in a browser to check that requests reach the sharing
-server. It replies with “MultiLists sharing server is running.”
+server. It replies with “MultiList sharing server is running.”
 
 On the first device, open a list and pick **Share
 list…**. Enter the server address and sharing key. On the second
@@ -178,7 +178,7 @@ uses its usual sharing key and Java dependency.
 
 ### Web app
 
-The sharing server also serves a web version of MultiLists at `/multilist/app/`,
+The sharing server also serves a web version of MultiList at `/multilist/app/`,
 for example `http://127.0.0.1:8765/multilist/app/` with the local server. It does what the
 Android app does, with the same core: private checklists, which stay in the
 browser's storage, plus sharing, opening shared lists, and syncing.
@@ -195,7 +195,7 @@ ProxyPassReverse /multilist/ http://127.0.0.1:8765/multilist/
 The web app's menu offers the Android app for download when the server's
 configuration names an APK file with `android.apk.file`. Build it with
 `./gradlew apk` and copy the file from `build/` to that path on the server,
-for example with `scp build/MultiLists-1.3.0-21.apk server:multilist-server/MultiLists.apk`.
+for example with `scp build/MultiList-1.3.0-21.apk server:multilist-server/MultiList.apk`.
 The server reads the file on each download, so a new copy is offered at once.
 Android asks before installing an app from a browser. The local server
 started by `run.sh` offers the newest APK in `build/`.

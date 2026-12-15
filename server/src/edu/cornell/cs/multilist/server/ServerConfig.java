@@ -60,7 +60,7 @@ public final class ServerConfig {
 	/** Write these settings to an owner-only file. */
 	public void write(Path file) throws IOException {
 		try (Writer writer = Files.newBufferedWriter(createOwnerOnly(file))) {
-			settings.store(writer, "MultiLists sharing server");
+			settings.store(writer, "MultiList sharing server");
 		}
 	}
 

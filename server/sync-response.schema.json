@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "MultiLists sync response",
+  "title": "MultiList sync response",
   "description": "Successful JSON response for POST /multilist/{root}/sync.",
   "type": "object",
   "required": ["cursor", "outcomes"],

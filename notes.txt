@@ -729,6 +729,32 @@ installation of them. I don't know how that works. But it would be cool if I
 could give people a URL that causes their phone to download the app and learn
 the correct host/port/key at once.
 
+Users
+-----
+
+Instead of a sharing key the app should just have users. Users can be identified by a UUID.
+User attributes:
+
+    - UUID
+    - email (which they use to log in and must validate)
+    - password
+    - publication limit (memory size). 0 = no publication rights.
+    - whether they are an administrator (for future use)
+
+    Items will need to keep track of which user created them, for space bookkeeping.
+
+    New users are created through the web app. Initial space allocation is low, perhaps
+    10K. Standard pattern: give an email address, respond to a challenge that is satisfied
+    by reading email from that address. We can put the challenge response on the page for
+    now until I have email set up.
+
+    The web app should remember email and password so you don't have to enter it again.
+
+    Both the web app and the phone app will need the ability to sign in using a password. The
+    sign-in UI can have a link to create a new user that redirects to the web app.
+
+    A CLI app for user management would also be helpful but can wait.
+
 # vim: textwidth=0 linebreak
 
 

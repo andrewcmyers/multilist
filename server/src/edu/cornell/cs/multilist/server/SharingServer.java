@@ -53,7 +53,7 @@ public final class SharingServer {
 	/** The web app, under ROOT_PATH so that one proxy rule serves everything. An item ID is never "app". */
 	private static final String APP_PATH = ROOT_PATH + "app/";
 	/** Where the web app's menu downloads the Android app, when android.apk.file is set. */
-	private static final String APK_PATH = APP_PATH + "MultiLists.apk";
+	private static final String APK_PATH = APP_PATH + "MultiList.apk";
 	/** The files of the web app, by path under APP_PATH, read from the resources once. */
 	private static final Map<String, byte[]> APP_FILES = new ConcurrentHashMap<>();
 	/** The web app loads only its own files and talks only to this server. */
@@ -219,7 +219,7 @@ public final class SharingServer {
 			exchange.sendResponseHeaders(405, -1);
 			return;
 		}
-		byte[] message = "MultiLists sharing server is running.\n".getBytes(StandardCharsets.UTF_8);
+		byte[] message = "MultiList sharing server is running.\n".getBytes(StandardCharsets.UTF_8);
 		exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
 		exchange.getResponseHeaders().set("Cache-Control", "no-store");
 		if (method.equals("HEAD")) {
@@ -259,7 +259,7 @@ public final class SharingServer {
 			}
 			long size = apk.size();
 			exchange.getResponseHeaders().set("Content-Type", "application/vnd.android.package-archive");
-			exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"MultiLists.apk\"");
+			exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"MultiList.apk\"");
 			exchange.getResponseHeaders().set("Cache-Control", "no-cache");
 			exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
 			if (method.equals("HEAD")) {

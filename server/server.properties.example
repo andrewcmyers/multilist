@@ -1,4 +1,4 @@
-# MultiLists sharing server configuration for ./server/run.sh CONFIG_FILE.
+# MultiList sharing server configuration for ./server/run.sh CONFIG_FILE.
 # Relative paths are resolved against the directory that contains this file.
 # Secrets are kept out of this file. Each *.file setting names a file that holds
 # one secret and is readable only by its owner (chmod 600).
@@ -11,7 +11,7 @@ publishing.key.file=publishing-key
 
 # Optional: the Android app's APK, which the web app's menu offers for download. Copy a new
 # build over it to update it; the server reads it on each download.
-#android.apk.file=MultiLists.apk
+#android.apk.file=MultiList.apk
 
 # Storage: file, memory, or mysql.
 storage=mysql

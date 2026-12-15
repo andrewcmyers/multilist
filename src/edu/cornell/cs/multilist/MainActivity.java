@@ -505,7 +505,7 @@ public class MainActivity extends Activity {
 	/** Place the share URL on the clipboard. */
 	private void copyShareLink(String link) {
 		ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-		clipboard.setPrimaryClip(ClipData.newPlainText("MultiLists link", link));
+		clipboard.setPrimaryClip(ClipData.newPlainText("MultiList link", link));
 		Toast.makeText(this, "List link copied.", Toast.LENGTH_SHORT).show();
 	}
 
