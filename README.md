@@ -1,6 +1,6 @@
 # multilist
-MultiList is a checklist/todo application for Android. It handles both one-time
-todo items and recurring checklists. MultiList is designed to support multiple
+MultiList is a checklist/todo application for multiple platforms. It handles both one-time
+todo items and recurring items. MultiList is designed to support multiple
 reusable checklists, such as shopping lists, recipes, and trip checklists.
 Importantly, these checklists are allowed to overlap. MultiList rolls together
 checklist items and lists as the same sort of thing, so any checklist item can
