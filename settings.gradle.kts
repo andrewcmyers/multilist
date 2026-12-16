@@ -20,6 +20,8 @@ include(":core")
 include(":server")
 // The web app, which the sharing server serves.
 include(":web")
+// The iPhone app, which Xcode builds; on a Mac with Xcode, `./gradlew build` checks that it compiles.
+include(":ios")
 // The plain-Java parts of the Android app that the JVM tests use.
 include(":client-jvm")
 // The model, file-format, and client-server tests.
