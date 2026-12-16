@@ -10,7 +10,7 @@ same item, as long as dependencies do not form a cycle. This is
 handy when the same item can appear in multiple checklists.
 
 The app can connect to a back-end server and save checklists that can then be shared
-with other users.
+with other users by giving them the URL of the checklist.
 
 See the file LICENSE for information about using this code.
 
