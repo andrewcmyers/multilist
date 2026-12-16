@@ -1,7 +1,5 @@
-// The app's state and actions. The shared core (MultiListCore) does what the Android app and the
-// web page do; this class keeps its state on the iPhone, sends the HTTP requests it asks for,
-// asks the user what it needs to know, and publishes what the screens show. It follows the web
-// page's app.ts closely, so that the two behave alike.
+// The app's state and actions. The shared core (MultiListCore)
+// closely follows what the Android app and the web page do.
 
 import Foundation
 import MultiListCore
@@ -33,7 +31,7 @@ struct Choice {
     var destructive = false
 }
 
-/// What the user answered to a dialog: the chosen button's value, and the fields' values by name.
+/// Dialog answers: the chosen button's value and the fields' values by name.
 struct Answer {
     let choice: String
     let values: [String: String]
@@ -41,7 +39,7 @@ struct Answer {
     func value(_ name: String) -> String { values[name] ?? "" }
 }
 
-/// A dialog waiting for an answer. It is answered once: by a choice, or with nil if cancelled.
+/// A dialog waiting for an answer. It is answered once: by a choice or with nil if canceled.
 @MainActor
 final class Dialog: Identifiable {
     let title: String
@@ -210,7 +208,7 @@ final class Store {
         }
     }
 
-    /// Answer [dialog], and stop showing it.
+    /// Answer [dialog] and stop showing it.
     func close(_ dialog: Dialog, _ answer: Answer?) {
         dialog.answer(answer)
         if self.dialog === dialog { self.dialog = nil }

@@ -755,6 +755,9 @@ User attributes:
 
     A CLI app for user management would also be helpful but can wait.
 
+    If you are not logged in, you can still use the app to access checklists that have been
+    shared with you via URL, and you can check off items as well.
+
 # vim: textwidth=0 linebreak
 
 
