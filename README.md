@@ -10,7 +10,9 @@ same item, as long as dependencies do not form a cycle. This is
 handy when the same item can appear in multiple checklists.
 
 The app can connect to a back-end server and save checklists that can then be shared
-with other users by giving them the URL of the checklist.
+with other users by giving them the URL of the checklist. The server also serves a
+fully usable web-app version of MultiList. There is a server running
+at [multilist.cs.cornell.edu](https://multilist.cs.cornell.edu), which you can visit to get started. 
 
 See the file LICENSE for information about using this code.
 
