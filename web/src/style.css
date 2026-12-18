@@ -83,7 +83,6 @@ header button:disabled { visibility: hidden; }
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
 }
 
-#menu[hidden] { display: none; }
 
 #menu button, #menu a {
   font: inherit;
@@ -127,7 +126,8 @@ main { padding: 0.5rem 0.75rem 2rem; }
   background: var(--selected);
 }
 
-.banner[hidden], #details[hidden], #empty[hidden] { display: none; }
+/* Whatever the page hides stays hidden, though a rule here gives it a display, such as flex. */
+[hidden] { display: none !important; }
 .banner span { flex: 1; min-width: 8rem; }
 
 #details { margin-bottom: 0.5rem; }
@@ -213,6 +213,18 @@ main { padding: 0.5rem 0.75rem 2rem; }
   padding: 0.5rem;
   cursor: pointer;
 }
+
+.row .folder-icon {
+  width: 1.3rem;
+  height: 1.3rem;
+  flex: none;
+  margin: 0 0.25rem;
+  fill: none;
+  stroke: var(--incomplete);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.row.folder .name { font-weight: 600; }
 
 .row .opens { color: var(--muted); font-size: 1.5rem; line-height: 1; padding-inline: 0.75rem; }
 .row .opens.active { color: var(--incomplete); font-weight: bold; }

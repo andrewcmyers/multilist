@@ -8,6 +8,7 @@ import kotlin.jvm.JvmField
 import kotlin.jvm.JvmOverloads
 import kotlin.jvm.JvmStatic
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -177,6 +178,27 @@ object SharingProtocol {
     /** Return a request for the account of the session [token] on the server at [origin]. */
     @JvmStatic
     fun account(origin: String, token: String): HttpRequest = HttpRequest("GET", origin + ACCOUNT_PATH, token, null)
+
+    /**
+     * Return a request for the lists that the account of the session [token] on the server at
+     * [origin] has shared, which first forgets the lists [remove] and records the lists [claim]
+     * that the account created. [sharedLists] reads the response.
+     */
+    @JvmStatic
+    fun sharedLists(origin: String, token: String, remove: Collection<Id>, claim: Collection<Id>): HttpRequest {
+        val body = buildJsonObject {
+            put("remove", JsonArray(remove.map { JsonPrimitive(it.toString()) }))
+            put("claim", JsonArray(claim.map { JsonPrimitive(it.toString()) }))
+        }
+        return HttpRequest("POST", origin + ACCOUNT_PATH + "/shared", token, body.toString())
+    }
+
+    /** Return the IDs of the shared lists in the response to [sharedLists], in the order they were shared. */
+    @JvmStatic
+    @Throws(SharingException::class)
+    fun sharedLists(status: Int, body: String): List<Id> = parsing {
+        accountResponse(status, body).arr("lists").map { WireJson.id(it.asString()) }
+    }
 
     private fun accountRequest(origin: String, path: String, body: JsonObject): HttpRequest =
         HttpRequest("POST", origin + ACCOUNT_PATH + path, null, body.toString())

@@ -12,6 +12,25 @@ class Sharing {
     private var outboxOrder: MutableList<Id> = ArrayList()
     private var confirmedHome: String? = null
 
+    /** The Shared item of the account signed in to on this device's server, or null if there is none. */
+    var folder: SharedFolder? = null
+        internal set
+
+    /**
+     * The private item [item], which shows the lists that the account signed in to on the server
+     * at [origin] has shared, as its children. The server keeps the list; this device follows it.
+     */
+    class SharedFolder internal constructor(
+        @JvmField val item: Item,
+        @JvmField val origin: String,
+    ) {
+        /** Whether to ask the server to add the lists this device follows that the account created, which it does once. */
+        internal var claim = true
+
+        /** The IDs of lists removed from Shared on this device, which the server has not yet forgotten. */
+        internal val removals: MutableSet<Id> = LinkedHashSet()
+    }
+
     /** The complete visible graph of one publication. */
     class Snapshot @JvmOverloads constructor(
         /** The ID of the published root. */
@@ -213,7 +232,7 @@ class Sharing {
     /** Return the server established by a confirmed publication or subscription, or null if there is none. */
     fun home(): String? {
         confirmedHome?.let { return it }
-        if (subscriptions.isEmpty()) return null
+        if (subscriptions.isEmpty()) return folder?.origin
         return originOf(subscriptions.values.first().url)
     }
 
@@ -429,6 +448,101 @@ class Sharing {
         }
         confirmedHome = originOf(url)
         return subscription.items[snapshot.root]
+    }
+
+    /** Return whether [item] is the Shared item. */
+    fun isFolder(item: Item): Boolean = folder?.item === item
+
+    /**
+     * Add the Shared item first under [localRoot], for the account signed in to on the server at
+     * [origin], unless there is one or this device shares with another server. Return whether it was added.
+     */
+    fun createFolder(localRoot: Item, origin: String): Boolean {
+        if (folder != null) return false
+        val home = home()
+        if (home != null && home != origin) return false
+        val item = Item(FOLDER_NAME, localRoot)
+        localRoot.moveKidToFront(item)
+        folder = SharedFolder(item, origin)
+        return true
+    }
+
+    /**
+     * Stop showing the Shared item, as when signing out. It is removed from [localRoot], unless some
+     * of its lists are not also elsewhere, in which case it stays as an ordinary private item, so
+     * they are kept. Return whether it was removed.
+     */
+    fun dissolveFolder(localRoot: Item): Boolean {
+        val item = folder?.item ?: return false
+        folder = null
+        if (!localRoot.hasKid(item)) return false
+        val remaining = localRoot.reachableWithoutChildren(localRoot, setOf(item))
+        if (!item.orderedKids().all { it in remaining }) return false
+        localRoot.detachKid(item)
+        return true
+    }
+
+    /** Show [root], a list the user has just shared, under the Shared item, if there is one. */
+    fun noteShared(root: Item) {
+        val item = folder?.item ?: return
+        if (!item.hasKid(root) && !root.reachableItems().contains(item)) attach(item, root)
+    }
+
+    /**
+     * Return the IDs of the lists among [children], children of the Shared item, for
+     * [noteRemovedFromFolder] once they are removed. Call it first, since removing a list that is
+     * only under Shared stops following it.
+     */
+    fun folderLists(children: Collection<Item>): List<Id> = children.filter { publishedRoot(it) != null }.map { it.id() }
+
+    /** Note that the lists [ids], from [folderLists], were removed from the Shared item, so that the server forgets them. */
+    fun noteRemovedFromFolder(ids: Collection<Id>) {
+        folder?.removals?.addAll(ids)
+    }
+
+    /**
+     * Show under the Shared item the lists [lists], which the server says the account has shared,
+     * in that order, given [fetched], the snapshots of those that no subscription here follows yet,
+     * and [localRoot], under which subscriptions are attached. The server has forgotten
+     * [removed] and, if [claimed], has added the lists this device asked it to claim. Lists that
+     * left the server's list are removed from Shared, unless edits to them are still pending. Return
+     * whether the checklists changed.
+     */
+    internal fun applySharedLists(
+        localRoot: Item,
+        lists: List<Id>,
+        fetched: Map<Id, Snapshot>,
+        removed: Collection<Id>,
+        claimed: Boolean,
+    ): Boolean {
+        val folder = folder ?: return false
+        folder.removals.removeAll(removed.toSet())
+        if (claimed) folder.claim = false
+        if (!localRoot.reachableItems().contains(folder.item)) return false
+        var changed = false
+        val wanted = LinkedHashSet(lists)
+        for (child in folder.item.orderedKids().toList()) {
+            val subscription = publishedRoot(child) ?: continue
+            if (child.id() in wanted || child.id() in folder.removals || subscription.pending.isNotEmpty()) continue
+            folder.item.detachKid(child)
+            changed = true
+        }
+        for (id in lists) {
+            if (id in folder.removals) continue
+            val link = folder.origin + SHARE_PATH + id
+            val root = subscriptions[link]?.let { it.items[it.rootId()] } ?: fetched[id]?.let {
+                try {
+                    open(localRoot, link, it)
+                } catch (e: Item.Warning) {
+                    null
+                }
+            } ?: continue
+            if (folder.item.hasKid(root) || root.reachableItems().contains(folder.item)) continue
+            attach(folder.item, root)
+            changed = true
+        }
+        if (changed) pruneDetached(localRoot)
+        return changed
     }
 
     /** Attach the published root [root] under the private item [parent] and update the completion of private parents. */
@@ -698,6 +812,12 @@ class Sharing {
     }
 
     companion object {
+        /** The path of share links, which end with the ID of the shared item, as SharingProtocol.link makes them. */
+        private const val SHARE_PATH = "/multilist/"
+
+        /** The name of the Shared item. */
+        const val FOLDER_NAME = "Shared"
+
         /** Return the completion ID that both the client preview and the server's replay infer for [parentId] after [actionId]. */
         @JvmStatic
         fun inferredCompletionId(actionId: Id, parentId: Id): Id {

@@ -275,6 +275,11 @@ class Item : Iterable<Item>, JavaSerializable {
         return result
     }
 
+    /** Show the child [k] first among the children, in the order they were added. */
+    internal fun moveKidToFront(k: Item) {
+        if (kid_ordering.remove(k)) kid_ordering.add(0, k)
+    }
+
     /** Move the children of [importedRoot], the root of a separately imported model, to the end of this item's children. */
     internal fun adoptKids(importedRoot: Item) {
         for (kid in importedRoot.kid_ordering) {

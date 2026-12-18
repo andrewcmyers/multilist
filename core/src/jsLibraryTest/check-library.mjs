@@ -75,10 +75,29 @@ start.sync.receive(200, JSON.stringify({
   cursor: crypto.randomUUID(),
   outcomes: [{ opId: operations[0].opId, status: 'accepted' }],
 }));
+// Signed in, a sync then asks for the lists the account has shared, which Shared shows.
+const sharedRequest = start.sync.next();
+assert.equal(sharedRequest.url, 'https://lists.example/multilist/account/shared');
+assert.equal(sharedRequest.authorization, 'secret');
+const listId = started.link.split('/').pop();
+start.sync.receive(200, JSON.stringify({ lists: [listId] }));
 assert.equal(start.sync.next(), null);
 const result = start.sync.finish(true);
 assert.equal(result.warning, null);
 assert.equal(result.notice, 'Shared lists synced.');
+
+// Signing in added Shared at the top, which shows the shared list and cannot be shared itself.
+app.up();
+const top = app.view().rows;
+assert.equal(top[0].name, 'Shared');
+assert.ok(top[0].folder && !top[1].folder);
+assert.ok(app.open(top[0].id).ok);
+assert.ok(app.view().folder);
+assert.deepEqual(Array.from(app.view().rows, (row) => row.id), [listId]);
+assert.ok(!app.publish('https://lists.example').outcome.ok);
+assert.ok(!app.newItem(false, 'Socks').ok);
+app.up();
+assert.ok(app.open(listId).ok);
 
 // Export and import.
 app.up();

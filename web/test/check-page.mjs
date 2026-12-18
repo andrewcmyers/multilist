@@ -150,7 +150,7 @@ class Page {
   }
 
   rows() {
-    return this.eval('Array.from(document.querySelectorAll("#rows .row"), (r) => ({ name: (r.querySelector(".name") ?? r.querySelector(".edit")).textContent || r.querySelector(".edit")?.value, done: r.querySelector("input[type=checkbox]").checked }))');
+    return this.eval('Array.from(document.querySelectorAll("#rows .row"), (r) => ({ name: (r.querySelector(".name") ?? r.querySelector(".edit")).textContent || r.querySelector(".edit")?.value, done: r.querySelector("input[type=checkbox]")?.checked ?? false }))');
   }
 
   title() {
@@ -218,8 +218,11 @@ try {
   const port = await launch('java', ['-cp', join(libDir, '*'), 'edu.cornell.cs.multilist.server.SharingServer', config, '--local-debug'],
     /listening on \/127\.0\.0\.1:(\d+)/, 'The server');
   const origin = `http://127.0.0.1:${port}`;
+  // Each page is a window of its own. Chrome would stop drawing frames for those it thinks are
+  // hidden behind others, and a dialog's close event waits for a frame.
   const socketUrl = await launch(chrome, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${join(scratch, 'chrome')}`,
-    '--no-first-run', '--no-default-browser-check', 'about:blank'], /DevTools listening on (ws:\/\/\S+)/, 'Chrome');
+    '--no-first-run', '--no-default-browser-check', '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows', '--disable-background-timer-throttling', 'about:blank'], /DevTools listening on (ws:\/\/\S+)/, 'Chrome');
   const browser = await Browser.connect(socketUrl);
 
   // A keeps private checklists, which survive a reload.
@@ -369,6 +372,19 @@ try {
   await c.until('document.getElementById("dialog-title").textContent === "Sign in with a code"', 'the code dialog');
   await c.answer('Sign in', { code: pairingCode.toLowerCase() });
   await c.until('document.querySelector("#messages")?.textContent.includes("Signed in as a@example.com.")', 'signing in with the code');
+  // Joining shows Shared at the top, which fills by itself with the list A shared, but not with
+  // lists A only opened. It has a folder, not a check box, and nothing can be added to it here.
+  await c.until('document.querySelector("#rows .row.folder .name")?.textContent === "Shared"', 'Shared in C');
+  await c.clickRow('Shared', '.opens');
+  await c.until('document.getElementById("title").textContent === "Shared"', 'opening Shared');
+  await c.until('Array.from(document.querySelectorAll("#rows .name")).some((n) => n.textContent === "Groceries")', 'Groceries under Shared in C');
+  assert.ok(!(await c.eval('document.getElementById("new-item").checkVisibility()')), 'Nothing is added to Shared directly');
+  assert.ok(!(await c.eval('document.getElementById("details").checkVisibility()')), 'Shared has no note or due date');
+  await c.click('#menu-button');
+  assert.ok(!(await c.eval('document.querySelector(\'[data-command="publish"]\').checkVisibility()')), 'Shared is not shared');
+  assert.ok(await c.eval('document.querySelector(\'[data-command="sync"]\').checkVisibility()'), 'The menu is open');
+  await c.click('#menu-button');
+  await c.click('#up');
   await c.command('attach');
   await c.answer('Open', { link });
   await c.until('document.getElementById("title").textContent === "Groceries"', 'the list opened at localhost');
@@ -376,7 +392,7 @@ try {
 
   // Up to the root: A has both checklists, and a removal of the shared one asks first.
   await a.click('#up');
-  assert.deepEqual((await a.rows()).map((row) => row.name), ['Groceries', 'Trip']);
+  assert.deepEqual((await a.rows()).map((row) => row.name), ['Shared', 'Groceries', 'Trip']);
   await a.screenshot(join(scratch, 'root.png'));
 
   // The browser reports the refusals of the short password, wrong code, and wrong password above.

@@ -14,6 +14,7 @@ import android.content.pm.ActivityInfo;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.Typeface;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.Uri;
@@ -28,6 +29,7 @@ import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.text.style.StrikethroughSpan;
+import android.text.style.StyleSpan;
 import android.text.style.SuperscriptSpan;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -54,6 +56,7 @@ import edu.cornell.cs.multilist.model.Sharing.Subscription;
 import edu.cornell.cs.multilist.model.Sharing.SyncBatch;
 import edu.cornell.cs.multilist.sharing.HttpRequest;
 import edu.cornell.cs.multilist.sharing.Session;
+import edu.cornell.cs.multilist.sharing.SharedLists;
 import edu.cornell.cs.multilist.sharing.SharingProtocol;
 import edu.cornell.cs.multilist.sharing.SharingClient;
 import edu.cornell.cs.multilist.sharing.SyncCadence;
@@ -116,6 +119,13 @@ public class MainActivity extends Activity {
 	private boolean destroyed;
 	private ProgressDialog sharingProgress;
 	private final SyncCadence syncCadence = new SyncCadence();
+	/** Whether the next sync should update Shared, and when one last did, in elapsed-realtime milliseconds, or -1. */
+	private boolean sharedDue = true;
+	private long lastShared = -1;
+	/** How often an automatic sync updates Shared while it is in view, in milliseconds. */
+	private static final long SHARED_INTERVAL = 60_000;
+	private static final String FOLDER_NOT_SHARED = "Shared shows the lists you share. It can't be shared itself.";
+	private static final String FOLDER_ONLY_SHARED = "Shared shows the lists you share. Share a list to add it here.";
 	private final Runnable automaticSync = () -> syncShared(false);
 
 	/** The file in the app's files directory that holds the saved checklists. */
@@ -333,6 +343,7 @@ public class MainActivity extends Activity {
 
 	/** Apply a local check-off or save an offline operation for a shared item. */
 	private boolean setItemCompleted(Item item, boolean completed) {
+		if (isFolder(item)) return false;
 		if (!shared(item)) {
 			boolean removed = pos.setCompleted(item, completed, AndroidDateFactory.now());
 			if (removed) {
@@ -360,10 +371,44 @@ public class MainActivity extends Activity {
 		return entry;
 	}
 
+	/** Return whether item is Shared, which shows the lists the user has shared. */
+	private boolean isFolder(Item item) {
+		return model.sharing().isFolder(item);
+	}
+
+	/** Return whether Shared, if there is one, is the current item or one of its children. */
+	private boolean folderInView() {
+		Sharing.SharedFolder folder = model.sharing().getFolder();
+		return folder != null && (pos.current() == folder.item || pos.current().hasKid(folder.item));
+	}
+
+	/** Save the session with the server at origin, and add Shared, which the next sync fills with the lists the account has shared. */
+	private void signedIn(String origin, Session session) {
+		saveSession(origin, session);
+		if (model.sharing().createFolder(model.root, origin)) {
+			sharedDue = true;
+			saveModel();
+			setup();
+		}
+		Toast.makeText(this, "Signed in as " + session.account.email + ".", Toast.LENGTH_SHORT).show();
+	}
+
+	/** Stop showing Shared, as when signing out, keeping it as a private list if some lists are only there. */
+	private void dissolveFolder() {
+		if (model.sharing().getFolder() == null) return;
+		if (model.sharing().dissolveFolder(model.root)) pos.reconcileSharedChanges();
+		saveModel();
+		setup();
+	}
+
 	/** Publish the open checklist and copy its link using the system clipboard. */
 	private void publishChecklist() {
 		finishEditing();
 		Item item = pos.current();
+		if (isFolder(item)) {
+			warn(FOLDER_NOT_SHARED);
+			return;
+		}
 		Subscription existing = model.sharing().publishedRoot(item);
 		if (existing != null) {
 			copyShareLink(existing.url);
@@ -430,6 +475,7 @@ public class MainActivity extends Activity {
 			String token = sessionToken(site);
 			submitSharing(() -> inSession(site, () -> SharingClient.publish(link, token, local.snapshot)), snapshot -> {
 				model.sharing().acceptPublication(link, local, snapshot);
+				model.sharing().noteShared(item);
 				if (!saveModel()) throw new IOException("Could not save the publication on this device.");
 				setup();
 				copyShareLink(link);
@@ -454,7 +500,8 @@ public class MainActivity extends Activity {
 		String link = SharingClient.link(home, item.id());
 		String token = sessionToken(home);
 		submitSharing(() -> inSession(home, () -> SharingClient.publishExisting(link, token)), snapshot -> {
-			sharing.open(model.root, link, snapshot);
+			Item root = sharing.open(model.root, link, snapshot);
+			if (root != null) sharing.noteShared(root);
 			if (!saveModel()) throw new IOException("Could not save the publication on this device.");
 			setup();
 			copyShareLink(link);
@@ -468,6 +515,10 @@ public class MainActivity extends Activity {
 	private void openSharedChecklist() {
 		finishEditing();
 		Item parent = pos.current();
+		if (isFolder(parent)) {
+			warn(FOLDER_ONLY_SHARED);
+			return;
+		}
 		Subscription view = shared(parent) ? pos.sharingView(parent) : null;
 		if (shared(parent) && view == null) {
 			warn("The shared item is no longer available.");
@@ -526,6 +577,7 @@ public class MainActivity extends Activity {
 					}
 					try {
 						model.sharing().disconnect();
+						if (model.sharing().dissolveFolder(model.root)) pos.reconcileSharedChanges();
 						if (!saveModel()) warn("Could not save the change on this device.");
 						setup();
 						Toast.makeText(this, "Disconnected from " + server + ".", Toast.LENGTH_SHORT).show();
@@ -636,8 +688,7 @@ public class MainActivity extends Activity {
 					String address = email.getText().toString().trim();
 					String secret = password.getText().toString();
 					submitSharing(() -> SharingClient.signIn(origin, address, secret), session -> {
-						saveSession(origin, session);
-						Toast.makeText(this, "Signed in as " + session.account.email + ".", Toast.LENGTH_SHORT).show();
+						signedIn(origin, session);
 						after.run();
 					}, true, true);
 				}).show();
@@ -658,8 +709,7 @@ public class MainActivity extends Activity {
 					}
 					String entered = code.getText().toString();
 					submitSharing(() -> SharingClient.redeem(origin, entered), session -> {
-						saveSession(origin, session);
-						Toast.makeText(this, "Signed in as " + session.account.email + ".", Toast.LENGTH_SHORT).show();
+						signedIn(origin, session);
 						after.run();
 					}, true, true);
 				}).show();
@@ -710,6 +760,8 @@ public class MainActivity extends Activity {
 	/** Forget the session token with the server at origin, and ask the server to end it. */
 	private void signOut(String origin, String token) {
 		removeSession(origin);
+		Sharing.SharedFolder folder = model.sharing().getFolder();
+		if (folder != null && folder.origin.equals(origin)) dissolveFolder();
 		Toast.makeText(this, "Signed out.", Toast.LENGTH_SHORT).show();
 		sharingWorker.execute(() -> {
 			try {
@@ -856,6 +908,12 @@ public class MainActivity extends Activity {
 
 	/** Unlink the observed shared attachments or use the existing private removal flow. */
 	private void removeItems(Item parent, Collection<Item> children) {
+		for (Item child : children) {
+			if (isFolder(child)) {
+				warn("Shared shows the lists you share. Sign out to remove it.");
+				return;
+			}
+		}
 		Subscription subscription = pos.sharingView(parent);
 		if (subscription == null) {
 			removeLocalItems(parent, children, false);
@@ -927,21 +985,36 @@ public class MainActivity extends Activity {
 		Collection<Subscription> eligible = manual ? model.sharing().subscriptions()
 				: model.sharing().subscriptionsInView(pos.current());
 		List<SyncBatch> requests = model.sharing().syncPlan(eligible, 64);
-		if (requests.isEmpty()) {
+		String home = model.sharing().home();
+		String token = sessionToken(home);
+		// Signed in before Shared existed, or Shared was lost with a restored backup: add it.
+		if (home != null && token != null && model.sharing().createFolder(model.root, home)) {
+			sharedDue = true;
+			saveModel();
+			setup();
+		}
+		boolean folderDue = manual || sharedDue || (folderInView() && (lastShared < 0 || now - lastShared >= SHARED_INTERVAL));
+		SharedLists shared = SharedLists.plan(model.sharing(), token, folderDue);
+		if (requests.isEmpty() && shared == null) {
 			if (manual) Toast.makeText(this, "No shared lists yet.", Toast.LENGTH_SHORT).show();
 			return;
 		}
+		if (shared != null) {
+			lastShared = now;
+			sharedDue = false;
+		}
 		syncCadence.attempted(now);
-		if (!requests.get(0).actions().isEmpty() && !saveModel()) {
+		if (!requests.isEmpty() && !requests.get(0).actions().isEmpty() && !saveModel()) {
 			if (manual) warn("Could not save the pending edits on this device.");
 			scheduleAutomaticSync();
 			return;
 		}
-		String home = model.sharing().home();
-		String token = sessionToken(home);
-		submitSharing(() -> synchronize(new SyncRun(requests, token)), run -> {
-			// The server no longer accepts the session, so later syncs go without it.
-			if (run.getSignedOut() && token != null && token.equals(sessionToken(home))) removeSession(home);
+		submitSharing(() -> synchronize(new SyncRun(requests, token, shared)), run -> {
+			// The server no longer accepts the session, so later syncs go without it, and without Shared.
+			if (run.getSignedOut() && token != null && token.equals(sessionToken(home))) {
+				removeSession(home);
+				if (model.sharing().dissolveFolder(model.root)) pos.reconcileSharedChanges();
+			}
 			SyncReport report = run.finish(model.sharing(), model.root);
 			String warning = report.warning(manual);
 			if (report.changed) {
@@ -964,7 +1037,7 @@ public class MainActivity extends Activity {
 	private void scheduleAutomaticSync() {
 		sharingHandler.removeCallbacks(automaticSync);
 		if (!destroyed && sharingForeground && !sharingBusy && pos != null
-				&& !model.sharing().subscriptionsInView(pos.current()).isEmpty()) {
+				&& (!model.sharing().subscriptionsInView(pos.current()).isEmpty() || folderInView())) {
 			sharingHandler.postDelayed(automaticSync, syncCadence.delay(SystemClock.elapsedRealtime()));
 		}
 	}
@@ -1132,6 +1205,16 @@ public class MainActivity extends Activity {
 			setup();
 			return true;
 		} else if (it.equals("paste")) {
+			if (isFolder(pos.current())) {
+				warn(FOLDER_ONLY_SHARED);
+				return true;
+			}
+			for (Item k : pos.copyBuffer()) {
+				if (isFolder(k)) {
+					warn("Shared can't be added to other lists.");
+					return true;
+				}
+			}
 			if (shared(pos.current())) {
 				Item parent = pos.current();
 				List<Item> children = new ArrayList<>(pos.copyBuffer());
@@ -1291,6 +1374,10 @@ public class MainActivity extends Activity {
 
 	protected void newKid(boolean one_shot) {
 		finishEditing();
+		if (isFolder(pos.current())) {
+			warn(FOLDER_ONLY_SHARED);
+			return;
+		}
 		if (shared(pos.current())) {
 			Item parent = pos.current();
 			withSession(() -> startSharedDraft(parent, one_shot));
@@ -1390,8 +1477,8 @@ public class MainActivity extends Activity {
 	@Override
 	public void onCreateContextMenu(ContextMenu c, View v, ContextMenuInfo inf) {
 		Item k = items.get(v);
-		if (k == context_item)
-			return; // avoid duplicating items
+		if (k == context_item || isFolder(k))
+			return; // avoid duplicating items; Shared is not edited, selected, or removed
 		c.add("edit");
 		c.add("select");
 		c.add("remove");
@@ -1434,7 +1521,13 @@ public class MainActivity extends Activity {
 		if (pos.current() != parent) return;
 		finishEditing();
 		try {
+			// Removing a list from Shared asks the server to forget it there, on every device.
+			List<Id> lists = isFolder(parent) ? model.sharing().folderLists(children) : Collections.emptyList();
 			pos.removeKids(children, confirmed);
+			if (!lists.isEmpty()) {
+				model.sharing().noteRemovedFromFolder(lists);
+				sharedDue = true;
+			}
 			if (!saveModel()) warn("Could not save the removal on this device.");
 			scheduleAutomaticSync();
 			setup();
@@ -1476,7 +1569,8 @@ public class MainActivity extends Activity {
 		cb.setOnClickListener(new OnClickListener() {
 			@Override
 			public void onClick(View v) {
-				if (k.hasIncompleteKids()) {
+				// Shared has no completion: tapping it opens it.
+				if (k.hasIncompleteKids() || isFolder(k)) {
 					navigateDownTo(k);
 					return;					
 				}
@@ -1507,6 +1601,17 @@ public class MainActivity extends Activity {
 	 * An incomplete item's box is in the arrows' cyan, so that what is left to do stands out.
 	 */
 	private void showCompletion(CheckBox cb, Item k) {
+		if (isFolder(k)) {
+			// Shared, which shows the lists the user shares, has the share icon in place of a box.
+			cb.setButtonDrawable(android.R.drawable.ic_menu_share);
+			cb.setButtonTintList(ColorStateList.valueOf(ikArrowColor));
+			cb.setChecked(false);
+			SpannableStringBuilder label = new SpannableStringBuilder(k.name());
+			label.setSpan(new StyleSpan(Typeface.BOLD), 0, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+			cb.setText(label);
+			cb.setContentDescription("Open " + k.name());
+			return;
+		}
 		boolean complete = k.isComplete();
 		if (normalTextColor == null) normalTextColor = cb.getTextColors();
 		cb.setButtonTintList(ColorStateList.valueOf(complete ? completedColor : ikArrowColor));
@@ -1720,7 +1825,7 @@ public class MainActivity extends Activity {
 
 	/// Start selecting a checklist or backup to import.
 	private void import_items() {
-		if (shared(pos.current())) {
+		if (shared(pos.current()) || isFolder(pos.current())) {
 			warn("Open a private list to import a file.");
 			return;
 		}

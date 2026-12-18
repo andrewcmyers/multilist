@@ -206,6 +206,18 @@ device** (**Sign in elsewhere** on the phone). It shows a code such as
 and enter it. A code works once, within ten minutes. The phone's sign-in
 fields also work with password managers.
 
+When you sign in, **Shared** appears at the top of your lists, with a folder
+in place of a check box. It shows every list you have shared from any device
+you were signed in on, so a new device has them all as soon as it syncs. It
+does not show lists that others shared with you and you only opened. A list
+stays where it was when you share it; Shared also links to it. Removing a list
+from Shared removes it there on all your devices, and the list itself stays
+shared. Shared cannot be shared, and you add to it only by sharing a list.
+Signing out removes Shared from the device, unless some lists are only there;
+then it stays as an ordinary list. Each server has its own Shared, and a
+device signed in before Shared existed adds the lists it follows that you
+created, once.
+
 Each user has a quota, the space in bytes that the items and links they add
 may use: 512 bytes for an item plus its text, and 128 for a link. Text that
 someone else adds to an item counts against the item's creator. A new user
@@ -314,6 +326,14 @@ the schema again, which adds the account tables:
 
 ```sh
 mysql --user=admin --password multilist < server/mysql-users-migration.sql
+mysql --user=admin --password multilist < server/mysql-schema.sql
+```
+
+Servers before Shared had no `account_shared_lists` table. The server refuses
+to start without it, so apply the schema again, which adds it and changes
+nothing else:
+
+```sh
 mysql --user=admin --password multilist < server/mysql-schema.sql
 ```
 

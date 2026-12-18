@@ -169,6 +169,17 @@ object StorageJson {
 
     private fun sharing(sharing: Sharing): JsonObject = buildJsonObject {
         put("home", sharing.confirmedHome())
+        sharing.folder?.let { folder ->
+            put(
+                "shared",
+                buildJsonObject {
+                    put("item", folder.item.id())
+                    put("origin", folder.origin)
+                    put("claim", folder.claim)
+                    put("remove", WireJson.strings(folder.removals))
+                },
+            )
+        }
         put("outbox", WireJson.strings(sharing.outbox()))
         put(
             "subscriptions",
@@ -223,7 +234,17 @@ object StorageJson {
         }
         val outbox = WireJson.ids(json.arr("outbox"))
         if (HashSet(outbox) != opIds) throw JsonFormatException("The outbox does not match the pending actions.")
-        return Sharing().also { it.restore(optionalString(json, "home"), outbox, subscriptions) }
+        val sharing = Sharing().also { it.restore(optionalString(json, "home"), outbox, subscriptions) }
+        // State saved before Shared has none.
+        if (json.containsKey("shared")) {
+            val row = json.obj("shared")
+            val item = items[WireJson.id(row.str("item"))] ?: throw JsonFormatException("Missing Shared item.")
+            sharing.folder = Sharing.SharedFolder(item, row.str("origin")).also {
+                it.claim = row.bool("claim")
+                it.removals.addAll(WireJson.ids(row.arr("remove")))
+            }
+        }
+        return sharing
     }
 
     /** Return the field [key], which must be present and a string or null. */

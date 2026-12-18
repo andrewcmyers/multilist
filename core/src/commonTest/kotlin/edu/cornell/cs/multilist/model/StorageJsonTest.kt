@@ -29,6 +29,35 @@ class StorageJsonTest {
         assertEquals("https://lists.example", sharing.home())
     }
 
+    /** The Shared item, with its server, its claim, and removals not yet sent, survives a reload. */
+    @Test
+    fun roundTripTheSharedItem() {
+        val root = Item()
+        Item("Errands", root)
+        val model = Model(root)
+        val sharing = model.sharing()
+        assertTrue(sharing.createFolder(root, "https://lists.example"))
+        assertFalse(sharing.createFolder(root, "https://lists.example"), "There is one Shared item.")
+        val removed = randomId()
+        sharing.noteRemovedFromFolder(listOf(removed))
+        assertEquals(sharing.folder!!.item, root.orderedKids().first(), "Shared comes first.")
+        assertEquals("https://lists.example", sharing.home())
+
+        val saved = StorageJson.model(model)
+        val restored = StorageJson.model(saved)
+        assertEquals(saved, StorageJson.model(restored))
+        val folder = restored.sharing().folder!!
+        assertEquals("Shared", folder.item.name())
+        assertEquals(restored.root.orderedKids().first(), folder.item)
+        assertEquals("https://lists.example", folder.origin)
+        assertTrue(folder.claim)
+        assertEquals(setOf(removed), folder.removals)
+
+        assertTrue(restored.sharing().dissolveFolder(restored.root), "An empty Shared is removed.")
+        assertEquals(null, restored.sharing().folder)
+        assertEquals(listOf("Errands"), restored.root.orderedKids().map { it.name() })
+    }
+
     /** Shared children, repeated links, completion, dates, and display settings survive a reload. */
     @Test
     fun roundTripGraphFeatures() {

@@ -217,7 +217,8 @@ class Position(private val model: Model) {
         val b = StringBuilder(k.name())
         var first = true
         for (parent in k.parents()) {
-            if (parent === model.root) continue
+            // Like the top level, Shared goes without saying: it holds every list the user shares.
+            if (parent === model.root || model.sharing().isFolder(parent)) continue
             b.append(if (first) "→" else ", ")
             first = false
             b.append(parent.name())

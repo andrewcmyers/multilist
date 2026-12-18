@@ -192,6 +192,118 @@ final class WorkspaceSyncTest {
 		System.out.println("A device disconnected from its server and shared its lists again.");
 	}
 
+	/**
+	 * The Shared item: a user who signs in sees, under Shared at the top level, the lists they have
+	 * shared from any device, but not lists others shared with them. Removing a list from Shared
+	 * removes it there on every device and keeps the list. Signing out removes Shared.
+	 */
+	static void shared(String origin, String key) throws Exception {
+		String email = "shared-" + java.util.UUID.randomUUID() + "@example.com", password = "correct horse battery";
+
+		// Signing up shows an empty Shared first.
+		Workspace phone = Workspace.Companion.load(null, new TestSessions());
+		phone.newItem(false, "Errands");
+		Workspace.SignUp signUp = phone.signUp(origin, email, password);
+		finish(signUp);
+		finish(phone.confirm(origin, email, signUp.getCode()));
+		Item phoneShared = first(phone);
+		assert phone.isFolder(phoneShared) && phoneShared.name().equals("Shared") && phoneShared.numKids() == 0;
+
+		// Sharing a list adds it under Shared, and it stays where it was.
+		phone.newItem(false, "Groceries");
+		phone.open(child(phone, "Groceries"));
+		phone.newItem(false, "Milk");
+		finish(phone.publish(origin));
+		phone.up();
+		assert phoneShared.hasKid(child(phone, "Groceries"));
+
+		// A list someone else shared, opened here, is not under Shared.
+		Workspace friend = Workspace.Companion.load(null, new TestSessions(key, origin));
+		friend.newItem(false, "Party");
+		friend.open(child(friend, "Party"));
+		Workspace.Publish party = friend.publish(origin);
+		finish(party);
+		finish(phone.attach(party.link));
+		phone.up();
+		assert child(phone, "Party") != null;
+		sync(phone);
+		assert phoneShared.numKids() == 1 : "Only the lists the user shared are under Shared.";
+
+		// Shared refuses what would make it more than the lists the user shares.
+		phone.open(phoneShared);
+		refuses(() -> phone.newItem(false, "Socks"));
+		refuses(() -> phone.publish(origin));
+		refuses(() -> phone.attach(party.link));
+		phone.up();
+		refuses(() -> phone.remove(List.of(phoneShared), true));
+
+		// Joining the server on a new device shows Shared, which the first sync fills.
+		Workspace laptop = Workspace.Companion.load(null, new TestSessions());
+		finish(laptop.signIn(origin, email, password));
+		Item laptopShared = first(laptop);
+		assert laptop.isFolder(laptopShared) && laptopShared.numKids() == 0;
+		assert laptop.automaticSyncDelay(0) != null : "A sync is due at once, though no lists are shared here yet.";
+		sync(laptop);
+		laptop.open(laptopShared);
+		Item groceries = child(laptop, "Groceries");
+		assert laptop.isShared(groceries) && laptopShared.numKids() == 1;
+		laptop.open(groceries);
+		assert child(laptop, "Milk") != null;
+		laptop.up();
+
+		// Removing a list from Shared removes it there everywhere, and the list remains.
+		laptop.remove(List.of(groceries), true);
+		assert laptopShared.numKids() == 0;
+		sync(laptop);
+		sync(phone);
+		assert phoneShared.numKids() == 0 && child(phone, "Groceries") != null;
+
+		// A device that signs in claims the lists it follows that the user created, but not others.
+		Workspace tablet = Workspace.Companion.load(null, new TestSessions());
+		finish(tablet.attach(origin + "/multilist/" + groceries.id()));
+		tablet.up();
+		finish(tablet.attach(party.link));
+		tablet.up();
+		finish(tablet.signIn(origin, email, password));
+		sync(tablet);
+		Item tabletShared = first(tablet);
+		tablet.open(tabletShared);
+		assert child(tablet, "Groceries") != null && tabletShared.numKids() == 1;
+		tablet.up();
+		sync(phone);
+		assert phoneShared.numKids() == 1;
+
+		// Signing out removes Shared, unless lists are only there: then it stays as a private list.
+		phone.signOut(origin);
+		assert !phone.isFolder(phoneShared) && !phone.getModel().root.hasKid(phoneShared);
+		Workspace watch = Workspace.Companion.load(null, new TestSessions());
+		finish(watch.signIn(origin, email, password));
+		sync(watch);
+		Item watchShared = first(watch);
+		watch.signOut(origin);
+		assert !watch.isFolder(watchShared) && watch.getModel().root.hasKid(watchShared) && watchShared.numKids() == 1;
+		System.out.println("Shared showed each user's shared lists on every device they signed in to.");
+	}
+
+	/** Return the first child of the workspace's top level, or fail. */
+	private static Item first(Workspace workspace) {
+		return workspace.getModel().root.orderedKids().iterator().next();
+	}
+
+	/** Fail unless action throws Item.Warning. */
+	private static void refuses(ThrowingAction action) throws Exception {
+		try {
+			action.run();
+		} catch (Item.Warning expected) {
+			return;
+		}
+		throw new AssertionError("Expected a warning.");
+	}
+
+	private interface ThrowingAction {
+		void run() throws Exception;
+	}
+
 	/** Return the child of the workspace's current item named name, or fail. */
 	private static Item child(Workspace workspace, String name) {
 		Item item = find(workspace, name);

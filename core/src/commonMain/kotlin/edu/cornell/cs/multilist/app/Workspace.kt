@@ -17,6 +17,7 @@ import edu.cornell.cs.multilist.sharing.JsonFormatException
 import edu.cornell.cs.multilist.sharing.NotSignedIn
 import edu.cornell.cs.multilist.sharing.Pairing
 import edu.cornell.cs.multilist.sharing.SharingException
+import edu.cornell.cs.multilist.sharing.SharedLists
 import edu.cornell.cs.multilist.sharing.SharingProtocol
 import edu.cornell.cs.multilist.sharing.SyncCadence
 import edu.cornell.cs.multilist.sharing.SyncReport
@@ -67,6 +68,10 @@ class Workspace(model: Model, private val sessions: SessionStore) {
 
     private val cadence = SyncCadence()
     private var busy = false
+
+    /** Whether the next sync should update the Shared item, and when it last did, in monotonic milliseconds. */
+    private var sharedDue = true
+    private var lastShared: Long? = null
 
     /**
      * A request to the server and what to do with its response. Only one request that changes the
@@ -134,6 +139,7 @@ class Workspace(model: Model, private val sessions: SessionStore) {
             val session = SharingProtocol.session(status, body)
             sessions.saveSession(origin, session.token, session.account.email)
             account = session.account
+            if (sharing().createFolder(model.root, origin)) sharedDue = true
         }
     }
 
@@ -210,6 +216,16 @@ class Workspace(model: Model, private val sessions: SessionStore) {
     /** Throw Item.Warning if a request to the server is in progress. */
     private fun checkIdle() {
         if (busy) throw Item.Warning("Sharing is busy. Try again shortly.")
+    }
+
+    /** Return whether [item] is the Shared item, which shows the lists the user has shared. */
+    fun isFolder(item: Item): Boolean = sharing().isFolder(item)
+
+    /** Stop showing the Shared item, keeping the view on an item that still exists. Return whether it was removed. */
+    private fun dissolveFolder(): Boolean {
+        val removed = sharing().dissolveFolder(model.root)
+        if (removed) position.reconcileSharedChanges()
+        return removed
     }
 
     /** Return whether [item] is part of a shared checklist. */
@@ -293,6 +309,7 @@ class Workspace(model: Model, private val sessions: SessionStore) {
         val origin = SharingProtocol.origin(server)
         val token = sessions.token(origin) ?: return null
         sessions.removeSession(origin)
+        if (sharing().folder?.origin == origin) dissolveFolder()
         return SignOut(SharingProtocol.signOut(origin, token))
     }
 
@@ -318,7 +335,7 @@ class Workspace(model: Model, private val sessions: SessionStore) {
      * that is removed when complete asks again for its removal. Return whether the view moved to [item].
      */
     fun tap(item: Item): Boolean {
-        if (item.hasIncompleteKids()) {
+        if (item.hasIncompleteKids() || isFolder(item)) {
             open(item)
             return true
         }
@@ -329,6 +346,7 @@ class Workspace(model: Model, private val sessions: SessionStore) {
 
     /** Set whether [item] is complete: locally, or through the shared action queue if it is shared. */
     fun setCompleted(item: Item, completed: Boolean) {
+        if (isFolder(item)) return
         if (isShared(item)) sharing().checkOff(position.sharingView(item), item, completed)
         else position.setCompleted(item, completed, MilliDate(currentTimeMillis()))
     }
@@ -344,6 +362,7 @@ class Workspace(model: Model, private val sessions: SessionStore) {
     fun newItem(oneShot: Boolean, name: String?) {
         finishEditing()
         val parent = position.current()
+        if (isFolder(parent)) throw Item.Warning(FOLDER_ONLY_SHARED)
         if (isShared(parent)) {
             val trimmed = name?.trim() ?: ""
             if (trimmed.isEmpty()) throw Item.Warning("Enter a name for the new item.")
@@ -442,6 +461,8 @@ class Workspace(model: Model, private val sessions: SessionStore) {
     fun paste() {
         finishEditing()
         val parent = position.current()
+        if (isFolder(parent)) throw Item.Warning(FOLDER_ONLY_SHARED)
+        if (position.copyBuffer().any { isFolder(it) }) throw Item.Warning("Shared can't be added to other lists.")
         if (!isShared(parent)) {
             position.doCopy()
             return
@@ -475,8 +496,14 @@ class Workspace(model: Model, private val sessions: SessionStore) {
         finishEditing()
         val parent = position.current()
         val subscription = position.sharingView(parent)
+        if (children.any { isFolder(it) }) throw Item.Warning("Shared shows the lists you share. Sign out to remove it.")
         if (subscription == null) {
+            val lists = if (isFolder(parent)) sharing().folderLists(children) else emptyList()
             position.removeKids(children, confirmed)
+            if (lists.isNotEmpty()) {
+                sharing().noteRemovedFromFolder(lists)
+                sharedDue = true
+            }
             return
         }
         for (child in children) {
@@ -524,7 +551,7 @@ class Workspace(model: Model, private val sessions: SessionStore) {
      */
     @Throws(Item.Warning::class)
     fun readImport(text: String): Any {
-        if (isShared(position.current())) throw Item.Warning("Open a private list to import a file.")
+        if (isShared(position.current()) || isFolder(position.current())) throw Item.Warning("Open a private list to import a file.")
         finishEditing()
         try {
             val json = Json.parseToJsonElement(text) as? JsonObject ?: throw JsonFormatException("Expected a JSON object.")
@@ -570,7 +597,9 @@ class Workspace(model: Model, private val sessions: SessionStore) {
     fun disconnect(): String? {
         checkIdle()
         finishEditing()
-        return sharing().disconnect()
+        val server = sharing().disconnect()
+        dissolveFolder()
+        return server
     }
 
     /** Return the share link of the current item if it is published, and otherwise null. */
@@ -587,11 +616,12 @@ class Workspace(model: Model, private val sessions: SessionStore) {
         finishEditing()
         val item = position.current()
         if (publishedLink() != null) throw Item.Warning("This list is already shared.")
+        if (isFolder(item)) throw Item.Warning(FOLDER_NOT_SHARED)
         if (isShared(item)) {
             val home = sharing().home()!!
             val link = SharingProtocol.link(home, item.id())
             return Publish(link, home, SharingProtocol.publishExisting(link, requireSession())) { snapshot ->
-                sharing().open(model.root, link, snapshot)
+                sharing().open(model.root, link, snapshot)?.let { sharing().noteShared(it) }
             }
         }
         if (item === model.root) throw Item.Warning("Open the list you want to share.")
@@ -602,6 +632,7 @@ class Workspace(model: Model, private val sessions: SessionStore) {
         val link = SharingProtocol.link(site, item.id())
         return Publish(link, site, SharingProtocol.publish(link, token, local.snapshot)) { snapshot ->
             sharing().acceptPublication(link, local, snapshot)
+            sharing().noteShared(item)
         }
     }
 
@@ -614,6 +645,7 @@ class Workspace(model: Model, private val sessions: SessionStore) {
         checkIdle()
         finishEditing()
         val parent = position.current()
+        if (isFolder(parent)) throw Item.Warning(FOLDER_ONLY_SHARED)
         val view = if (isShared(parent)) view(parent) else null
         val link = SharingProtocol.canonicalLink(input)
         sharing().checkServer(SharingProtocol.originOfLink(link))
@@ -631,7 +663,13 @@ class Workspace(model: Model, private val sessions: SessionStore) {
      * sync, or null if none is due because nothing shared is in view.
      */
     fun automaticSyncDelay(now: Long): Long? =
-        if (sharing().subscriptionsInView(position.current()).isEmpty()) null else cadence.delay(now)
+        if (sharing().subscriptionsInView(position.current()).isEmpty() && !folderInView()) null else cadence.delay(now)
+
+    /** Return whether the Shared item, if there is one, is the current item or one of its children. */
+    private fun folderInView(): Boolean {
+        val folder = sharing().folder?.item ?: return false
+        return position.current() === folder || position.current().hasKid(folder)
+    }
 
     /**
      * Start syncing at [now], a monotonic time in milliseconds: every shared checklist if [manual],
@@ -648,13 +686,22 @@ class Workspace(model: Model, private val sessions: SessionStore) {
         if (!manual && cadence.delay(now) > 0) return null
         val eligible = if (manual) sharing().subscriptions() else sharing().subscriptionsInView(position.current())
         val requests = sharing().syncPlan(eligible, SYNC_LIMIT)
-        if (requests.isEmpty()) {
+        // Signed in before Shared existed, or Shared was lost with a restored backup: add it.
+        val home = sharing().home()
+        if (home != null && sessions.token(home) != null && sharing().createFolder(model.root, home)) sharedDue = true
+        val folderDue = manual || sharedDue || (folderInView() && (lastShared == null || now - lastShared!! >= SHARED_INTERVAL))
+        val shared = SharedLists.plan(sharing(), sessionToken(), folderDue)
+        if (requests.isEmpty() && shared == null) {
             if (manual) throw Item.Warning("No shared lists yet.")
             return null
         }
         cadence.attempted(now)
+        if (shared != null) {
+            lastShared = now
+            sharedDue = false
+        }
         busy = true
-        return SyncRun(requests, sessionToken())
+        return SyncRun(requests, sessionToken(), shared)
     }
 
     /**
@@ -663,7 +710,10 @@ class Workspace(model: Model, private val sessions: SessionStore) {
      */
     fun finishSync(run: SyncRun): SyncReport {
         busy = false
-        if (run.signedOut) sharing().home()?.let { sessions.removeSession(it) }
+        if (run.signedOut) sharing().home()?.let {
+            sessions.removeSession(it)
+            if (dissolveFolder()) position.reconcileSharedChanges()
+        }
         val report = run.finish(sharing(), model.root)
         if (report.changed) position.reconcileSharedChanges()
         return report
@@ -698,6 +748,12 @@ class Workspace(model: Model, private val sessions: SessionStore) {
     companion object {
         /** The most pending actions sent in one sync. */
         private const val SYNC_LIMIT = 64
+
+        /** How often an automatic sync updates the Shared item while it is in view, in milliseconds. */
+        private const val SHARED_INTERVAL = 60_000L
+
+        private const val FOLDER_NOT_SHARED = "Shared shows the lists you share. It can't be shared itself."
+        private const val FOLDER_ONLY_SHARED = "Shared shows the lists you share. Share a list to add it here."
 
         private const val CANNOT_LINK =
             "Only shared items can be added to a shared list, and not inside themselves."

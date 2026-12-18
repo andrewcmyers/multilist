@@ -65,6 +65,8 @@ final class LocalPublicationStore implements PublicationStore {
 	private final Map<String, Pairing> pairings = new HashMap<>();
 
 	private record Pairing(Id user, long expires) {}
+	/** The lists each user has shared, by user ID, in the order they were shared. */
+	private final Map<Id, LinkedHashSet<Id>> sharedLists = new HashMap<>();
 	/** The space each user's live items and links use, by user ID. */
 	private final Map<Id, Long> usage = new HashMap<>();
 
@@ -199,6 +201,27 @@ final class LocalPublicationStore implements PublicationStore {
 	}
 
 	@Override public synchronized long usage(Id userId) { return usage.getOrDefault(userId, 0L); }
+
+	@Override
+	public synchronized List<Id> sharedLists(Id userId) {
+		return new ArrayList<>(sharedLists.getOrDefault(userId, new LinkedHashSet<>()));
+	}
+
+	@Override
+	public synchronized void addSharedList(Id userId, Id itemId, long now) throws IOException {
+		if (users.containsKey(userId) && sharedLists.computeIfAbsent(userId, user -> new LinkedHashSet<>()).add(itemId)) {
+			saveAccounts();
+		}
+	}
+
+	@Override
+	public synchronized void removeSharedLists(Id userId, Collection<Id> itemIds) throws IOException {
+		LinkedHashSet<Id> lists = sharedLists.get(userId);
+		if (lists != null && lists.removeAll(itemIds)) {
+			if (lists.isEmpty()) sharedLists.remove(userId);
+			saveAccounts();
+		}
+	}
 
 	/** Save a change to the accounts, which takes effect at once, like a transaction of its own. */
 	private void saveAccounts() throws IOException {
@@ -396,6 +419,7 @@ final class LocalPublicationStore implements PublicationStore {
 		userIds.clear();
 		signups.clear();
 		sessions.clear();
+		sharedLists.clear();
 		usage.clear();
 		storeId = stored.getString("storeId");
 		lastStamp = stored.getLong("lastStamp");
@@ -449,6 +473,13 @@ final class LocalPublicationStore implements PublicationStore {
 			JSONObject row = (JSONObject) value;
 			sessions.put(row.getString("tokenHash"), new Session(id(row, "user"), row.getLong("created"),
 					row.getLong("used")));
+		}
+		// Stores saved before Shared had none.
+		for (Object value : stored.optJSONArray("sharedLists", new JSONArray())) {
+			JSONObject row = (JSONObject) value;
+			LinkedHashSet<Id> lists = new LinkedHashSet<>();
+			for (Object item : row.getJSONArray("items")) lists.add(Id.parse((String) item));
+			if (!lists.isEmpty()) sharedLists.put(id(row, "user"), lists);
 		}
 	}
 
@@ -524,11 +555,17 @@ final class LocalPublicationStore implements PublicationStore {
 			sessionRows.put(new JSONObject().put("tokenHash", session.getKey()).put("user", text(session.getValue().user()))
 					.put("created", session.getValue().created()).put("used", session.getValue().used()));
 		}
+		JSONArray sharedRows = new JSONArray();
+		for (Map.Entry<Id, LinkedHashSet<Id>> user : sharedLists.entrySet()) {
+			sharedRows.put(new JSONObject().put("user", text(user.getKey()))
+					.put("items", new JSONArray(user.getValue().stream().map(Id::toString).toList())));
+		}
 		JSONObject state = new JSONObject().put("format", FORMAT).put("storeId", storeId).put("lastStamp", lastStamp)
 				.put("items", itemRows).put("links", linkRows).put("completions", completionRows)
 				.put("retiredLinks", new JSONArray(retiredLinks.stream().map(Id::toString).toList())).put("entryPoints", entryRows)
 				.put("visibility", visibilityRows).put("receipts", receiptRows)
-				.put("users", userRows).put("signups", signupRows).put("sessions", sessionRows);
+				.put("users", userRows).put("signups", signupRows).put("sessions", sessionRows)
+				.put("sharedLists", sharedRows);
 		Path temporary = Files.createTempFile(file.getParent(), "multilist-", ".tmp");
 		try {
 			try (FileChannel out = FileChannel.open(temporary, StandardOpenOption.WRITE)) {

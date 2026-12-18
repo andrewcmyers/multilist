@@ -222,6 +222,13 @@ class WorkspaceTest {
             put("outcomes", outcomes)
         }
         run.receive(200, reply.toString())
+        // Then, since the reader is signed in, the lists under Shared, claiming those it follows that the account made.
+        val shared = run.next()!!
+        assertEquals("$server/multilist/account/shared", shared.url)
+        assertEquals("t2", shared.authorization)
+        val claim = Json.parseToJsonElement(shared.body!!).jsonObject["claim"]!!.jsonArray
+        assertEquals(listOf(publish.link.substringAfterLast('/')), claim.map { it.jsonPrimitive.content })
+        run.receive(200, """{"lists": []}""")
         assertNull(run.next())
         val report = reader.finishSync(run)
         assertTrue(report.conflict)
@@ -268,6 +275,15 @@ class WorkspaceTest {
         assertEquals("A shared list is unavailable. Its local copy was kept.", report.warning(true))
         assertNull(author.publishedLink())
         assertFalse(author.isShared(author.position.current()))
+        // With no shared lists left, a sync only updates Shared.
+        val again = author.startSync(true, 0)!!
+        assertEquals("$server/multilist/account/shared", again.next()!!.url)
+        again.receive(200, """{"lists": []}""")
+        assertNull(again.next())
+        author.finishSync(again)
+
+        // Without a session, there is nothing to sync.
+        author.signOut(server)
         assertFailsWith<Item.Warning> { author.startSync(true, 0) }
     }
 

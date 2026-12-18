@@ -20,11 +20,12 @@ struct ListScreen: View {
                     }
                     .foregroundStyle(Color("Late"))
                 }
-                if !store.view.isRoot { DetailsSection() }
+                if !store.view.isRoot && !store.view.folder { DetailsSection() }
                 Section {
                     ForEach(store.rows, id: \.id) { RowView(row: $0) }
                     if store.rows.isEmpty {
-                        Text("No items yet.").foregroundStyle(.secondary)
+                        Text(store.view.folder ? "Lists you share appear here, on every device you sign in to." : "No items yet.")
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -36,7 +37,8 @@ struct ListScreen: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
                     if let selection = store.view.selection { SelectionBar(selection: selection) }
-                    NewItemBar()
+                    // Shared shows the lists the user shares, so nothing is added to it here.
+                    if !store.view.folder { NewItemBar() }
                 }
             }
             .overlay(alignment: .top) { MessagesView() }
@@ -98,12 +100,16 @@ struct ListScreen: View {
             Button { store.selectAll() } label: { Label("Select all", systemImage: "checkmark.circle") }
         }
         Section {
-            Button { store.commitEdits(); store.importing = true } label: { Label("Import…", systemImage: "square.and.arrow.down") }
+            if !store.view.folder {
+                Button { store.commitEdits(); store.importing = true } label: { Label("Import…", systemImage: "square.and.arrow.down") }
+            }
             Button { store.exportFile() } label: { Label("Export…", systemImage: "square.and.arrow.up") }
         }
         Section {
-            Button { Task { await store.publish() } } label: { Label("Share list…", systemImage: "person.2") }
-            Button { Task { await store.attach() } } label: { Label("Open shared list…", systemImage: "link") }
+            if !store.view.folder {
+                Button { Task { await store.publish() } } label: { Label("Share list…", systemImage: "person.2") }
+                Button { Task { await store.attach() } } label: { Label("Open shared list…", systemImage: "link") }
+            }
             Button { Task { await store.sync(manual: true) } } label: {
                 Label("Sync shared lists", systemImage: "arrow.triangle.2.circlepath")
             }
@@ -131,15 +137,26 @@ private struct RowView: View {
     var body: some View {
         @Bindable var store = store
         HStack(spacing: 12) {
-            Button { store.tap(row) } label: {
-                // What is left to do stands out in cyan, as in the Android app; what is done is gray.
-                Image(systemName: row.completed ? "checkmark.square.fill" : "square")
-                    .font(.title2.weight(row.completed ? .regular : .semibold))
-                    .foregroundStyle(row.completed ? Color.secondary : Color("Incomplete"))
+            if row.folder {
+                // Shared, which shows the lists the user shares, has a folder in place of a check box.
+                Button { store.open(row) } label: {
+                    Image(systemName: "folder")
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(Color("Incomplete"))
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Open \(row.name)")
+            } else {
+                Button { store.tap(row) } label: {
+                    // What is left to do stands out in cyan, as in the Android app; what is done is gray.
+                    Image(systemName: row.completed ? "checkmark.square.fill" : "square")
+                        .font(.title2.weight(row.completed ? .regular : .semibold))
+                        .foregroundStyle(row.completed ? Color.secondary : Color("Incomplete"))
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel((row.hasIncompleteKids ? "Open \(row.name)" : row.completed ? "Reopen \(row.name)" : "Complete \(row.name)")
+                    + (row.oneShot ? ", removed when complete" : ""))
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel((row.hasIncompleteKids ? "Open \(row.name)" : row.completed ? "Reopen \(row.name)" : "Complete \(row.name)")
-                + (row.oneShot ? ", removed when complete" : ""))
 
             if store.editing == row.id {
                 TextField("Name", text: $store.nameDraft)
@@ -153,6 +170,7 @@ private struct RowView: View {
                 Button { store.tap(row) } label: {
                     HStack {
                         nameText
+                            .fontWeight(row.folder ? .semibold : nil)
                             .foregroundStyle(row.completed ? .secondary : .primary)
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 4)
@@ -174,24 +192,30 @@ private struct RowView: View {
             .accessibilityLabel("Open \(row.name)")
         }
         .listRowBackground(row.selected ? Color("Selected") : nil)
-        // Not role: .destructive, which would remove the row before the core decides, perhaps after asking.
         .swipeActions(edge: .trailing) {
-            Button { store.remove(row) } label: { Label("Remove", systemImage: "trash") }
-                .tint(.red)
-            Button { store.toggleSelected(row) } label: {
-                Label(row.selected ? "Deselect" : "Select", systemImage: row.selected ? "circle" : "checkmark.circle")
-            }
-            .tint(.orange)
-            Button { store.startEditing(row) } label: { Label("Edit", systemImage: "pencil") }
-                .tint(.blue)
+            if !row.folder { rowActions }
         }
         .contextMenu {
-            Button { store.startEditing(row) } label: { Label("Edit", systemImage: "pencil") }
-            Button { store.toggleSelected(row) } label: {
-                Label(row.selected ? "Deselect" : "Select", systemImage: row.selected ? "circle" : "checkmark.circle")
+            if !row.folder {
+                Button { store.startEditing(row) } label: { Label("Edit", systemImage: "pencil") }
+                Button { store.toggleSelected(row) } label: {
+                    Label(row.selected ? "Deselect" : "Select", systemImage: row.selected ? "circle" : "checkmark.circle")
+                }
+                Button(role: .destructive) { store.remove(row) } label: { Label("Remove", systemImage: "trash") }
             }
-            Button(role: .destructive) { store.remove(row) } label: { Label("Remove", systemImage: "trash") }
         }
+    }
+
+    /// What swiping a row offers. Not role: .destructive, which would remove the row before the core decides, perhaps after asking.
+    @ViewBuilder private var rowActions: some View {
+        Button { store.remove(row) } label: { Label("Remove", systemImage: "trash") }
+            .tint(.red)
+        Button { store.toggleSelected(row) } label: {
+            Label(row.selected ? "Deselect" : "Select", systemImage: row.selected ? "circle" : "checkmark.circle")
+        }
+        .tint(.orange)
+        Button { store.startEditing(row) } label: { Label("Edit", systemImage: "pencil") }
+            .tint(.blue)
     }
 }
 

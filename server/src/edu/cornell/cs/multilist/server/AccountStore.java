@@ -3,6 +3,8 @@ package edu.cornell.cs.multilist.server;
 import edu.cornell.cs.multilist.model.Id;
 import java.io.IOException;
 import java.sql.SQLException;
+import java.util.Collection;
+import java.util.List;
 
 /**
  * The server's users, their sign-ups in progress, and their sessions. Each method is a small
@@ -64,6 +66,18 @@ interface AccountStore {
 
 	/** End the session with this token hash, if there is one. */
 	void removeSession(String tokenHash) throws IOException, SQLException;
+
+	/**
+	 * Return the IDs of the lists that the user userId has shared, which their apps show under
+	 * Shared, in the order they were first shared.
+	 */
+	List<Id> sharedLists(Id userId) throws IOException, SQLException;
+
+	/** Record that the user userId shared the list rooted at itemId at now, if they have not already. */
+	void addSharedList(Id userId, Id itemId, long now) throws IOException, SQLException;
+
+	/** Forget that the user userId shared each list in itemIds, keeping the lists. */
+	void removeSharedLists(Id userId, Collection<Id> itemIds) throws IOException, SQLException;
 
 	/**
 	 * Return the space, in bytes, that the live items and the links that the user userId added

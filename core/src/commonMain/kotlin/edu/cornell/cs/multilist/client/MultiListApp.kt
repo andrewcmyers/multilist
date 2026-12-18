@@ -67,6 +67,8 @@ class Row internal constructor(
     val editing: Boolean,
     /** Whether the item is removed when complete. */
     val oneShot: Boolean,
+    /** Whether this is the Shared item, which shows the lists the user has shared and has no check box. */
+    val folder: Boolean,
 )
 
 /** A due date of a descendant, shown under the current item's own. [late] means it is past or after the item's due date. */
@@ -83,6 +85,11 @@ class View internal constructor(
     val shared: Boolean,
     /** The share link if the current item is published itself, and otherwise null. */
     val publishedLink: String?,
+    /**
+     * Whether the current item is the Shared item, which shows the lists the user has shared: it
+     * cannot be shared, and lists are added to it only by sharing them.
+     */
+    val folder: Boolean,
     val selected: Boolean,
     val showCompleted: Boolean,
     /** How the rows are sorted: "name", "date", or null for the order they were added. */
@@ -292,7 +299,7 @@ class MultiListApp @Throws(IllegalArgumentException::class) constructor(
             rows.add(
                 Row(
                     item.id().toString(), item.name(), item.isComplete(), item.hasIncompleteKids(), workspace.isSelected(item),
-                    item === editing, item.removeWhenComplete(),
+                    item === editing, item.removeWhenComplete(), workspace.isFolder(item),
                 ),
             )
         }
@@ -314,8 +321,9 @@ class MultiListApp @Throws(IllegalArgumentException::class) constructor(
             }
         }
         val shared = workspace.isShared(current)
+        val folder = workspace.isFolder(current)
         return View(
-            current.isRoot(), if (current.isRoot()) "" else position.topline(current), shared, workspace.publishedLink(),
+            current.isRoot(), if (current.isRoot()) "" else position.topline(current), shared, workspace.publishedLink(), folder,
             workspace.isSelected(current), current.showComplete(),
             when (current.sortOrder()) {
                 SortOrder.ALPHABETIC -> "name"
@@ -323,7 +331,7 @@ class MultiListApp @Throws(IllegalArgumentException::class) constructor(
                 null -> null
             },
             current.note(),
-            current.isRoot() || !current.isComplete() || shared,
+            !folder && (current.isRoot() || !current.isComplete() || shared),
             due?.getTimeMillis()?.toDouble(), due?.toString(), firstDue, lastDue, rows.toTypedArray(),
             if (workspace.selectionSize() == 0) null else position.copybufferDesc(),
         )

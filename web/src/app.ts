@@ -190,6 +190,10 @@ async function account(started: AccountStart): Promise<AccountResult | null> {
     warn(result.warning);
     return null;
   }
+  // Signing in adds Shared, which the next sync fills with the lists the account has shared.
+  persist();
+  render();
+  scheduleSync();
   return result;
 }
 
@@ -300,6 +304,9 @@ async function showAccount(): Promise<void> {
     }
     ended.pending.abandon();
   }
+  // Signing out removes Shared.
+  persist();
+  render();
   notify('Signed out.');
 }
 
@@ -471,16 +478,22 @@ function drawRow(row: Row): HTMLLIElement {
   if (row.completed) item.classList.add('completed');
   if (row.selected) item.classList.add('selected');
 
-  const check = document.createElement('input');
-  check.type = 'checkbox';
-  check.checked = row.completed;
-  check.setAttribute('aria-label', (row.hasIncompleteKids ? `Open ${row.name}` : `Complete ${row.name}`)
-    + (row.oneShot ? ', removed when complete' : ''));
-  check.addEventListener('click', (event) => {
-    event.preventDefault();
-    void perform(() => app.tap(row.id));
-  });
-  item.append(check);
+  if (row.folder) {
+    // Shared, which lists the lists the user has shared, has a folder in place of a check box.
+    item.classList.add('folder');
+    item.append(folderIcon());
+  } else {
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.checked = row.completed;
+    check.setAttribute('aria-label', (row.hasIncompleteKids ? `Open ${row.name}` : `Complete ${row.name}`)
+      + (row.oneShot ? ', removed when complete' : ''));
+    check.addEventListener('click', (event) => {
+      event.preventDefault();
+      void perform(() => app.tap(row.id));
+    });
+    item.append(check);
+  }
 
   if (editing === row.id) {
     const input = document.createElement('input');
@@ -522,14 +535,29 @@ function drawRow(row: Row): HTMLLIElement {
     );
     item.append(actions);
   }
-  const more = button('⋯', () => { rowMenu = rowMenu === row.id ? null : row.id; render(); }, 'more');
-  more.setAttribute('aria-label', `Actions for ${row.name}`);
-  item.append(more);
+  if (!row.folder) {
+    const more = button('⋯', () => { rowMenu = rowMenu === row.id ? null : row.id; render(); }, 'more');
+    more.setAttribute('aria-label', `Actions for ${row.name}`);
+    item.append(more);
+  }
   // Every item opens, to show or add its children. The arrow stands out when some are incomplete.
   const opens = button('›', () => { void perform(() => app.open(row.id)); }, row.hasIncompleteKids ? 'opens active' : 'opens');
   opens.setAttribute('aria-label', `Open ${row.name}`);
   item.append(opens);
   return item;
+}
+
+/** Return an outline of a folder, the mark of the Shared item. */
+function folderIcon(): SVGSVGElement {
+  const svgNamespace = 'http://www.w3.org/2000/svg';
+  const icon = document.createElementNS(svgNamespace, 'svg');
+  icon.setAttribute('class', 'folder-icon');
+  icon.setAttribute('viewBox', '0 0 24 24');
+  icon.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(svgNamespace, 'path');
+  path.setAttribute('d', 'M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5Z');
+  icon.append(path);
+  return icon;
 }
 
 function render(): void {
@@ -544,7 +572,8 @@ function render(): void {
     item.setAttribute('aria-checked', String(item.dataset.sort === view.sort));
   }
 
-  element('details').hidden = view.isRoot;
+  // Shared has no note or due date of its own.
+  element('details').hidden = view.isRoot || view.folder;
   const note = element<HTMLTextAreaElement>('note');
   if (document.activeElement !== note) note.value = view.note;
   element('due-controls').hidden = !view.showDue;
@@ -575,6 +604,12 @@ function render(): void {
   const rows = element('rows');
   rows.replaceChildren(...view.rows.map(drawRow));
   element('empty').hidden = view.rows.length > 0;
+  element('empty').textContent = view.folder ? 'Lists you share appear here, on every device you sign in to.' : 'No items yet.';
+  // Shared lists only the lists the user shares, so nothing is added to it here, and it is not shared itself.
+  element('new-item').hidden = view.folder;
+  for (const command of ['publish', 'attach', 'import', 'paste']) {
+    for (const control of document.querySelectorAll<HTMLButtonElement>(`[data-command="${command}"]`)) control.hidden = view.folder;
+  }
 }
 
 // Commands

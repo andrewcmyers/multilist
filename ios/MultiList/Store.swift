@@ -383,6 +383,10 @@ final class Store {
             warn(warning)
             return nil
         }
+        // Signing in adds Shared, which the next sync fills with the lists the account has shared.
+        persist()
+        render()
+        scheduleSync()
         return result
     }
 
@@ -508,6 +512,9 @@ final class Store {
             _ = try? await send(pending.request)
             pending.abandon()
         }
+        // Signing out removes Shared.
+        persist()
+        render()
         notify("Signed out.")
     }
 

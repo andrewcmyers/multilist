@@ -7,19 +7,29 @@ import edu.cornell.cs.multilist.model.Sharing.Snapshot
 import edu.cornell.cs.multilist.model.Sharing.Subscription
 import edu.cornell.cs.multilist.model.Sharing.SyncBatch
 import kotlin.jvm.JvmField
+import kotlin.jvm.JvmOverloads
+import kotlin.jvm.JvmStatic
 import kotlinx.serialization.json.JsonObject
 
 /**
- * One round of syncing: the requests for planned sync batches, sent one at a time in order, and
- * the results, applied together at the end. The caller sends each request from [next] and reports
+ * One round of syncing: the requests for planned sync batches, sent one at a time in order, then
+ * any for the Shared item, and the results, applied together at the end. The caller sends each request from [next] and reports
  * the outcome with [receive] or [fail], then calls [finish]. Sending stops after a batch with
  * pending actions fails, so that later actions are not sent before earlier ones. The requests
  * can be sent on another thread, but [finish] must run where the model is used.
  */
-class SyncRun(batches: List<SyncBatch>, private val token: String?) {
+class SyncRun @JvmOverloads constructor(
+    batches: List<SyncBatch>,
+    private val token: String?,
+    /** The update of the Shared item to make first, or null for none: see [SharedLists.plan]. */
+    private val shared: SharedLists? = null,
+) {
     private val batches = ArrayList(batches)
     private val updates = ArrayList<Update>()
     private var stopped = false
+
+    /** What the request from [next] was for: the Shared lists, a list to show under Shared, or a sync batch. */
+    private var sending: Any? = null
 
     /** Whether the server did not accept the session that the requests were sent in, which has ended. */
     var signedOut = false
@@ -39,13 +49,24 @@ class SyncRun(batches: List<SyncBatch>, private val token: String?) {
 
     /** Return the next request to send, or null if the run is complete. */
     fun next(): HttpRequest? {
-        if (stopped || updates.size == batches.size) return null
-        val batch = batches[updates.size]
-        return SharingProtocol.sync(batch.subscription.url, batch.actions(), token, batch.cursor)
+        sending = null
+        if (stopped) return null
+        if (updates.size < batches.size) {
+            val batch = batches[updates.size]
+            return SharingProtocol.sync(batch.subscription.url, batch.actions(), token, batch.cursor)
+        }
+        // Then the Shared item, once the edits are sent.
+        val (request, what) = shared?.next() ?: return null
+        sending = what
+        return request
     }
 
     /** Record the response, with HTTP status [status] and body [body], to the request from [next]. */
     fun receive(status: Int, body: String) {
+        if (sending != null) {
+            if (shared!!.receive(sending!!, status, body)) signedOut = true
+            return
+        }
         val batch = batches[updates.size]
         val update = Update(batch.subscription)
         updates.add(update)
@@ -65,6 +86,10 @@ class SyncRun(batches: List<SyncBatch>, private val token: String?) {
 
     /** Record that the request from [next] could not be sent or its response could not be read. */
     fun fail() {
+        if (sending != null) {
+            shared!!.fail(sending!!)
+            return
+        }
         val batch = batches[updates.size]
         val update = Update(batch.subscription)
         updates.add(update)
@@ -136,6 +161,7 @@ class SyncRun(batches: List<SyncBatch>, private val token: String?) {
             }
         }
         if (changed) sharing.pruneDetached(localRoot)
+        if (shared != null) changed = changed or shared.apply(sharing, localRoot)
         return SyncReport(changed, conflict, unavailable, error, reasons)
     }
 }
@@ -187,4 +213,82 @@ class SyncReport(
 
     /** Return a brief confirmation to show the user, or null if there is none. [manual] is whether the user asked for the sync. */
     fun notice(manual: Boolean): String? = if (manual && warning(manual) == null) "Shared lists synced." else null
+}
+
+/**
+ * The update of the Shared item in a [SyncRun]: a request for the lists the account has shared,
+ * which also sends the lists removed from Shared here and, once, those to claim; then a request
+ * for each listed checklist that this device does not follow yet, up to [MAX_FETCHES].
+ */
+class SharedLists private constructor(
+    private val origin: String,
+    token: String,
+    private val removed: List<Id>,
+    private val claim: List<Id>?,
+    /** The IDs of the lists this device follows. */
+    private val known: Set<Id>,
+) {
+    private val request = SharingProtocol.sharedLists(origin, token, removed, claim ?: emptyList())
+    private var sent = false
+    private var lists: List<Id>? = null
+    private val toFetch = ArrayDeque<Id>()
+    private val fetched = LinkedHashMap<Id, Sharing.Snapshot>()
+
+    /** Return the next request and what it is for, or null if there is none. */
+    internal fun next(): kotlin.Pair<HttpRequest, Any>? {
+        if (!sent) {
+            sent = true
+            return kotlin.Pair(request, this)
+        }
+        val id = toFetch.removeFirstOrNull() ?: return null
+        return kotlin.Pair(SharingProtocol.fetch(SharingProtocol.link(origin, id)), id)
+    }
+
+    /** Record the response to the request for [what]. Return whether the server did not accept the session. */
+    internal fun receive(what: Any, status: Int, body: String): Boolean {
+        try {
+            if (what === this) {
+                val ids = SharingProtocol.sharedLists(status, body)
+                lists = ids
+                for (id in ids) if (id !in known && toFetch.size < MAX_FETCHES) toFetch.add(id)
+            } else {
+                fetched[what as Id] = SharingProtocol.snapshot(status, body)
+            }
+        } catch (e: NotSignedIn) {
+            return true
+        } catch (e: SharingException) {
+            // An older server has no Shared lists; a list may have just been removed.
+        }
+        return false
+    }
+
+    /** Record that the request for [what] could not be sent or its response could not be read. */
+    internal fun fail(what: Any) {
+        if (what === this) toFetch.clear()
+    }
+
+    /** Apply what the server said to [sharing], whose subscriptions are attached under [localRoot]. Return whether the checklists changed. */
+    internal fun apply(sharing: Sharing, localRoot: Item): Boolean {
+        val ids = lists ?: return false
+        if (sharing.folder?.origin != origin) return false
+        return sharing.applySharedLists(localRoot, ids, fetched, removed, claim != null)
+    }
+
+    companion object {
+        /** The most lists to fetch in one run; the rest come in later runs. */
+        private const val MAX_FETCHES = 20
+
+        /**
+         * Return the update of the Shared item of [sharing] in the session [token], or null if it
+         * has none or there is no session. Unless [due], return null when there is nothing to send.
+         */
+        @JvmStatic
+        fun plan(sharing: Sharing, token: String?, due: Boolean): SharedLists? {
+            val folder = sharing.folder ?: return null
+            if (token == null) return null
+            if (!due && !folder.claim && folder.removals.isEmpty()) return null
+            val known = sharing.subscriptions().filter { it.url.startsWith(folder.origin + "/") }.map { it.rootId() }.toSet()
+            return SharedLists(folder.origin, token, ArrayList(folder.removals), if (folder.claim) known.toList() else null, known)
+        }
+    }
 }

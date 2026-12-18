@@ -71,6 +71,10 @@ public final class SharingServer {
 	/** Accounts are at ROOT_PATH + "account", which is never an item ID. */
 	private static final String ACCOUNT_PATH = ROOT_PATH + "account";
 	private static final int MAX_ACCOUNT_BODY = 4096;
+	/** The path of a signed-in user's list of shared lists, which their apps show under Shared. */
+	private static final String SHARED_PATH = ACCOUNT_PATH + "/shared";
+	/** The most list IDs one request to SHARED_PATH may claim or remove, and its largest body. */
+	private static final int MAX_SHARED_CHANGES = 1000, MAX_SHARED_BODY = 64 * 1024;
 	/**
 	 * A list of 10,000 items takes about 4 MB as JSON. A published list must fit in
 	 * SharingProtocol.MAX_RESPONSE, which the clients read, so keep bytes well below it.
@@ -182,6 +186,11 @@ public final class SharingServer {
 			}
 			try {
 				String auth = exchange.getRequestHeaders().getFirst("Authorization");
+				if (requestPath.equals(SHARED_PATH)) {
+					if (!method.equals("POST")) throw new RequestFailure(404);
+					send(exchange, 200, sharedLists(accounts.user(auth), read(exchange, MAX_SHARED_BODY)));
+					return;
+				}
 				if (requestPath.equals(ACCOUNT_PATH) || requestPath.startsWith(ACCOUNT_PATH + "/")) {
 					JSONObject body = method.equals("POST") ? read(exchange, MAX_ACCOUNT_BODY) : null;
 					send(exchange, 200, accounts.handle(method, requestPath.substring(ACCOUNT_PATH.length()), body, auth));
@@ -205,6 +214,10 @@ public final class SharingServer {
 					// Report only after the transaction commits, since a store may retry it.
 					if (published[0] != null) {
 						System.out.println(Instant.now().truncatedTo(ChronoUnit.SECONDS) + " " + published[0]);
+					}
+					// Each list a user shares appears under Shared in their apps.
+					if (user != null && !reply.getJSONArray("items").isEmpty()) {
+						store.addSharedList(user.id(), id, System.currentTimeMillis());
 					}
 					send(exchange, 200, reply);
 				} else if (path.length == 1 && method.equals("GET") && openedInBrowser(exchange)) {
@@ -239,6 +252,47 @@ public final class SharingServer {
 				send(exchange, 503, new JSONObject().put("message", "Sharing storage is temporarily unavailable."));
 			}
 		}
+	}
+
+	/**
+	 * Answer a request from user for the lists they have shared: first forget those in the body's
+	 * "remove" array, and record those in its "claim" array that user created, which are lists
+	 * shared before Shared existed; then return the IDs of the shared lists that the server still
+	 * has, as "lists".
+	 */
+	private JSONObject sharedLists(User user, JSONObject body) throws IOException, SQLException, RequestFailure {
+		if (user == null) throw RequestFailure.signIn("Sign in first.");
+		List<Id> remove = ids(body.optJSONArray("remove", new JSONArray()));
+		List<Id> claim = ids(body.optJSONArray("claim", new JSONArray()));
+		if (!remove.isEmpty()) store.removeSharedLists(user.id(), remove);
+		if (!claim.isEmpty()) {
+			JSONObject owned = store.transact(false, view -> {
+				JSONObject found = new JSONObject();
+				for (ItemRow row : view.items(claim).values()) {
+					if (user.id().equals(row.owner()) && !row.retired()) found.put(row.id().toString(), true);
+				}
+				return found;
+			});
+			long now = System.currentTimeMillis();
+			for (Id id : claim) if (owned.has(id.toString())) store.addSharedList(user.id(), id, now);
+		}
+		List<Id> lists = store.sharedLists(user.id());
+		JSONObject live = store.transact(false, view -> {
+			JSONObject found = new JSONObject();
+			for (ItemRow row : view.items(lists).values()) if (!row.retired()) found.put(row.id().toString(), true);
+			return found;
+		});
+		JSONArray reply = new JSONArray();
+		for (Id id : lists) if (live.has(id.toString())) reply.put(id.toString());
+		return new JSONObject().put("lists", reply);
+	}
+
+	/** Return the IDs in values, of which there may be at most MAX_SHARED_CHANGES. */
+	private static List<Id> ids(JSONArray values) throws RequestFailure {
+		if (values.length() > MAX_SHARED_CHANGES) throw new RequestFailure(413);
+		List<Id> ids = new ArrayList<>();
+		for (int i = 0; i < values.length(); i++) ids.add(Wire.id(values.getString(i)));
+		return ids;
 	}
 
 	/** Run request, in a transaction that writes if write is true or the request asks for one. */

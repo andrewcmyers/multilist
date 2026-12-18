@@ -63,7 +63,7 @@ final class MySqlPublicationStore implements PublicationStore {
 					"SELECT stamp FROM store_stamps LIMIT 0", "SELECT owner_id, stamp FROM store_links LIMIT 0",
 					"SELECT owner_id, size_bytes FROM store_items LIMIT 0", "SELECT " + USER_COLUMNS + " FROM account_users LIMIT 0",
 					"SELECT email FROM account_signups LIMIT 0", "SELECT reason FROM store_receipts LIMIT 0", "SELECT token_hash FROM account_sessions LIMIT 0",
-					"SELECT code_hash FROM account_pairings LIMIT 0")) {
+					"SELECT code_hash FROM account_pairings LIMIT 0", "SELECT item_id FROM account_shared_lists LIMIT 0")) {
 				try (PreparedStatement statement = connection.prepareStatement(check)) {
 					statement.executeQuery().close();
 				}
@@ -244,6 +244,31 @@ final class MySqlPublicationStore implements PublicationStore {
 	public void removeSession(String tokenHash) throws SQLException {
 		try (Connection connection = autocommit()) {
 			execute(connection, "DELETE FROM account_sessions WHERE token_hash = ?", tokenHash);
+		}
+	}
+
+	@Override
+	public List<Id> sharedLists(Id userId) throws SQLException {
+		try (Connection connection = autocommit()) {
+			return query(connection, "SELECT item_id FROM account_shared_lists WHERE user_id = ? ORDER BY added_ms, item_id",
+					r -> id(r, 1), userId);
+		}
+	}
+
+	@Override
+	public void addSharedList(Id userId, Id itemId, long now) throws SQLException {
+		try (Connection connection = autocommit()) {
+			execute(connection, "INSERT IGNORE INTO account_shared_lists (user_id, item_id, added_ms) VALUES (?, ?, ?)",
+					userId, itemId, now);
+		}
+	}
+
+	@Override
+	public void removeSharedLists(Id userId, Collection<Id> itemIds) throws SQLException {
+		try (Connection connection = autocommit()) {
+			for (Id itemId : itemIds) {
+				execute(connection, "DELETE FROM account_shared_lists WHERE user_id = ? AND item_id = ?", userId, itemId);
+			}
 		}
 	}
 

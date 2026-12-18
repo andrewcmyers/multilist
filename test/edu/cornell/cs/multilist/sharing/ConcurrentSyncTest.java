@@ -163,6 +163,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 			PublishedStateConvergenceTest.branchMovesAndLostReply(this);
 			WorkspaceSyncTest.run(origin, key);
 			WorkspaceSyncTest.disconnect(origin, key);
+			WorkspaceSyncTest.shared(origin, key);
 			GlobalStoreTest.run(origin, key);
 			AccountTest.run(origin);
 			if (mysql) concurrentAliasWrites();
@@ -1069,7 +1070,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 	/** Empty the MySQL test database after the server stops, in foreign-key order. */
 	@Override public void close() throws SQLException {
 		if (!mysql) return;
-		List<String> tables = List.of("account_pairings", "account_sessions", "account_signups", "account_users", "store_receipts", "store_retirement_visibility", "store_completion_ids",
+		List<String> tables = List.of("account_shared_lists", "account_pairings", "account_sessions", "account_signups", "account_users", "store_receipts", "store_retirement_visibility", "store_completion_ids",
 				"store_links", "store_entry_points", "store_stamps", "store_retired_links", "store_items", "store_state");
 		try (Connection db = mysqlConnection()) {
 			db.setAutoCommit(false);
