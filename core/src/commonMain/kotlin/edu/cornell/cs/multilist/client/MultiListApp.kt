@@ -80,6 +80,8 @@ class DueNote internal constructor(val label: String, val name: String, val date
 /** What to show for the current item. */
 @JsExport
 class View internal constructor(
+    /** The current item's ID, which is that of one of the rows after going up from it. */
+    val id: String,
     val isRoot: Boolean,
     /** The current item's name and its other parents, or "" at the root. */
     val title: String,
@@ -328,7 +330,7 @@ class MultiListApp @Throws(IllegalArgumentException::class) constructor(
         val shared = workspace.isShared(current)
         val folder = workspace.isFolder(current)
         return View(
-            current.isRoot(), if (current.isRoot()) "" else position.topline(current), shared, workspace.publishedLink(), folder,
+            current.id().toString(), current.isRoot(), if (current.isRoot()) "" else position.topline(current), shared, workspace.publishedLink(), folder,
             workspace.isSelected(current), current.showComplete(),
             when (current.sortOrder()) {
                 SortOrder.ALPHABETIC -> "name"

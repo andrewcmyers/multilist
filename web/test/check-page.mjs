@@ -406,6 +406,23 @@ try {
   await iphone.open(`${origin}/multilist/app/`);
   await sleep(500);
   assert.ok(await iphone.eval('document.querySelector("a[data-android-app]").hidden'), 'An iPhone is not offered the Android app');
+  // Going up shows the item just left, though it is far down its list. A past-due item's box is red.
+  for (let i = 1; i <= 40; i++) await iphone.add(`Task ${i}`);
+  await iphone.clickRow('Task 35', '.opens');
+  assert.equal(await iphone.title(), 'Task 35');
+  await iphone.eval('window.scrollTo(0, 0)');
+  await iphone.eval('(() => { const due = document.getElementById("due"); due.value = "2020-01-01T09:00"; due.dispatchEvent(new Event("change")); })()');
+  await iphone.click('#up');
+  await iphone.until('document.getElementById("title").textContent === "MultiList"', 'going up');
+  const shown = `(() => {
+    const row = Array.from(document.querySelectorAll("#rows .row")).find((r) => r.querySelector(".name").textContent === "Task 35");
+    const box = row.getBoundingClientRect();
+    return box.top >= document.querySelector("header").getBoundingClientRect().bottom && box.bottom <= innerHeight;
+  })()`;
+  assert.ok(await iphone.eval('scrollY > 0') && await iphone.eval(shown), 'Going up scrolls to the item just left');
+  const boxColor = (name) => iphone.eval(`getComputedStyle(Array.from(document.querySelectorAll("#rows .row")).find((r) => r.querySelector(".name").textContent === ${JSON.stringify(name)}).querySelector("input[type=checkbox]")).borderTopColor`);
+  assert.notEqual(await boxColor('Task 35'), await boxColor('Task 34'), 'A late item has a box of another color');
+  assert.ok(await iphone.eval('Array.from(document.querySelectorAll("#rows .overdue .name"), (n) => n.textContent).join() === "Task 35"'), 'Only the late item is marked late');
   for (const page of [a, b, c, iphone]) {
     assert.deepEqual(page.errors.filter((error) => !refused.test(error)), [], `${page.name} reported errors`);
   }

@@ -570,8 +570,13 @@ function folderIcon(): SVGSVGElement {
   return icon;
 }
 
+/** The ID of the item whose children were last drawn, or null before the first drawing. */
+let shownId: string | null = null;
+
 function render(): void {
   const view: View = app.view();
+  const previous = shownId;
+  shownId = view.id;
   const title = element('title');
   title.textContent = view.isRoot ? 'MultiList' : view.title;
   title.classList.toggle('selected', view.selected);
@@ -613,6 +618,11 @@ function render(): void {
 
   const rows = element('rows');
   rows.replaceChildren(...view.rows.map(drawRow));
+  if (previous !== null && previous !== view.id) {
+    // After going up, as in the phone apps, the item just left is in view.
+    const left = view.rows.findIndex((row) => row.id === previous);
+    if (left >= 0) rows.children[left].scrollIntoView({ block: 'center' });
+  }
   element('empty').hidden = view.rows.length > 0;
   element('empty').textContent = view.folder ? 'Lists you share appear here, on every device you sign in to.' : 'No items yet.';
   // Shared lists only the lists the user shares, so nothing is added to it here, and it is not shared itself.

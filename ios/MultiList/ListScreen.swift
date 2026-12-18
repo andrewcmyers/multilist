@@ -11,37 +11,43 @@ struct ListScreen: View {
     var body: some View {
         @Bindable var store = store
         NavigationStack {
-            List {
-                if !store.drafts.isEmpty {
-                    Button { Task { await store.reviewDrafts() } } label: {
-                        Label(store.drafts.count == 1 ? "The server rejected a shared edit. Review it."
-                            : "The server rejected \(store.drafts.count) shared edits. Review them.",
-                            systemImage: "exclamationmark.triangle")
+            ScrollViewReader { scroller in
+                List {
+                    if !store.drafts.isEmpty {
+                        Button { Task { await store.reviewDrafts() } } label: {
+                            Label(store.drafts.count == 1 ? "The server rejected a shared edit. Review it."
+                                : "The server rejected \(store.drafts.count) shared edits. Review them.",
+                                systemImage: "exclamationmark.triangle")
+                        }
+                        .foregroundStyle(Color("Late"))
                     }
-                    .foregroundStyle(Color("Late"))
-                }
-                if !store.view.isRoot && !store.view.folder { DetailsSection() }
-                Section {
-                    ForEach(store.rows, id: \.id) { RowView(row: $0) }
-                    if store.rows.isEmpty {
-                        Text(store.view.folder ? "Lists you share appear here, on every device you sign in to." : "No items yet.")
-                            .foregroundStyle(.secondary)
+                    if !store.view.isRoot && !store.view.folder { DetailsSection() }
+                    Section {
+                        ForEach(store.rows, id: \.id) { RowView(row: $0) }
+                        if store.rows.isEmpty {
+                            Text(store.view.folder ? "Lists you share appear here, on every device you sign in to." : "No items yet.")
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
-            }
-            .listStyle(.plain)
-            .refreshable { await store.sync(manual: true) }
-            .simultaneousGesture(edgeSwipe)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { toolbar }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: 0) {
-                    if let selection = store.view.selection { SelectionBar(selection: selection) }
-                    // Shared shows the lists the user shares, so nothing is added to it here.
-                    if !store.view.folder { NewItemBar() }
+                .listStyle(.plain)
+                .onChange(of: store.view.id) { left, _ in
+                    // After going up, as in the Android app, the item just left is in view.
+                    if store.rows.contains(where: { $0.id == left }) { scroller.scrollTo(left, anchor: .center) }
                 }
+                .refreshable { await store.sync(manual: true) }
+                .simultaneousGesture(edgeSwipe)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { toolbar }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    VStack(spacing: 0) {
+                        if let selection = store.view.selection { SelectionBar(selection: selection) }
+                        // Shared shows the lists the user shares, so nothing is added to it here.
+                        if !store.view.folder { NewItemBar() }
+                    }
+                }
+                .overlay(alignment: .top) { MessagesView() }
             }
-            .overlay(alignment: .top) { MessagesView() }
         }
         .sheet(item: $store.dialog) { DialogSheet(dialog: $0) }
         .sheet(item: $store.exported) { ActivityView(url: $0.url) }
