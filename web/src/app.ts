@@ -59,6 +59,8 @@ let editing: string | null = null;
 /** The ID of the row whose actions are shown, if any. */
 let rowMenu: string | null = null;
 let syncing = false;
+/** Whether the user asked to sync while a sync was running, so another follows it. */
+let syncAsked = false;
 let syncTimer: number | undefined;
 
 function messageOf(error: unknown): string {
@@ -259,9 +261,10 @@ async function signUp(origin: string, email = ''): Promise<boolean> {
   if (!answer) return false;
   const started = await account(app.signUp(origin, answer.values.email, answer.values.password));
   if (!started) return signUp(origin, answer.values.email);
-  // Until the server sends email, it returns the confirmation code to this page.
-  const shown = started.code == null ? 'Enter the code sent to your email address.'
-    : `This server cannot send email yet, so here is your confirmation code: ${started.code}`;
+  // A server that is not set up to send email returns the confirmation code to this page.
+  const shown = started.code == null
+    ? `Enter the code emailed to ${answer.values.email.trim()}. It can take a minute to arrive; check any spam folder too.`
+    : `This server is not set up to send email, so here is your confirmation code: ${started.code}`;
   for (;;) {
     const confirmation = await ask('Confirm your email address', shown, [
       { name: 'code', label: 'Confirmation code', value: started.code ?? '', autocomplete: 'one-time-code' },
@@ -408,7 +411,8 @@ async function complete(started: Started): Promise<boolean> {
 /** Sync shared checklists: all of them if manual, and otherwise those in view, when due. */
 async function sync(manual: boolean): Promise<void> {
   if (syncing) {
-    if (manual) notify('Already syncing.');
+    // Sync again when this one ends, so that the user sees the result of the sync they asked for.
+    if (manual) syncAsked = true;
     return;
   }
   syncing = true;
@@ -440,7 +444,12 @@ async function sync(manual: boolean): Promise<void> {
     if (result.notice) notify(result.notice);
   } finally {
     syncing = false;
-    scheduleSync();
+    if (syncAsked) {
+      syncAsked = false;
+      void sync(true);
+    } else {
+      scheduleSync();
+    }
   }
 }
 

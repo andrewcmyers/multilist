@@ -242,6 +242,206 @@ final class AccountTest {
 	}
 
 	/** A server of the test's own, started with a configuration file. */
+	/**
+	 * With an SMTP server configured, sign-up emails the code instead of returning it, at most once
+	 * a minute to an address, and fails without keeping the sign-up if the email is refused. The
+	 * SMTP server is a fake that records what it receives.
+	 */
+	static void email(Path dir) throws Exception {
+		try (FakeSmtp smtp = new FakeSmtp()) {
+			Path config = dir.resolve("mail.properties");
+			ServerConfig.empty().with("port", "0").with("storage", "memory").with("mail.smtp.host", "127.0.0.1")
+					.with("mail.smtp.port", String.valueOf(smtp.port())).with("mail.smtp.security", "none")
+					.with("mail.from", "MultiList <multilist@example.com>").with("mail.helo", "test.example.com").write(config);
+			Server server = new Server(config);
+			try {
+				String email = "mail-" + id() + "@example.com";
+				Response started = send(SharingProtocol.signUp(server.origin, email, PASSWORD), 200);
+				assert code(started) == null : "The code is emailed, not shown on the page.";
+				String message = smtp.take();
+				assert message.contains("MAIL FROM:<multilist@example.com>") && message.contains("RCPT TO:<" + email + ">") : message;
+				assert message.contains("\r\nFrom: MultiList <multilist@example.com>\r\n") && message.contains("\r\nTo: " + email + "\r\n")
+						&& message.contains("\r\nSubject: Your MultiList confirmation code\r\n") : message;
+				java.util.regex.Matcher code = java.util.regex.Pattern.compile("confirmation code is (\\d{6})\\.").matcher(message);
+				assert code.find() : message;
+
+				// Asking again within a minute sends nothing.
+				String again = errorMessage(send(SharingProtocol.signUp(server.origin, email, PASSWORD), 429));
+				assert again.startsWith("A code was sent to this address less than a minute ago.") : again;
+				assert smtp.received() == 0;
+
+				// The emailed code creates the account.
+				assert session(send(SharingProtocol.confirm(server.origin, email, code.group(1)), 200)).account.email.equals(email);
+
+				// A refused email fails the sign-up, which is not kept.
+				smtp.refuseRecipients = true;
+				String refused = "refused-" + id() + "@example.com";
+				String failure = errorMessage(send(SharingProtocol.signUp(server.origin, refused, PASSWORD), 503));
+				assert failure.equals("The server could not send the confirmation email. Try again later.") : failure;
+				smtp.take();
+				send(SharingProtocol.confirm(server.origin, refused, "123456"), 410);
+				smtp.refuseRecipients = false;
+
+				// An address the server cannot send to is refused before anything is sent.
+				send(SharingProtocol.signUp(server.origin, "caf\u00e9-" + id() + "@example.com", PASSWORD), 400);
+				assert smtp.received() == 0;
+			} finally {
+				server.stop();
+			}
+
+			// --test-email sends a test message.
+			Process test = new ProcessBuilder(java(), "-cp", System.getProperty("java.class.path"),
+					"edu.cornell.cs.multilist.server.SharingServer", config.toString(), "--test-email", "operator@example.com")
+					.redirectErrorStream(true).start();
+			String output = new String(test.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+			assert test.waitFor() == 0 && output.contains("accepted a test message to operator@example.com") : output;
+			String message = smtp.take();
+			assert message.contains("RCPT TO:<operator@example.com>") && message.contains("MultiList test message") : message;
+
+			// Over STARTTLS, with a self-signed certificate: accepted only with mail.smtp.verify=false.
+			smtp.offerTls(dir);
+			ServerConfig tls = ServerConfig.load(config).with("mail.smtp.security", "starttls");
+			for (boolean verify : new boolean[] {false, true}) {
+				Path tlsConfig = dir.resolve("mail-tls-" + verify + ".properties");
+				tls.with("mail.smtp.verify", String.valueOf(verify)).write(tlsConfig);
+				Process check = new ProcessBuilder(java(), "-cp", System.getProperty("java.class.path"),
+						"edu.cornell.cs.multilist.server.SharingServer", tlsConfig.toString(), "--test-email", "tls@example.com")
+						.redirectErrorStream(true).start();
+				String result = new String(check.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+				int status = check.waitFor();
+				if (verify) {
+					assert status != 0 && result.contains("PKIX") : "An unknown certificate is refused: " + result;
+				} else {
+					assert status == 0 : result;
+					String sent = smtp.take();
+					assert sent.contains("STARTTLS") && sent.contains("[TLS]") && sent.contains("RCPT TO:<tls@example.com>") : sent;
+				}
+			}
+		}
+		System.out.println("Sign-up emailed confirmation codes through SMTP, at most once a minute to an address.");
+	}
+
+	/**
+	 * A fake SMTP server on a loopback port, which accepts every message, or refuses every
+	 * recipient while refuseRecipients is set, and records each conversation's commands and data.
+	 */
+	private static final class FakeSmtp implements AutoCloseable {
+		private final java.net.ServerSocket socket = new java.net.ServerSocket(0, 5, java.net.InetAddress.getLoopbackAddress());
+		private final java.util.concurrent.BlockingQueue<String> messages = new java.util.concurrent.LinkedBlockingQueue<>();
+		volatile boolean refuseRecipients;
+		/** Offers STARTTLS with a self-signed certificate once set. */
+		private volatile javax.net.ssl.SSLSocketFactory tls;
+
+		FakeSmtp() throws IOException {
+			Thread accept = new Thread(() -> {
+				while (!socket.isClosed()) {
+					try (java.net.Socket client = socket.accept()) {
+						converse(client);
+					} catch (IOException e) {
+						// Closed, or the client went away.
+					}
+				}
+			});
+			accept.setDaemon(true);
+			accept.start();
+		}
+
+		int port() {
+			return socket.getLocalPort();
+		}
+
+		/** Offer STARTTLS from now on, with a new self-signed certificate kept in dir. */
+		void offerTls(Path dir) throws Exception {
+			Path store = dir.resolve("smtp.p12");
+			Process keytool = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
+					"-genkeypair", "-keystore", store.toString(), "-storetype", "PKCS12", "-storepass", "changeit",
+					"-alias", "smtp", "-keyalg", "EC", "-dname", "CN=127.0.0.1", "-validity", "1")
+					.redirectErrorStream(true).start();
+			String output = new String(keytool.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+			if (keytool.waitFor() != 0) throw new AssertionError("keytool failed: " + output);
+			java.security.KeyStore keys = java.security.KeyStore.getInstance("PKCS12");
+			try (java.io.InputStream in = Files.newInputStream(store)) {
+				keys.load(in, "changeit".toCharArray());
+			}
+			javax.net.ssl.KeyManagerFactory managers = javax.net.ssl.KeyManagerFactory.getInstance("PKIX");
+			managers.init(keys, "changeit".toCharArray());
+			javax.net.ssl.SSLContext context = javax.net.ssl.SSLContext.getInstance("TLS");
+			context.init(managers.getKeyManagers(), null, null);
+			tls = context.getSocketFactory();
+		}
+
+		private void converse(java.net.Socket client) throws IOException {
+			StringBuilder transcript = new StringBuilder();
+			try {
+				converse(client, transcript);
+			} finally {
+				messages.add(transcript.toString());
+			}
+		}
+
+		private void converse(java.net.Socket client, StringBuilder transcript) throws IOException {
+			BufferedReader in = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.US_ASCII));
+			java.io.Writer out = new java.io.OutputStreamWriter(client.getOutputStream(), StandardCharsets.US_ASCII);
+			// After STARTTLS, the client speaks first.
+			if (!(client instanceof javax.net.ssl.SSLSocket)) {
+				out.write("220 fake.example.com ESMTP\r\n");
+				out.flush();
+			}
+			for (String line; (line = in.readLine()) != null; ) {
+				transcript.append(line).append("\r\n");
+				String command = line.toUpperCase(java.util.Locale.ROOT);
+				if (command.startsWith("EHLO")) {
+					boolean offer = tls != null && !(client instanceof javax.net.ssl.SSLSocket);
+					out.write("250-fake.example.com\r\n" + (offer ? "250-STARTTLS\r\n" : "") + "250 8BITMIME\r\n");
+				} else if (command.startsWith("STARTTLS") && tls != null) {
+					out.write("220 Ready to start TLS\r\n");
+					out.flush();
+					javax.net.ssl.SSLSocket secure = (javax.net.ssl.SSLSocket) tls.createSocket(client, null, client.getPort(), false);
+					secure.setUseClientMode(false);
+					secure.startHandshake();
+					transcript.append("[TLS]\r\n");
+					converse(secure, transcript);
+					return;
+				} else if (command.startsWith("RCPT") && refuseRecipients) {
+					out.write("550 No such user\r\n");
+				} else if (command.startsWith("DATA")) {
+					out.write("354 Go ahead\r\n");
+					out.flush();
+					for (String data; (data = in.readLine()) != null && !data.equals("."); ) {
+						transcript.append(data.startsWith("..") ? data.substring(1) : data).append("\r\n");
+					}
+					out.write("250 Queued\r\n");
+				} else if (command.startsWith("QUIT")) {
+					out.write("221 Bye\r\n");
+					out.flush();
+					break;
+				} else if (command.startsWith("RSET") || command.startsWith("NOOP")) {
+					out.write("250 OK\r\n");
+				} else {
+					out.write("250 OK\r\n");
+				}
+				out.flush();
+			}
+		}
+
+		/** Return the next conversation, waiting up to ten seconds for it. */
+		String take() throws InterruptedException {
+			String message = messages.poll(10, TimeUnit.SECONDS);
+			if (message == null) throw new AssertionError("No message reached the SMTP server.");
+			return message;
+		}
+
+		/** Return how many conversations are waiting to be taken. */
+		int received() {
+			return messages.size();
+		}
+
+		@Override
+		public void close() throws IOException {
+			socket.close();
+		}
+	}
+
 	private static final class Server {
 		final Process process;
 		final String origin;

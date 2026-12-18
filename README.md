@@ -194,8 +194,10 @@ that do not make it larger. Sharing a list and adding to one need an account
 on the server. Create one in the web app: choose **Account…** and then
 **Create an account**, or open `/multilist/app/#signup`, which the phone's
 sign-in dialog opens in the browser. You choose a password and then enter a
-confirmation code. The server cannot send email yet, so it shows the code on
-the page, which means it does not yet confirm that you own the address.
+confirmation code, which the server emails to you. It sends a code to an
+address at most once a minute, and at most 100 codes an hour in all. A server
+with no SMTP server configured shows the code on the page instead, which means
+it does not confirm that you own the address.
 Signing in gives the app a session token, which it keeps instead of the
 password. A session lasts until you sign out or leave it unused for a year.
 
@@ -217,6 +219,13 @@ Signing out removes Shared from the device, unless some lists are only there;
 then it stays as an ordinary list. Each server has its own Shared, and a
 device signed in before Shared existed adds the lists it follows that you
 created, once.
+
+To email codes, set `mail.smtp.host` and `mail.from` in the server's
+configuration, and the other `mail.` settings your SMTP server needs; see
+[the example configuration](server/server.properties.example). A password for
+the SMTP server goes in an owner-only file named by `mail.smtp.password.file`.
+Check the settings with `./server/run.sh CONFIG_FILE --test-email ADDRESS`,
+which sends a test message and exits.
 
 Each user has a quota, the space in bytes that the items and links they add
 may use: 512 bytes for an item plus its text, and 128 for a link. Text that

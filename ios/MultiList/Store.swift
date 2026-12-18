@@ -455,9 +455,9 @@ final class Store {
         guard let started = await account(app.signUp(server: origin, email: address, password: answer.value("password"))) else {
             return await signUp(origin, email: address)
         }
-        // Until the server sends email, it returns the confirmation code to the app.
-        let shown = started.code.map { "This server cannot send email yet, so here is your confirmation code: \($0)" }
-            ?? "Enter the code sent to your email address."
+        // A server that is not set up to send email returns the confirmation code to the app.
+        let shown = started.code.map { "This server is not set up to send email, so here is your confirmation code: \($0)" }
+            ?? "Enter the code emailed to \(address). It can take a minute to arrive; check any spam folder too."
         while true {
             guard let confirmation = await ask("Confirm your email address", shown,
                 fields: [Field(name: "code", label: "Confirmation code", value: started.code ?? "", kind: .code)],

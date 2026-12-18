@@ -14,6 +14,23 @@ port=8765
 # build over it to update it; the server reads it on each download.
 #android.apk.file=MultiList.apk
 
+# Optional: email confirmation codes for sign-up through this SMTP server. Without it, the web
+# app shows the code on the page, so addresses are not really confirmed. Check the settings with
+# ./server/run.sh CONFIG_FILE --test-email ADDRESS
+#mail.smtp.host=smtp.example.edu
+# starttls (the default), ssl for TLS from the start, or none.
+#mail.smtp.security=starttls
+# The default is 25, or 465 with ssl.
+#mail.smtp.port=25
+# false accepts any certificate, as some campus relays need.
+#mail.smtp.verify=true
+# If the SMTP server needs you to sign in (over TLS only):
+#mail.smtp.user=multilist
+#mail.smtp.password.file=smtp-password
+#mail.from=MultiList <multilist@example.edu>
+# The name to greet the SMTP server with; by default this host's name.
+#mail.helo=lists.example.edu
+
 # Storage: file, memory, or mysql.
 storage=mysql
 

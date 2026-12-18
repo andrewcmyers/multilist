@@ -104,11 +104,20 @@ public final class SharingServer {
 	public static void main(String[] args) throws IOException, SQLException {
 		boolean localDebug = args.length == 2 && args[1].equals("--local-debug");
 		boolean setQuota = args.length == 4 && args[1].equals("--set-quota");
-		if (args.length != 1 && !localDebug && !setQuota) {
+		boolean testEmail = args.length == 3 && args[1].equals("--test-email");
+		if (args.length != 1 && !localDebug && !setQuota && !testEmail) {
 			throw new IllegalArgumentException(
-					"Usage: SharingServer CONFIG_FILE [--local-debug | --set-quota EMAIL BYTES]");
+					"Usage: SharingServer CONFIG_FILE [--local-debug | --set-quota EMAIL BYTES | --test-email ADDRESS]");
 		}
 		ServerConfig config = ServerConfig.load(Path.of(args[0]));
+		Mailer mailer = Mailer.fromConfig(config);
+		if (testEmail) {
+			if (mailer == null) throw new IllegalArgumentException("Set mail.smtp.host and mail.from in " + args[0] + " first.");
+			mailer.send(args[2], "MultiList test message", "This message tests the MultiList sharing server's email settings.\n"
+					+ "Confirmation codes will reach this address the same way.\n");
+			System.out.println("The SMTP server accepted a test message to " + args[2] + ".");
+			return;
+		}
 		if (config.optional("publishing.key.file") != null) {
 			// On stderr, so that the first line on stdout is still the one that gives the port.
 			System.err.println("publishing.key.file is no longer used: users sign in instead. Remove it from "
@@ -131,7 +140,7 @@ public final class SharingServer {
 		String quota = config.optional("accounts.initial.quota");
 		long initialQuota = quota == null ? INITIAL_QUOTA : Long.parseLong(quota);
 		Path androidApp = config.optionalPath("android.apk.file");
-		SharingServer state = new SharingServer(store, localDebug, androidApp, initialQuota);
+		SharingServer state = new SharingServer(store, localDebug, androidApp, initialQuota, mailer);
 		System.setProperty("sun.net.httpserver.maxReqTime", "10");
 		HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", config.port()), 16);
 		server.createContext("/", state::handle);
@@ -139,6 +148,9 @@ public final class SharingServer {
 		server.start();
 		System.out.println("MultiList sharing server listening on " + server.getAddress());
 		if (localDebug) System.out.println("Local debug: anyone may share lists without signing in. Do not expose this server.");
+		if (mailer == null) {
+			System.out.println("No mail.smtp.host is set, so sign-up shows confirmation codes on the page instead of emailing them.");
+		}
 		if (androidApp != null && !Files.isRegularFile(androidApp)) {
 			System.out.println("The Android app is not offered until this file exists: " + androidApp);
 		}
@@ -152,10 +164,10 @@ public final class SharingServer {
 			int serverItems, int serverLinks) {}
 
 	/** Serve checklists using the selected transaction store, giving new users initialQuota bytes. */
-	private SharingServer(PublicationStore store, boolean localDebug, Path androidApp, long initialQuota) {
+	private SharingServer(PublicationStore store, boolean localDebug, Path androidApp, long initialQuota, Mailer mailer) {
 		this.androidApp = androidApp;
 		this.store = store;
-		accounts = new Accounts(store, initialQuota);
+		accounts = new Accounts(store, initialQuota, mailer);
 		this.localDebug = localDebug;
 		limits = localDebug ? DEBUG_LIMITS : STANDARD_LIMITS;
 	}

@@ -6,6 +6,7 @@ usage() {
 Usage: ./server/run.sh [--data-dir DIR] [--local-debug] [--in-memory]
        ./server/run.sh [--local-debug] CONFIG_FILE
        ./server/run.sh [--data-dir DIR | CONFIG_FILE] --set-quota EMAIL BYTES
+       ./server/run.sh CONFIG_FILE --test-email ADDRESS
 
 With no CONFIG_FILE, run locally on port 8765 and connect a USB Android phone
 automatically. Local data is stored in DIR, by default
@@ -20,6 +21,9 @@ a server that others can reach.
 
 With --set-quota, set the space that a user's lists may use, in bytes, and exit.
 For file storage, stop the server first.
+
+With --test-email, send a test message to ADDRESS through the SMTP server that
+CONFIG_FILE configures for confirmation codes, and exit.
 EOF
 }
 
@@ -92,6 +96,7 @@ config_file=
 local_debug=false
 in_memory=false
 set_quota=()
+test_email=""
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -106,6 +111,11 @@ while [[ $# -gt 0 ]]; do
             [[ $# -ge 3 && $3 =~ ^[0-9]+$ ]] || { usage >&2; exit 2; }
             set_quota=(--set-quota "$2" "$3")
             shift 2
+            ;;
+        --test-email)
+            [[ $# -ge 2 && -n $2 ]] || { usage >&2; exit 2; }
+            test_email=$2
+            shift
             ;;
         --help|-h) usage; exit 0 ;;
         -*) usage >&2; exit 2 ;;
@@ -124,6 +134,10 @@ if [[ -n "$config_file" ]]; then
     local_setup=false
 fi
 if [[ ${#set_quota[@]} -gt 0 ]] && ($in_memory || $local_debug); then usage >&2; exit 2; fi
+if [[ -n "$test_email" ]] && ($in_memory || $local_debug || [[ -z "$config_file" ]] || [[ ${#set_quota[@]} -gt 0 ]]); then
+    usage >&2
+    exit 2
+fi
 port=8765
 
 command -v java >/dev/null || fail "Install JDK 17 or newer."
@@ -172,6 +186,10 @@ fi
 cp -R "$repo/server/build/install/server/lib" "$stage/lib"
 classpath="$stage/lib/*"
 server_args=("$config_file")
+if [[ -n "$test_email" ]]; then
+    java -cp "$classpath" edu.cornell.cs.multilist.server.SharingServer "${server_args[@]}" --test-email "$test_email"
+    exit
+fi
 if [[ ${#set_quota[@]} -gt 0 ]]; then
     java -cp "$classpath" edu.cornell.cs.multilist.server.SharingServer "${server_args[@]}" "${set_quota[@]}"
     exit

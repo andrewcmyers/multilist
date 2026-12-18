@@ -25,9 +25,11 @@ import org.json.JSONObject;
  * Users and their sessions: signing up, confirming an email address, signing in and out, and
  * finding the user that a request's bearer token belongs to.
  *
- * <p>Signing up takes an email address and a password and returns a confirmation code, which
- * the user enters to create the account. Until the server can send email, the code is returned
- * to the page that asked for it, so the address is not really confirmed. Signing in returns a
+ * <p>Signing up takes an email address and a password and emails a confirmation code, which the
+ * user enters to create the account. A server configured with no SMTP server instead returns the
+ * code to the page that asked for it, so the address is not really confirmed. To keep the sign-up
+ * form from being used to flood an inbox, a code is sent to an address at most once a minute,
+ * and the server sends at most MAX_EMAILS_PER_HOUR codes an hour. Signing in returns a
  * session token, a random string that the client keeps and sends as a bearer token; the server
  * keeps only its hash. A session ends when the user signs out, or after a year without use.
  *
@@ -47,6 +49,9 @@ final class Accounts {
 	private static final Pattern EMAIL = Pattern.compile("[^@\\s]+@[^@\\s]+\\.[^@\\s]+");
 	private static final int MIN_PASSWORD = 8, MAX_PASSWORD = 200;
 	private static final long PAIRING_LIFETIME = 10 * 60 * 1000L;
+	/** How long to wait before sending another code to the same address. */
+	private static final long RESEND_INTERVAL = 60 * 1000L;
+	private static final int MAX_EMAILS_PER_HOUR = 100;
 	/** Pairing codes have 8 characters from these 31, which are hard to mistake for one another: about 40 bits. */
 	private static final String PAIRING_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 	/** Wrong pairing codes allowed in THROTTLE_WINDOW, from anyone, before more are refused. */
@@ -55,6 +60,10 @@ final class Accounts {
 
 	private final AccountStore store;
 	private final long initialQuota;
+	/** Sends confirmation codes, or null to return them to the page instead. */
+	private final Mailer mailer;
+	/** Confirmation emails sent: the count, and when the first in the hour was. */
+	private final long[] emailsSent = new long[2];
 	private final SecureRandom random = new SecureRandom();
 	/** A password hash to check when there is no user, so that a missing user takes as long as a wrong password. */
 	private final String decoy;
@@ -63,10 +72,11 @@ final class Accounts {
 	/** Wrong pairing codes: the count, and when the first in the window was. */
 	private final long[] wrongCodes = new long[2];
 
-	/** Keep users in store, giving each new one initialQuota bytes of space. */
-	Accounts(AccountStore store, long initialQuota) {
+	/** Keep users in store, giving each new one initialQuota bytes of space, and send codes with mailer, if not null. */
+	Accounts(AccountStore store, long initialQuota, Mailer mailer) {
 		this.store = store;
 		this.initialQuota = initialQuota;
+		this.mailer = mailer;
 		decoy = hashPassword(UUID.randomUUID().toString());
 	}
 
@@ -106,16 +116,55 @@ final class Accounts {
 		};
 	}
 
-	/** Start a sign-up, replacing any earlier one for the address, and return its confirmation code. */
+	/**
+	 * Start a sign-up, replacing any earlier one for the address, and email its confirmation code;
+	 * or, with no mailer, return the code.
+	 */
 	private JSONObject signUp(String email, String password) throws IOException, SQLException, RequestFailure {
 		if (store.userByEmail(email) != null) {
 			throw new RequestFailure(409, "An account already uses this email address. Sign in instead.");
 		}
+		long now = System.currentTimeMillis();
+		if (mailer != null) {
+			if (!Mailer.canSendTo(email)) throw new RequestFailure(400, "Enter an email address.");
+			Signup earlier = store.signup(email);
+			if (earlier != null && now - (earlier.expires() - CODE_LIFETIME) < RESEND_INTERVAL) {
+				throw new RequestFailure(429, "A code was sent to this address less than a minute ago. "
+						+ "Check your email, including any spam folder.");
+			}
+			synchronized (emailsSent) {
+				if (now - emailsSent[1] >= 60 * 60 * 1000L) {
+					emailsSent[0] = 0;
+					emailsSent[1] = now;
+				}
+				if (emailsSent[0] >= MAX_EMAILS_PER_HOUR) {
+					throw new RequestFailure(429, "The server has sent many confirmation codes recently. Try again later.");
+				}
+				emailsSent[0]++;
+			}
+		}
 		String code = String.format("%06d", random.nextInt(1_000_000));
-		store.putSignup(new Signup(email, hashPassword(password), codeHash(email, code),
-				System.currentTimeMillis() + CODE_LIFETIME, 0));
-		// Until the server sends email, the page that signed up shows the code.
-		return new JSONObject().put("email", email).put("code", code);
+		store.putSignup(new Signup(email, hashPassword(password), codeHash(email, code), now + CODE_LIFETIME, 0));
+		if (mailer == null) {
+			// Without email, the page that signed up shows the code.
+			return new JSONObject().put("email", email).put("code", code);
+		}
+		try {
+			mailer.send(email, "Your MultiList confirmation code", confirmation(code));
+		} catch (IOException e) {
+			System.err.println("Could not send a confirmation code: " + e.getMessage());
+			store.removeSignup(email);
+			throw new RequestFailure(503, "The server could not send the confirmation email. Try again later.");
+		}
+		return new JSONObject().put("email", email);
+	}
+
+	/** Return the text of the email that gives a confirmation code. */
+	private static String confirmation(String code) {
+		return "Your MultiList confirmation code is " + code + ".\n\n"
+				+ "Enter it within " + CODE_LIFETIME / 60_000 + " minutes to finish creating your account.\n\n"
+				+ "If you did not ask to create a MultiList account, you can ignore this email.\n"
+				+ "No account is created without the code.\n";
 	}
 
 	/** Create the account of a sign-up whose code is right, and start a session for it. */

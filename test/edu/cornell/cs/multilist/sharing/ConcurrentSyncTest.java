@@ -174,6 +174,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 		}
 		retryAfterRestart(interrupted);
 		AccountTest.quotas(Files.createTempDirectory("multilist-quotas"));
+		AccountTest.email(Files.createTempDirectory("multilist-mail"));
 	}
 
 	/** Check browser and HEAD requests that name no checklist. */
