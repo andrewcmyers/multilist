@@ -486,6 +486,7 @@ function drawRow(row: Row): HTMLLIElement {
   item.dataset.id = row.id;
   if (row.completed) item.classList.add('completed');
   if (row.selected) item.classList.add('selected');
+  if (row.late) item.classList.add('overdue');
 
   if (row.folder) {
     // Shared, which lists the lists the user has shared, has a folder in place of a check box.

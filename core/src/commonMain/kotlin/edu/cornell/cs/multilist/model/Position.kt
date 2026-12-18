@@ -206,6 +206,21 @@ class Position(private val model: Model) {
         return r
     }
 
+    /**
+     * Return whether [item] is late at [now]: it is incomplete, and its own due date or that of
+     * an incomplete descendant is before [now]. Uses and adds to [cache], as [analyzeDates] does.
+     */
+    fun isLate(cache: MutableMap<Item, DateAnalysis>, item: Item, now: ItemDate): Boolean {
+        if (item.isComplete()) return false
+        val due = item.dueDate()
+        if (due != null && due.isBefore(now)) return true
+        val first = analyzeDates(cache, item).first
+        return first != null && first.isBefore(now)
+    }
+
+    /** Return whether [item] is late at [now], as [isLate] with a cache of its own defines it. */
+    fun isLate(item: Item, now: ItemDate): Boolean = isLate(HashMap(), item, now)
+
     /** Return whether [date] is earlier than [first], or [first] is absent. */
     private fun isEarlier(date: ItemDate, first: ItemDate?): Boolean = first == null || date.isBefore(first)
 

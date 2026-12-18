@@ -69,6 +69,8 @@ class Row internal constructor(
     val oneShot: Boolean,
     /** Whether this is the Shared item, which shows the lists the user has shared and has no check box. */
     val folder: Boolean,
+    /** Whether the item is incomplete and it or an incomplete descendant is past due, so its box is red. */
+    val late: Boolean,
 )
 
 /** A due date of a descendant, shown under the current item's own. [late] means it is past or after the item's due date. */
@@ -294,12 +296,15 @@ class MultiListApp @Throws(IllegalArgumentException::class) constructor(
         val current = position.current()
         val rows = ArrayList<Row>()
         val editing = workspace.editedItem()
+        val now = MilliDate(currentTimeMillis())
+        val dates = HashMap<Item, Position.DateAnalysis>()
         for (item in position.items()) {
             if (!current.showComplete() && item.isComplete()) continue
+            val folder = workspace.isFolder(item)
             rows.add(
                 Row(
                     item.id().toString(), item.name(), item.isComplete(), item.hasIncompleteKids(), workspace.isSelected(item),
-                    item === editing, item.removeWhenComplete(), workspace.isFolder(item),
+                    item === editing, item.removeWhenComplete(), folder, !folder && position.isLate(dates, item, now),
                 ),
             )
         }

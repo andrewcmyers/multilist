@@ -171,6 +171,7 @@ main { padding: 0.5rem 0.75rem 2rem; }
   background: none;
   cursor: pointer;
 }
+.row.overdue input[type="checkbox"] { border-color: var(--late); }
 .row input[type="checkbox"]:checked { border-color: var(--muted); background: var(--muted); }
 .row input[type="checkbox"]:checked::before {
   content: "";

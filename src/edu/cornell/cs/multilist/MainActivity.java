@@ -148,7 +148,9 @@ public class MainActivity extends Activity {
 			/** Things still to do: the arrows of items with incomplete kids, and unchecked boxes. */
 			ikArrowColor = Color.argb(255, 32, 200, 255),
 			/** Completed items, in the web app's muted gray for dark themes. */
-			completedColor = Color.argb(255, 156, 163, 175);
+			completedColor = Color.argb(255, 156, 163, 175),
+			/** The boxes of late items, in the web app's red for dark themes. */
+			lateColor = Color.argb(255, 252, 129, 129);
 
 	int md5(byte[] b) {
 		MessageDigest md = null;
@@ -1598,7 +1600,8 @@ public class MainActivity extends Activity {
 
 	/**
 	 * Show a completed item quietly, as the web app does: a gray box and gray, struck-out text.
-	 * An incomplete item's box is in the arrows' cyan, so that what is left to do stands out.
+	 * An incomplete item's box is in the arrows' cyan, so that what is left to do stands out, or
+	 * red if the item or an incomplete descendant is past due.
 	 */
 	private void showCompletion(CheckBox cb, Item k) {
 		if (isFolder(k)) {
@@ -1615,7 +1618,8 @@ public class MainActivity extends Activity {
 		boolean complete = k.isComplete();
 		if (normalTextColor == null) normalTextColor = cb.getTextColors();
 		// A bold box, as in the web app, which the platform's thin one is not.
-		cb.setButtonDrawable(new CheckBoxDrawable(complete ? completedColor : ikArrowColor,
+		int boxColor = complete ? completedColor : pos.isLate(k, AndroidDateFactory.now()) ? lateColor : ikArrowColor;
+		cb.setButtonDrawable(new CheckBoxDrawable(boxColor,
 				getResources().getDisplayMetrics().density));
 		cb.setTextColor(complete ? ColorStateList.valueOf(completedColor) : normalTextColor);
 		// A box whose name is being edited has no label.

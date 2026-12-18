@@ -148,10 +148,10 @@ private struct RowView: View {
                 .accessibilityLabel("Open \(row.name)")
             } else {
                 Button { store.tap(row) } label: {
-                    // What is left to do stands out in cyan, as in the Android app; what is done is gray.
+                    // What is left to do stands out in cyan, or red if late, as in the Android app; what is done is gray.
                     Image(systemName: row.completed ? "checkmark.square.fill" : "square")
                         .font(.title2.weight(row.completed ? .regular : .semibold))
-                        .foregroundStyle(row.completed ? Color.secondary : Color("Incomplete"))
+                        .foregroundStyle(row.completed ? Color.secondary : row.late ? Color("Late") : Color("Incomplete"))
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel((row.hasIncompleteKids ? "Open \(row.name)" : row.completed ? "Reopen \(row.name)" : "Complete \(row.name)")
