@@ -1614,7 +1614,9 @@ public class MainActivity extends Activity {
 		}
 		boolean complete = k.isComplete();
 		if (normalTextColor == null) normalTextColor = cb.getTextColors();
-		cb.setButtonTintList(ColorStateList.valueOf(complete ? completedColor : ikArrowColor));
+		// A bold box, as in the web app, which the platform's thin one is not.
+		cb.setButtonDrawable(new CheckBoxDrawable(complete ? completedColor : ikArrowColor,
+				getResources().getDisplayMetrics().density));
 		cb.setTextColor(complete ? ColorStateList.valueOf(completedColor) : normalTextColor);
 		// A box whose name is being edited has no label.
 		if (cb.getTag() != k) return;
