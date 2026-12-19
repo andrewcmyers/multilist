@@ -40,6 +40,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.concurrent.Executors;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -61,6 +63,11 @@ public final class SharingServer {
 	private static final String APP_PATH = ROOT_PATH + "app/";
 	/** Where the web app's menu downloads the Android app, when android.apk.file is set. */
 	private static final String APK_PATH = APP_PATH + "MultiList.apk";
+	/**
+	 * A web app file through its version's path, v/VERSION/NAME, by which the page loads its
+	 * script and style sheet so that a browser fetches them afresh when they change.
+	 */
+	private static final Pattern VERSIONED_APP_FILE = Pattern.compile("v/([0-9a-f]+)/(.+)");
 	/** The files of the web app, by path under APP_PATH, read from the resources once. */
 	private static final Map<String, byte[]> APP_FILES = new ConcurrentHashMap<>();
 	/** The web app loads only its own files and talks only to this server. */
@@ -393,6 +400,15 @@ public final class SharingServer {
 			return;
 		}
 		String name = path.isEmpty() ? "index.html" : path;
+		// A file of the current version never changes, so a browser may keep it. Another
+		// version's path, from a page loaded before the server changed, gets the current file.
+		boolean lasting = false;
+		Matcher versioned = VERSIONED_APP_FILE.matcher(name);
+		if (versioned.matches()) {
+			byte[] version = appFile("version.txt");
+			lasting = version != null && versioned.group(1).equals(new String(version, StandardCharsets.UTF_8).trim());
+			name = versioned.group(2);
+		}
 		String type = contentType(name);
 		byte[] content = type == null || !name.matches("[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*")
 				? null : appFile(name);
@@ -401,8 +417,8 @@ public final class SharingServer {
 			return;
 		}
 		exchange.getResponseHeaders().set("Content-Type", type);
-		// Revalidate on each visit, so that a new server version's page is used at once.
-		exchange.getResponseHeaders().set("Cache-Control", "no-cache");
+		// Revalidate the page on each visit, so that a new server version's page is used at once.
+		exchange.getResponseHeaders().set("Cache-Control", lasting && !name.endsWith(".html") ? "max-age=31536000, immutable" : "no-cache");
 		exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
 		exchange.getResponseHeaders().set("Referrer-Policy", "no-referrer");
 		if (name.endsWith(".html")) exchange.getResponseHeaders().set("Content-Security-Policy", APP_POLICY);

@@ -29,7 +29,11 @@ val compileTypeScript by tasks.registering(Exec::class) {
     commandLine("node", compiler.get().asFile.absolutePath, "-p", file("tsconfig.json").absolutePath)
 }
 
-// The site as served: the page, its compiled script, and the core library.
+// The site as served: the page, its compiled script, and the core library. The page loads the
+// script and style sheet through v/VERSION/, a path that the server maps to the site itself, so
+// that a browser fetches them afresh whenever they change. The script's imports are relative,
+// so the core library comes through the same path. VERSION, a hash of the site's other files,
+// is in version.txt for the server.
 val site by tasks.registering(Sync::class) {
     group = "build"
     description = "Assembles the web app in build/site."
@@ -42,6 +46,25 @@ val site by tasks.registering(Sync::class) {
         into("core")
     }
     into(layout.buildDirectory.dir("site"))
+    doLast {
+        val dir = destinationDir
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        dir.walkTopDown().filter { it.isFile && it.name != "index.html" }
+            .sortedBy { it.relativeTo(dir).invariantSeparatorsPath }
+            .forEach {
+                digest.update(it.relativeTo(dir).invariantSeparatorsPath.toByteArray())
+                digest.update(it.readBytes())
+            }
+        val version = digest.digest().joinToString("") { "%02x".format(it) }.take(16)
+        val page = dir.resolve("index.html")
+        var html = page.readText()
+        for (reference in listOf("src=\"app.js\"", "href=\"style.css\"")) {
+            check(reference in html) { "index.html no longer has $reference" }
+            html = html.replace(reference, reference.replaceFirst("\"", "\"v/$version/"))
+        }
+        page.writeText(html)
+        dir.resolve("version.txt").writeText(version)
+    }
 }
 
 tasks.named("assemble") {

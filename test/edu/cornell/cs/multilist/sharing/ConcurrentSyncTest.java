@@ -46,6 +46,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -205,16 +207,29 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 		HttpClient client = HttpClient.newHttpClient();
 		HttpResponse<String> page = client.send(HttpRequest.newBuilder(URI.create(origin + "/multilist/app/"))
 				.timeout(Duration.ofSeconds(5)).build(), HttpResponse.BodyHandlers.ofString());
-		assert page.statusCode() == 200 && page.body().contains("<script type=\"module\" src=\"app.js\">");
+		Matcher script = Pattern.compile("<script type=\"module\" src=\"v/([0-9a-f]+)/app.js\">")
+				.matcher(page.body());
+		assert page.statusCode() == 200 && script.find() : "The page loads its script through its version's path";
+		String version = script.group(1);
 		assert page.headers().firstValue("Content-Type").orElse("").startsWith("text/html");
 		assert page.headers().firstValue("Content-Security-Policy").orElse("").contains("script-src 'self'");
-		for (String path : List.of("/multilist/app/app.js", "/multilist/app/core/multilist-core.mjs")) {
-			HttpResponse<Void> script = client.send(HttpRequest.newBuilder(URI.create(origin + path))
+		assert page.headers().firstValue("Cache-Control").orElse("").equals("no-cache");
+		// The current version's files last; others, and the plain paths, are checked on each use.
+		Map<String, String> caching = Map.of(
+				"/multilist/app/v/" + version + "/app.js", "max-age=31536000, immutable",
+				"/multilist/app/v/" + version + "/core/multilist-core.mjs", "max-age=31536000, immutable",
+				"/multilist/app/v/0123abcd/app.js", "no-cache",
+				"/multilist/app/app.js", "no-cache",
+				"/multilist/app/core/multilist-core.mjs", "no-cache");
+		for (Map.Entry<String, String> file : caching.entrySet()) {
+			HttpResponse<Void> response = client.send(HttpRequest.newBuilder(URI.create(origin + file.getKey()))
 					.timeout(Duration.ofSeconds(5)).build(), HttpResponse.BodyHandlers.discarding());
-			assert script.statusCode() == 200 && script.headers().firstValue("Content-Type").orElse("").startsWith("text/javascript")
-					: path;
+			assert response.statusCode() == 200 && response.headers().firstValue("Content-Type").orElse("").startsWith("text/javascript")
+					&& response.headers().firstValue("Cache-Control").orElse("").equals(file.getValue()) : file.getKey();
 		}
-		for (String path : List.of("/multilist/app/missing.js", "/multilist/app/../server.properties", "/multilist/app/.hidden.js", "/multilist/app/core/x.json", "/app/")) {
+		for (String path : List.of("/multilist/app/missing.js", "/multilist/app/../server.properties", "/multilist/app/.hidden.js",
+				"/multilist/app/core/x.json", "/app/", "/multilist/app/version.txt", "/multilist/app/v/" + version + "/version.txt",
+				"/multilist/app/v/" + version + "/../../server.properties", "/multilist/app/v/" + version + "/")) {
 			HttpResponse<Void> missing = client.send(HttpRequest.newBuilder(URI.create(origin + path))
 					.timeout(Duration.ofSeconds(5)).build(), HttpResponse.BodyHandlers.discarding());
 			assert missing.statusCode() == 404 : path;
