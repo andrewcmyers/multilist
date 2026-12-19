@@ -465,12 +465,18 @@ public final class SharingServer {
 		return new JSONObject(new String(bytes, StandardCharsets.UTF_8));
 	}
 
+	/** Respond with status and value as JSON, or for a HEAD request with only its headers. */
 	private static void send(HttpExchange exchange, int status, JSONObject value) throws IOException {
 		byte[] bytes = value.toString().getBytes(StandardCharsets.UTF_8);
 		exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
 		exchange.getResponseHeaders().set("Cache-Control", "no-store");
-		exchange.sendResponseHeaders(status, bytes.length);
-		exchange.getResponseBody().write(bytes);
+		if (exchange.getRequestMethod().equals("HEAD")) {
+			exchange.getResponseHeaders().set("Content-Length", Integer.toString(bytes.length));
+			exchange.sendResponseHeaders(status, -1);
+		} else {
+			exchange.sendResponseHeaders(status, bytes.length);
+			exchange.getResponseBody().write(bytes);
+		}
 	}
 
 	/** Return the numbers of live items and links, counted at most once a minute: the server-wide limits are approximate. */
