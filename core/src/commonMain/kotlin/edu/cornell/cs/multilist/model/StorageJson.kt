@@ -177,6 +177,7 @@ object StorageJson {
                     put("origin", folder.origin)
                     put("claim", folder.claim)
                     put("remove", WireJson.strings(folder.removals))
+                    put("add", WireJson.strings(folder.additions))
                 },
             )
         }
@@ -242,6 +243,8 @@ object StorageJson {
             sharing.folder = Sharing.SharedFolder(item, row.str("origin")).also {
                 it.claim = row.bool("claim")
                 it.removals.addAll(WireJson.ids(row.arr("remove")))
+                // State saved before lists could be added to Shared has none.
+                if (row.containsKey("add")) it.additions.addAll(WireJson.ids(row.arr("add")))
             }
         }
         return sharing

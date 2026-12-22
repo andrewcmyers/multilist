@@ -489,7 +489,7 @@ function drawRow(row: Row): HTMLLIElement {
   if (row.late) item.classList.add('overdue');
 
   if (row.folder) {
-    // Shared, which lists the lists the user has shared, has a folder in place of a check box.
+    // Shared, which lists the user's shared lists, has a folder in place of a check box.
     item.classList.add('folder');
     item.append(folderIcon());
   } else {
@@ -624,10 +624,11 @@ function render(): void {
     if (left >= 0) rows.children[left].scrollIntoView({ block: 'center' });
   }
   element('empty').hidden = view.rows.length > 0;
-  element('empty').textContent = view.folder ? 'Lists you share appear here, on every device you sign in to.' : 'No items yet.';
-  // Shared lists only the lists the user shares, so nothing is added to it here, and it is not shared itself.
+  element('empty').textContent = view.folder ? 'Lists you share, and shared items you add here, appear here on every device you sign in to.' : 'No items yet.';
+  // Shared holds only shared items, which are added to it by sharing lists or by selecting items
+  // and adding them here; it is not shared itself.
   element('new-item').hidden = view.folder;
-  for (const command of ['publish', 'attach', 'import', 'paste']) {
+  for (const command of ['publish', 'attach', 'import']) {
     for (const control of document.querySelectorAll<HTMLButtonElement>(`[data-command="${command}"]`)) control.hidden = view.folder;
   }
 }

@@ -29,7 +29,7 @@ class StorageJsonTest {
         assertEquals("https://lists.example", sharing.home())
     }
 
-    /** The Shared item, with its server, its claim, and removals not yet sent, survives a reload. */
+    /** The Shared item, with its server, its claim, and removals and additions not yet sent, survives a reload. */
     @Test
     fun roundTripTheSharedItem() {
         val root = Item()
@@ -40,6 +40,8 @@ class StorageJsonTest {
         assertFalse(sharing.createFolder(root, "https://lists.example"), "There is one Shared item.")
         val removed = randomId()
         sharing.noteRemovedFromFolder(listOf(removed))
+        val added = randomId()
+        sharing.folder!!.additions.add(added)
         assertEquals(sharing.folder!!.item, root.orderedKids().first(), "Shared comes first.")
         assertEquals("https://lists.example", sharing.home())
 
@@ -52,6 +54,7 @@ class StorageJsonTest {
         assertEquals("https://lists.example", folder.origin)
         assertTrue(folder.claim)
         assertEquals(setOf(removed), folder.removals)
+        assertEquals(setOf(added), folder.additions)
 
         assertTrue(restored.sharing().dissolveFolder(restored.root), "An empty Shared is removed.")
         assertEquals(null, restored.sharing().folder)

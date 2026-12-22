@@ -194,8 +194,9 @@ final class WorkspaceSyncTest {
 
 	/**
 	 * The Shared item: a user who signs in sees, under Shared at the top level, the lists they have
-	 * shared from any device, but not lists others shared with them. Removing a list from Shared
-	 * removes it there on every device and keeps the list. Signing out removes Shared.
+	 * shared from any device, and shared lists and items that they added to it, but not other
+	 * lists others shared with them. Removing a list from Shared removes it there on every device and
+	 * keeps the list. Signing out removes Shared.
 	 */
 	static void shared(String origin, String key) throws Exception {
 		String email = "shared-" + java.util.UUID.randomUUID() + "@example.com", password = "correct horse battery";
@@ -229,7 +230,7 @@ final class WorkspaceSyncTest {
 		sync(phone);
 		assert phoneShared.numKids() == 1 : "Only the lists the user shared are under Shared.";
 
-		// Shared refuses what would make it more than the lists the user shares.
+		// Shared refuses items that are not shared lists.
 		phone.open(phoneShared);
 		refuses(() -> phone.newItem(false, "Socks"));
 		refuses(() -> phone.publish(origin));
@@ -273,6 +274,49 @@ final class WorkspaceSyncTest {
 		sync(phone);
 		assert phoneShared.numKids() == 1;
 
+		// A list someone else shared, added to Shared, appears there on every device. Shared
+		// refuses a private list, and then adds nothing.
+		phone.toggleSelected(child(phone, "Party"));
+		phone.toggleSelected(child(phone, "Errands"));
+		phone.open(phoneShared);
+		refuses(phone::paste);
+		assert phoneShared.numKids() == 1;
+		phone.up();
+		phone.toggleSelected(child(phone, "Errands"));
+		phone.open(phoneShared);
+		phone.paste();
+		assert child(phone, "Party") != null && phoneShared.numKids() == 2;
+		phone.clearSelection();
+		phone.up();
+		sync(phone);
+		sync(tablet);
+		tablet.open(tabletShared);
+		assert tabletShared.numKids() == 2 && child(tablet, "Party") != null;
+		tablet.up();
+		sync(phone);
+		assert phoneShared.numKids() == 2 : "The server kept the list added to Shared.";
+
+		// So does an item in a shared list, which other devices then follow through its own link.
+		phone.open(child(phone, "Party"));
+		phone.newItem(false, "Cake");
+		sync(phone);
+		phone.toggleSelected(child(phone, "Cake"));
+		phone.up();
+		phone.open(phoneShared);
+		phone.paste();
+		assert child(phone, "Cake") != null && phoneShared.numKids() == 3;
+		phone.clearSelection();
+		phone.up();
+		sync(phone);
+		sync(tablet);
+		tablet.open(tabletShared);
+		Item cake = child(tablet, "Cake");
+		assert tabletShared.numKids() == 3 && cake != null && tablet.isShared(cake);
+		assert tablet.getModel().sharing().publishedRoot(cake) != null : "The tablet follows the item through its own link.";
+		tablet.up();
+		sync(phone);
+		assert phoneShared.numKids() == 3 : "The server kept the item added to Shared.";
+
 		// Signing out removes Shared, unless lists are only there: then it stays as a private list.
 		phone.signOut(origin);
 		assert !phone.isFolder(phoneShared) && !phone.getModel().root.hasKid(phoneShared);
@@ -281,7 +325,7 @@ final class WorkspaceSyncTest {
 		sync(watch);
 		Item watchShared = first(watch);
 		watch.signOut(origin);
-		assert !watch.isFolder(watchShared) && watch.getModel().root.hasKid(watchShared) && watchShared.numKids() == 1;
+		assert !watch.isFolder(watchShared) && watch.getModel().root.hasKid(watchShared) && watchShared.numKids() == 3;
 		System.out.println("Shared showed each user's shared lists on every device they signed in to.");
 	}
 

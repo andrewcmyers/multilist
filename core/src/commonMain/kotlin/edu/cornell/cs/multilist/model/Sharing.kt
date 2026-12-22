@@ -29,6 +29,9 @@ class Sharing {
 
         /** The IDs of lists removed from Shared on this device, which the server has not yet forgotten. */
         internal val removals: MutableSet<Id> = LinkedHashSet()
+
+        /** The IDs of items added to Shared on this device, which the server has not yet recorded. */
+        internal val additions: MutableSet<Id> = LinkedHashSet()
     }
 
     /** The complete visible graph of one publication. */
@@ -489,41 +492,83 @@ class Sharing {
     }
 
     /**
-     * Return the IDs of the lists among [children], children of the Shared item, for
-     * [noteRemovedFromFolder] once they are removed. Call it first, since removing a list that is
+     * Return the IDs of the shared items among [children], children of the Shared item, for
+     * [noteRemovedFromFolder] once they are removed. Call it first, since removing an item that is
      * only under Shared stops following it.
      */
-    fun folderLists(children: Collection<Item>): List<Id> = children.filter { publishedRoot(it) != null }.map { it.id() }
+    fun folderLists(children: Collection<Item>): List<Id> = children.filter { inFolderServer(it) }.map { it.id() }
+
+    /** Return whether [item] is shared on the Shared item's server, so that it can be under Shared. */
+    private fun inFolderServer(item: Item): Boolean {
+        val origin = folder?.origin ?: return false
+        return subscriptions.values.any { it.url.startsWith("$origin/") && it.reaches(item) }
+    }
 
     /** Note that the lists [ids], from [folderLists], were removed from the Shared item, so that the server forgets them. */
     fun noteRemovedFromFolder(ids: Collection<Id>) {
-        folder?.removals?.addAll(ids)
+        val folder = folder ?: return
+        folder.additions.removeAll(ids.toSet())
+        folder.removals.addAll(ids)
+    }
+
+    /**
+     * Show [items] under the Shared item, and ask the server to show them there on every device
+     * the account signs in to, like the lists the user shares. Each must be a shared item on the
+     * Shared item's server: a shared list, such as one opened from a link, or any item in one.
+     * Devices then follow each through its own link, so it stays when the list it came from goes.
+     * A private item is refused rather than shared, so that sharing stays a deliberate act.
+     *
+     * @throws Item.Warning, changing nothing, if there is no Shared item or one of [items] is not
+     *   such an item.
+     */
+    @Throws(Item.Warning::class)
+    fun addToFolder(items: Collection<Item>) {
+        val folder = folder ?: throw Item.Warning("Sign in to add items to Shared.")
+        for (item in items) {
+            if (item === folder.item) throw Item.Warning("Shared can't be added to itself.")
+            if (inFolderServer(item)) continue
+            if (subscription(item) != null) {
+                throw Item.Warning("${item.name()} is shared through another server, so it can't be added to Shared.")
+            }
+            throw Item.Warning("Only shared items can be added to Shared. Share ${item.name()} first.")
+        }
+        for (item in items) {
+            folder.removals.remove(item.id())
+            folder.additions.add(item.id())
+            if (!folder.item.hasKid(item) && !item.reachableItems().contains(folder.item)) attach(folder.item, item)
+        }
     }
 
     /**
      * Show under the Shared item the lists [lists], which the server says the account has shared,
      * in that order, given [fetched], the snapshots of those that no subscription here follows yet,
      * and [localRoot], under which subscriptions are attached. The server has forgotten
-     * [removed] and, if [claimed], has added the lists this device asked it to claim. Lists that
-     * left the server's list are removed from Shared, unless edits to them are still pending. Return
-     * whether the checklists changed.
+     * [removed], recorded [added], and, if [claimed], added the lists this device asked it to
+     * claim. Lists that left the server's list are removed from Shared, unless edits to them are
+     * still pending or they were added here since. Return whether the checklists changed.
      */
     internal fun applySharedLists(
         localRoot: Item,
         lists: List<Id>,
         fetched: Map<Id, Snapshot>,
         removed: Collection<Id>,
+        added: Collection<Id>,
         claimed: Boolean,
     ): Boolean {
         val folder = folder ?: return false
         folder.removals.removeAll(removed.toSet())
+        folder.additions.removeAll(added.toSet())
         if (claimed) folder.claim = false
         if (!localRoot.reachableItems().contains(folder.item)) return false
         var changed = false
         val wanted = LinkedHashSet(lists)
         for (child in folder.item.orderedKids().toList()) {
-            val subscription = publishedRoot(child) ?: continue
-            if (child.id() in wanted || child.id() in folder.removals || subscription.pending.isNotEmpty()) continue
+            if (!inFolderServer(child)) continue
+            if (child.id() in wanted || child.id() in folder.removals || child.id() in folder.additions
+                || publishedRoot(child)?.pending?.isNotEmpty() == true
+            ) {
+                continue
+            }
             folder.item.detachKid(child)
             changed = true
         }

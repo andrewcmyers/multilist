@@ -212,11 +212,13 @@ fields also work with password managers.
 
 When you sign in, **Shared** appears at the top of your lists, with a folder
 in place of a check box. It shows every list you have shared from any device
-you were signed in on, so a new device has them all as soon as it syncs. It
-does not show lists that others shared with you and you only opened. A list
-stays where it was when you share it; Shared also links to it. Removing a list
-from Shared removes it there on all your devices, and the list itself stays
-shared. Shared cannot be shared, and you add to it only by sharing a list.
+you were signed in on, so a new device has them all as soon as it syncs. A
+list stays where it was when you share it; Shared also links to it. Lists that
+others shared with you, and items in shared lists, appear there only if you
+add them: select them, open Shared, and choose Add here. Shared holds only
+shared items, from its own server. Removing an item from Shared removes it
+there on all your devices, and the item itself stays shared. Shared cannot be
+shared.
 Signing out removes Shared from the device, unless some lists are only there;
 then it stays as an ordinary list. Each server has its own Shared, and a
 device signed in before Shared existed adds the lists it follows that you

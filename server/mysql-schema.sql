@@ -136,7 +136,7 @@ CREATE TABLE IF NOT EXISTS account_pairings (
     FOREIGN KEY (user_id) REFERENCES account_users (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
 
--- The lists each user has shared, which their apps show under Shared. Removing a list from Shared
+-- The lists each user has shared or added to Shared, which their apps show under Shared. Removing a list from Shared
 -- removes only its row here.
 CREATE TABLE IF NOT EXISTS account_shared_lists (
     user_id BINARY(16) NOT NULL,

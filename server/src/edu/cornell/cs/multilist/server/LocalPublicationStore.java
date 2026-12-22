@@ -65,7 +65,7 @@ final class LocalPublicationStore implements PublicationStore {
 	private final Map<String, Pairing> pairings = new HashMap<>();
 
 	private record Pairing(Id user, long expires) {}
-	/** The lists each user has shared, by user ID, in the order they were shared. */
+	/** The lists under each user's Shared item, by user ID, in the order they were shared or added. */
 	private final Map<Id, LinkedHashSet<Id>> sharedLists = new HashMap<>();
 	/** The space each user's live items and links use, by user ID. */
 	private final Map<Id, Long> usage = new HashMap<>();

@@ -80,8 +80,8 @@ public final class SharingServer {
 	private static final int MAX_ACCOUNT_BODY = 4096;
 	/** The path of a signed-in user's list of shared lists, which their apps show under Shared. */
 	private static final String SHARED_PATH = ACCOUNT_PATH + "/shared";
-	/** The most list IDs one request to SHARED_PATH may claim or remove, and its largest body. */
-	private static final int MAX_SHARED_CHANGES = 1000, MAX_SHARED_BODY = 64 * 1024;
+	/** The most list IDs one request to SHARED_PATH may remove, add, or claim, each, and its largest body. */
+	private static final int MAX_SHARED_CHANGES = 1000, MAX_SHARED_BODY = 160 * 1024;
 	/**
 	 * A list of 10,000 items takes about 4 MB as JSON. A published list must fit in
 	 * SharingProtocol.MAX_RESPONSE, which the clients read, so keep bytes well below it.
@@ -274,26 +274,31 @@ public final class SharingServer {
 	}
 
 	/**
-	 * Answer a request from user for the lists they have shared: first forget those in the body's
-	 * "remove" array, and record those in its "claim" array that user created, which are lists
-	 * shared before Shared existed; then return the IDs of the shared lists that the server still
+	 * Answer a request from user for the lists under their Shared item, which are the lists they
+	 * have shared and those they added to it: first forget those in the body's "remove" array;
+	 * record those in its "add" array, which may be lists others shared, since knowing a list's ID
+	 * is the right to use it; and record those in its "claim" array that user created, which are
+	 * lists shared before Shared existed. Then return the IDs of the lists that the server still
 	 * has, as "lists".
 	 */
 	private JSONObject sharedLists(User user, JSONObject body) throws IOException, SQLException, RequestFailure {
 		if (user == null) throw RequestFailure.signIn("Sign in first.");
 		List<Id> remove = ids(body.optJSONArray("remove", new JSONArray()));
+		List<Id> add = ids(body.optJSONArray("add", new JSONArray()));
 		List<Id> claim = ids(body.optJSONArray("claim", new JSONArray()));
 		if (!remove.isEmpty()) store.removeSharedLists(user.id(), remove);
-		if (!claim.isEmpty()) {
-			JSONObject owned = store.transact(false, view -> {
+		if (!add.isEmpty() || !claim.isEmpty()) {
+			JSONObject accepted = store.transact(false, view -> {
 				JSONObject found = new JSONObject();
+				for (ItemRow row : view.items(add).values()) if (!row.retired()) found.put(row.id().toString(), true);
 				for (ItemRow row : view.items(claim).values()) {
 					if (user.id().equals(row.owner()) && !row.retired()) found.put(row.id().toString(), true);
 				}
 				return found;
 			});
 			long now = System.currentTimeMillis();
-			for (Id id : claim) if (owned.has(id.toString())) store.addSharedList(user.id(), id, now);
+			for (Id id : add) if (accepted.has(id.toString())) store.addSharedList(user.id(), id, now);
+			for (Id id : claim) if (accepted.has(id.toString())) store.addSharedList(user.id(), id, now);
 		}
 		List<Id> lists = store.sharedLists(user.id());
 		JSONObject live = store.transact(false, view -> {

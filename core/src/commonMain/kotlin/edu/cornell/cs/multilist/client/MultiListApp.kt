@@ -67,7 +67,7 @@ class Row internal constructor(
     val editing: Boolean,
     /** Whether the item is removed when complete. */
     val oneShot: Boolean,
-    /** Whether this is the Shared item, which shows the lists the user has shared and has no check box. */
+    /** Whether this is the Shared item, which shows the lists the user has shared or added to it and has no check box. */
     val folder: Boolean,
     /** Whether the item is incomplete and it or an incomplete descendant is past due, so its box is red. */
     val late: Boolean,
@@ -90,8 +90,8 @@ class View internal constructor(
     /** The share link if the current item is published itself, and otherwise null. */
     val publishedLink: String?,
     /**
-     * Whether the current item is the Shared item, which shows the lists the user has shared: it
-     * cannot be shared, and lists are added to it only by sharing them.
+     * Whether the current item is the Shared item, which shows the lists the user has shared or
+     * added to it: it cannot be shared, and only shared items are added to it.
      */
     val folder: Boolean,
     val selected: Boolean,

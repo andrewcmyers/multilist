@@ -181,13 +181,14 @@ object SharingProtocol {
 
     /**
      * Return a request for the lists that the account of the session [token] on the server at
-     * [origin] has shared, which first forgets the lists [remove] and records the lists [claim]
-     * that the account created. [sharedLists] reads the response.
+     * [origin] has shared, which first forgets the lists [remove], records the lists [add], and
+     * records those of the lists [claim] that the account created. [sharedLists] reads the response.
      */
     @JvmStatic
-    fun sharedLists(origin: String, token: String, remove: Collection<Id>, claim: Collection<Id>): HttpRequest {
+    fun sharedLists(origin: String, token: String, remove: Collection<Id>, add: Collection<Id>, claim: Collection<Id>): HttpRequest {
         val body = buildJsonObject {
             put("remove", JsonArray(remove.map { JsonPrimitive(it.toString()) }))
+            put("add", JsonArray(add.map { JsonPrimitive(it.toString()) }))
             put("claim", JsonArray(claim.map { JsonPrimitive(it.toString()) }))
         }
         return HttpRequest("POST", origin + ACCOUNT_PATH + "/shared", token, body.toString())

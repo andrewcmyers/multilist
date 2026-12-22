@@ -25,7 +25,7 @@ struct ListScreen: View {
                     Section {
                         ForEach(store.rows, id: \.id) { RowView(row: $0) }
                         if store.rows.isEmpty {
-                            Text(store.view.folder ? "Lists you share appear here, on every device you sign in to." : "No items yet.")
+                            Text(store.view.folder ? "Lists you share, and shared items you add here, appear here on every device you sign in to." : "No items yet.")
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -42,7 +42,7 @@ struct ListScreen: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     VStack(spacing: 0) {
                         if let selection = store.view.selection { SelectionBar(selection: selection) }
-                        // Shared shows the lists the user shares, so nothing is added to it here.
+                        // Shared holds only shared items, so no new item is added to it here.
                         if !store.view.folder { NewItemBar() }
                     }
                 }
@@ -144,7 +144,7 @@ private struct RowView: View {
         @Bindable var store = store
         HStack(spacing: 12) {
             if row.folder {
-                // Shared, which shows the lists the user shares, has a folder in place of a check box.
+                // Shared, which shows the user's shared lists, has a folder in place of a check box.
                 Button { store.open(row) } label: {
                     Image(systemName: "folder")
                         .font(.title2.weight(.semibold))

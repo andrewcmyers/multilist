@@ -68,15 +68,15 @@ interface AccountStore {
 	void removeSession(String tokenHash) throws IOException, SQLException;
 
 	/**
-	 * Return the IDs of the lists that the user userId has shared, which their apps show under
-	 * Shared, in the order they were first shared.
+	 * Return the IDs of the lists that the user userId has shared or added to Shared, which their
+	 * apps show under Shared, in the order they were first shared or added.
 	 */
 	List<Id> sharedLists(Id userId) throws IOException, SQLException;
 
-	/** Record that the user userId shared the list rooted at itemId at now, if they have not already. */
+	/** Record that the user userId shared the list rooted at itemId, or added it to Shared, at now, if not already recorded. */
 	void addSharedList(Id userId, Id itemId, long now) throws IOException, SQLException;
 
-	/** Forget that the user userId shared each list in itemIds, keeping the lists. */
+	/** Remove each list in itemIds from the user userId's Shared, keeping the lists. */
 	void removeSharedLists(Id userId, Collection<Id> itemIds) throws IOException, SQLException;
 
 	/**

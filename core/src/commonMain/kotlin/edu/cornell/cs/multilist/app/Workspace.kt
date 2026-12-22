@@ -218,7 +218,7 @@ class Workspace(model: Model, private val sessions: SessionStore) {
         if (busy) throw Item.Warning("Sharing is busy. Try again shortly.")
     }
 
-    /** Return whether [item] is the Shared item, which shows the lists the user has shared. */
+    /** Return whether [item] is the Shared item, which shows the lists the user has shared or added to it. */
     fun isFolder(item: Item): Boolean = sharing().isFolder(item)
 
     /** Stop showing the Shared item, keeping the view on an item that still exists. Return whether it was removed. */
@@ -456,13 +456,20 @@ class Workspace(model: Model, private val sessions: SessionStore) {
         position.stopCopying()
     }
 
-    /** Add the selected items as children of the current item, as shared links if it is shared. */
+    /**
+     * Add the selected items as children of the current item, as shared links if it is shared. In
+     * Shared, they must be shared items, which then appear there on every device the user signs in to.
+     */
     @Throws(Item.Warning::class)
     fun paste() {
         finishEditing()
         val parent = position.current()
-        if (isFolder(parent)) throw Item.Warning(FOLDER_ONLY_SHARED)
         if (position.copyBuffer().any { isFolder(it) }) throw Item.Warning("Shared can't be added to other lists.")
+        if (isFolder(parent)) {
+            sharing().addToFolder(ArrayList(position.copyBuffer()))
+            sharedDue = true
+            return
+        }
         if (!isShared(parent)) {
             position.doCopy()
             return
@@ -496,7 +503,7 @@ class Workspace(model: Model, private val sessions: SessionStore) {
         finishEditing()
         val parent = position.current()
         val subscription = position.sharingView(parent)
-        if (children.any { isFolder(it) }) throw Item.Warning("Shared shows the lists you share. Sign out to remove it.")
+        if (children.any { isFolder(it) }) throw Item.Warning("Shared can't be removed. Sign out to remove it.")
         if (subscription == null) {
             val lists = if (isFolder(parent)) sharing().folderLists(children) else emptyList()
             position.removeKids(children, confirmed)
@@ -752,8 +759,8 @@ class Workspace(model: Model, private val sessions: SessionStore) {
         /** How often an automatic sync updates the Shared item while it is in view, in milliseconds. */
         private const val SHARED_INTERVAL = 60_000L
 
-        private const val FOLDER_NOT_SHARED = "Shared shows the lists you share. It can't be shared itself."
-        private const val FOLDER_ONLY_SHARED = "Shared shows the lists you share. Share a list to add it here."
+        private const val FOLDER_NOT_SHARED = "Shared can't be shared itself."
+        private const val FOLDER_ONLY_SHARED = "Shared holds only shared items. Share a list, or select shared items and add them here."
 
         private const val CANNOT_LINK =
             "Only shared items can be added to a shared list, and not inside themselves."

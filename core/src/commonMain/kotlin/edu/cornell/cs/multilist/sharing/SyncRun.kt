@@ -217,18 +217,19 @@ class SyncReport(
 
 /**
  * The update of the Shared item in a [SyncRun]: a request for the lists the account has shared,
- * which also sends the lists removed from Shared here and, once, those to claim; then a request
+ * which also sends the lists removed from and added to Shared here and, once, those to claim; then a request
  * for each listed checklist that this device does not follow yet, up to [MAX_FETCHES].
  */
 class SharedLists private constructor(
     private val origin: String,
     token: String,
     private val removed: List<Id>,
+    private val added: List<Id>,
     private val claim: List<Id>?,
     /** The IDs of the lists this device follows. */
     private val known: Set<Id>,
 ) {
-    private val request = SharingProtocol.sharedLists(origin, token, removed, claim ?: emptyList())
+    private val request = SharingProtocol.sharedLists(origin, token, removed, added, claim ?: emptyList())
     private var sent = false
     private var lists: List<Id>? = null
     private val toFetch = ArrayDeque<Id>()
@@ -271,7 +272,7 @@ class SharedLists private constructor(
     internal fun apply(sharing: Sharing, localRoot: Item): Boolean {
         val ids = lists ?: return false
         if (sharing.folder?.origin != origin) return false
-        return sharing.applySharedLists(localRoot, ids, fetched, removed, claim != null)
+        return sharing.applySharedLists(localRoot, ids, fetched, removed, added, claim != null)
     }
 
     companion object {
@@ -286,9 +287,12 @@ class SharedLists private constructor(
         fun plan(sharing: Sharing, token: String?, due: Boolean): SharedLists? {
             val folder = sharing.folder ?: return null
             if (token == null) return null
-            if (!due && !folder.claim && folder.removals.isEmpty()) return null
+            if (!due && !folder.claim && folder.removals.isEmpty() && folder.additions.isEmpty()) return null
             val known = sharing.subscriptions().filter { it.url.startsWith(folder.origin + "/") }.map { it.rootId() }.toSet()
-            return SharedLists(folder.origin, token, ArrayList(folder.removals), if (folder.claim) known.toList() else null, known)
+            return SharedLists(
+                folder.origin, token, ArrayList(folder.removals), ArrayList(folder.additions),
+                if (folder.claim) known.toList() else null, known,
+            )
         }
     }
 }

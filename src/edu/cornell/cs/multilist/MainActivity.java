@@ -124,8 +124,8 @@ public class MainActivity extends Activity {
 	private long lastShared = -1;
 	/** How often an automatic sync updates Shared while it is in view, in milliseconds. */
 	private static final long SHARED_INTERVAL = 60_000;
-	private static final String FOLDER_NOT_SHARED = "Shared shows the lists you share. It can't be shared itself.";
-	private static final String FOLDER_ONLY_SHARED = "Shared shows the lists you share. Share a list to add it here.";
+	private static final String FOLDER_NOT_SHARED = "Shared can't be shared itself.";
+	private static final String FOLDER_ONLY_SHARED = "Shared holds only shared items. Share a list, or select shared items and add them here.";
 	private final Runnable automaticSync = () -> syncShared(false);
 
 	/** The file in the app's files directory that holds the saved checklists. */
@@ -373,7 +373,7 @@ public class MainActivity extends Activity {
 		return entry;
 	}
 
-	/** Return whether item is Shared, which shows the lists the user has shared. */
+	/** Return whether item is Shared, which shows the lists the user has shared or added to it. */
 	private boolean isFolder(Item item) {
 		return model.sharing().isFolder(item);
 	}
@@ -912,7 +912,7 @@ public class MainActivity extends Activity {
 	private void removeItems(Item parent, Collection<Item> children) {
 		for (Item child : children) {
 			if (isFolder(child)) {
-				warn("Shared shows the lists you share. Sign out to remove it.");
+				warn("Shared can't be removed. Sign out to remove it.");
 				return;
 			}
 		}
@@ -1207,15 +1207,26 @@ public class MainActivity extends Activity {
 			setup();
 			return true;
 		} else if (it.equals("paste")) {
-			if (isFolder(pos.current())) {
-				warn(FOLDER_ONLY_SHARED);
-				return true;
-			}
 			for (Item k : pos.copyBuffer()) {
 				if (isFolder(k)) {
 					warn("Shared can't be added to other lists.");
 					return true;
 				}
+			}
+			if (isFolder(pos.current())) {
+				// Shared lists added to Shared appear there on every device the user signs in to.
+				finishEditing();
+				try {
+					model.sharing().addToFolder(new ArrayList<>(pos.copyBuffer()));
+				} catch (Warning w) {
+					warn(w.getMessage());
+					return true;
+				}
+				sharedDue = true;
+				if (!saveModel()) warn("Could not save the change on this device.");
+				scheduleAutomaticSync();
+				setup();
+				return true;
 			}
 			if (shared(pos.current())) {
 				Item parent = pos.current();
@@ -1605,7 +1616,7 @@ public class MainActivity extends Activity {
 	 */
 	private void showCompletion(CheckBox cb, Item k) {
 		if (isFolder(k)) {
-			// Shared, which shows the lists the user shares, has the share icon in place of a box.
+			// Shared, which shows the user's shared lists, has the share icon in place of a box.
 			cb.setButtonDrawable(android.R.drawable.ic_menu_share);
 			cb.setButtonTintList(ColorStateList.valueOf(ikArrowColor));
 			cb.setChecked(false);
