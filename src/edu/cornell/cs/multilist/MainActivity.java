@@ -847,9 +847,10 @@ public class MainActivity extends Activity {
 			finishSharedDraft();
 			return true;
 		});
-		add(area, cb, field);
-		add(row, area);
-		grid.addView(row, gridCoord(i, 0));
+		add(area, cb);
+		area.addView(field, fillWidth());
+		row.addView(area, fillWidth());
+		grid.addView(row, nameCell(i));
 		edit_text = field;
 	}
 
@@ -1112,7 +1113,8 @@ public class MainActivity extends Activity {
 		
 		setup_top_line();
 		setup_item_rows();
-		box.addView(grid);
+		box.addView(grid, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+				LinearLayout.LayoutParams.WRAP_CONTENT));
 	
 		if (pos.current().isRoot() || !pos.current().isComplete() || shared(pos.current()))
 			box.addView(setup_due_date());
@@ -1378,7 +1380,7 @@ public class MainActivity extends Activity {
 			ViewGroup h = new LinearLayout(this);
 			itemPanes.put(k, h);
 			vert_pos.put(k, i);
-			grid.addView(h, gridCoord(i, 0));
+			grid.addView(h, nameCell(i));
 			setup_row(k, i);
 			i++;
 		}
@@ -1432,7 +1434,7 @@ public class MainActivity extends Activity {
 		final android.widget.CheckBox cb;
 		ViewGroup checkbox_area = new LinearLayout(this);
 		checkbox_area.setMinimumWidth(180);
-		add(row, checkbox_area);
+		row.addView(checkbox_area, fillWidth());
 
 		if (pos.isCopying() && pos.copyBuffer().contains(k)) {
 			row.setBackgroundColor(selectedColor);
@@ -1445,7 +1447,8 @@ public class MainActivity extends Activity {
 			tf.setInputType(InputType.TYPE_TEXT_FLAG_AUTO_CORRECT);
 			
 			edit_text = tf;
-			add(checkbox_area, cb = new CheckBox(this), tf);
+			add(checkbox_area, cb = new CheckBox(this));
+			checkbox_area.addView(tf, fillWidth());
 
 			tf.setOnKeyListener(new OnKeyListener() {
 				@Override
@@ -1462,7 +1465,7 @@ public class MainActivity extends Activity {
 			cb = new CheckBox(this);
 			// The box's label is the name, which showCompletion draws.
 			cb.setTag(k);
-			add(checkbox_area, cb);
+			checkbox_area.addView(cb, fillWidth());
 		}
 		// A ticked box means the item is complete, as in the web app.
 		cb.setChecked(k.isComplete());
@@ -1666,6 +1669,23 @@ public class MainActivity extends Activity {
 		ret.rowSpec = GridLayout.spec(r, 1);
 		ret.columnSpec = GridLayout.spec(c, 1);
 		return ret;
+	}
+
+	/**
+	 * Return the layout of the name cell of row r: it takes the width the row's other cells leave,
+	 * so that a long name wraps instead of pushing them off the screen.
+	 */
+	LayoutParams nameCell(int r) {
+		LayoutParams ret = new GridLayout.LayoutParams();
+		ret.rowSpec = GridLayout.spec(r, 1);
+		ret.columnSpec = GridLayout.spec(0, 1, 1f);
+		ret.width = 0;
+		return ret;
+	}
+
+	/** Return the layout of a view that fills the rest of the width of a horizontal LinearLayout. */
+	static LinearLayout.LayoutParams fillWidth() {
+		return new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
 	}
 
 	private View setup_top_line() {
