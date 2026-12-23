@@ -166,6 +166,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 			WorkspaceSyncTest.run(origin, key);
 			WorkspaceSyncTest.disconnect(origin, key);
 			WorkspaceSyncTest.shared(origin, key);
+			WorkspaceSyncTest.privateOneShots(origin, key);
 			GlobalStoreTest.run(origin, key);
 			AccountTest.run(origin);
 			if (mysql) concurrentAliasWrites();

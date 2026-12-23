@@ -1,6 +1,7 @@
 package edu.cornell.cs.multilist.model
 
 import kotlin.test.Test
+import kotlin.test.assertFalse
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -33,32 +34,57 @@ class CompletionTest {
         assertTrue(first.invariant() && second.invariant() && shared.invariant())
     }
 
+    /**
+     * Completing the last open item in a one-shot list in two lists removes the list from both,
+     * with the items that were only in it, and the view returns to a list that remains.
+     */
     @Test
-    fun completingSharedOneShotListKeepsItsChildrenReachable() {
+    fun completingAOneShotListRemovesItWithItsOwnItems() {
         val root = Item()
         val first = Item("First", root)
         val second = Item("Second", root)
-        val shared = Item("Shared one-shot list", first)
+        val shared = Item("One-shot list in two lists", first)
         second.addKid(shared)
         shared.setRemoveOnFulfill(true)
         val nested = Item("Nested list", shared)
         val task = Item("Task", nested)
         val position = Position(Model(root))
 
-        // Follow the link that completion will remove first.
-        val removedFrom = shared.parents().iterator().next()
-        val retainedUnder = if (removedFrom === first) second else first
-        position.moveDownTo(removedFrom)
+        position.moveDownTo(first)
         position.moveDownTo(shared)
         position.moveDownTo(nested)
         position.setCompleted(task, false, now)
 
         assertTrue(position.setCompleted(task, true, now))
-        assertTrue(task.isComplete() && nested.isComplete() && shared.isComplete())
-        assertTrue(!removedFrom.hasKid(shared) && retainedUnder.hasKid(shared))
-        assertTrue(shared.hasKid(nested) && nested.hasKid(task))
-        assertTrue(removedFrom.invariant() && retainedUnder.invariant() && shared.invariant())
-        assertSame(removedFrom, position.current(), "View should return to the last reachable list")
+        assertTrue(task.isComplete() && nested.isComplete())
+        assertTrue(!first.hasKid(shared) && !second.hasKid(shared))
+        assertFalse(root.reachableItems().contains(nested), "The items only in the one-shot list go with it.")
+        assertTrue(first.invariant() && second.invariant() && shared.invariant())
+        assertSame(first, position.current(), "View should return to the last reachable list")
         assertTrue(position.invariant())
+    }
+
+    /** A one-shot whose permanent items are all complete is removed; those also in another list stay there. */
+    @Test
+    fun completingAOneShotKeepsItsItemsThatAreElsewhere() {
+        val root = Item()
+        val packing = Item("Packing list", root)
+        val trip = Item("Trip prep", root)
+        trip.setRemoveOnFulfill(true)
+        val toothbrush = Item("Toothbrush", packing)
+        trip.addKid(toothbrush)
+        val tickets = Item("Print tickets", trip)
+        val position = Position(Model(root))
+        position.setCompleted(toothbrush, false, now)
+        position.setCompleted(tickets, false, now)
+        position.moveDownTo(trip)
+
+        assertFalse(position.setCompleted(tickets, true, now), "An item remains open, so nothing is removed.")
+        assertTrue(position.setCompleted(toothbrush, true, now))
+        assertFalse(root.hasKid(trip), "The completed one-shot is removed.")
+        assertTrue(packing.hasKid(toothbrush) && toothbrush.isComplete(), "Its item in another list stays there.")
+        assertFalse(root.reachableItems().contains(tickets), "Its item only there goes with it.")
+        assertSame(root, position.current())
+        assertTrue(root.invariant() && packing.invariant() && position.invariant())
     }
 }

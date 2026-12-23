@@ -329,6 +329,79 @@ final class WorkspaceSyncTest {
 		System.out.println("Shared showed each user's shared lists on every device they signed in to.");
 	}
 
+	/**
+	 * A completed private one-shot is removed, with the private items only in it, unless a shared
+	 * list in it would then be gone from the device; a shared list also elsewhere stays there. When
+	 * completing a shared list completes it, it goes once the server confirms that.
+	 */
+	static void privateOneShots(String origin, String key) throws Exception {
+		// Another account shares Gear, so that it is not under the device's Shared.
+		Workspace author = Workspace.Companion.load(null, new TestSessions());
+		String email = "one-shots-" + java.util.UUID.randomUUID() + "@example.com";
+		Workspace.SignUp signUp = author.signUp(origin, email, "correct horse battery");
+		finish(signUp);
+		finish(author.confirm(origin, email, signUp.getCode()));
+		author.newItem(false, "Gear");
+		author.open(child(author, "Gear"));
+		author.newItem(false, "Rope");
+		Workspace.Publish gear = author.publish(origin);
+		finish(gear);
+
+		Workspace device = Workspace.Companion.load(null, new TestSessions(key, origin));
+		device.newItem(true, "Weekend");
+		device.open(child(device, "Weekend"));
+		device.newItem(false, "Buy food");
+		finish(device.attach(gear.link));
+		device.tap(child(device, "Rope"));
+		sync(device);
+		device.up();
+		assert child(device, "Gear").isComplete();
+		device.tap(child(device, "Buy food"));
+		device.up();
+		Item weekend = child(device, "Weekend");
+		assert weekend.isComplete() : "Everything in Weekend is complete.";
+		device.open(weekend);
+		assert device.isShared(child(device, "Gear")) : "Weekend stays, since removing it would drop Gear from the device.";
+		device.up();
+
+		// With Gear also at the top level, a completed one-shot holding it is removed, and Gear stays.
+		finish(device.attach(gear.link));
+		device.up();
+		device.newItem(true, "Holiday");
+		device.open(child(device, "Holiday"));
+		device.newItem(false, "Book hotel");
+		finish(device.attach(gear.link));
+		device.up();
+		device.tap(child(device, "Book hotel"));
+		assert device.getPosition().current().isRoot() : "The view leaves the removed one-shot.";
+		assert find(device, "Holiday") == null && device.isShared(child(device, "Gear"));
+
+		// When an item in a shared list completes a private one-shot, it goes once the server confirms.
+		author.up();
+		author.newItem(false, "Tools");
+		author.open(child(author, "Tools"));
+		author.newItem(false, "Hammer");
+		Workspace.Publish tools = author.publish(origin);
+		finish(tools);
+		finish(device.attach(tools.link));
+		device.up();
+		device.newItem(true, "Project");
+		device.open(child(device, "Project"));
+		device.newItem(false, "Plan");
+		finish(device.attach(tools.link));
+		device.up();
+		device.tap(child(device, "Plan"));
+		device.open(child(device, "Tools"));
+		device.tap(child(device, "Hammer"));
+		device.up();
+		device.up();
+		assert child(device, "Project").isComplete() : "Project shows as complete at once.";
+		sync(device);
+		assert find(device, "Project") == null : "Project goes once the server confirms that Tools is complete.";
+		assert device.isShared(child(device, "Tools")) && child(device, "Tools").isComplete();
+		System.out.println("A completed private one-shot was removed unless a shared list was only in it.");
+	}
+
 	/** Return the first child of the workspace's top level, or fail. */
 	private static Item first(Workspace workspace) {
 		return workspace.getModel().root.orderedKids().iterator().next();

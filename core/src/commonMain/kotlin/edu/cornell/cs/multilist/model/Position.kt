@@ -268,12 +268,14 @@ class Position(private val model: Model) {
     }
 
     /**
-     * Set whether [item] is complete as of [now]; see [Item.setCompleted]. If items were removed,
-     * move the view up out of removed items and drop subscriptions that became unreachable.
-     * Return whether items were removed.
+     * Set whether [item] is complete as of [now]; see [Item.setCompleted]. A completed one-shot is
+     * removed only if no shared item would become unreachable here. If items were removed, move the
+     * view up out of removed items and drop subscriptions that became unreachable. Return whether
+     * items were removed.
      */
     fun setCompleted(item: Item, b: Boolean, now: ItemDate): Boolean {
-        val r = item.setCompleted(b, now)
+        val sharing = model.sharing()
+        val r = item.setCompleted(b, now) { sharing.keepsSharedReachable(model.root, it) }
         if (r) {
             moveUpUntilOk()
             model.sharing().pruneDetached(model.root)

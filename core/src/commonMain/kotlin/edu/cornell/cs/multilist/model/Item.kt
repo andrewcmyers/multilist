@@ -415,13 +415,18 @@ class Item : Iterable<Item>, JavaSerializable {
         removeOnFulfill = b
     }
 
+    /** Set whether this item is complete, as [setCompleted] with [mayRemove] does, removing every completed one-shot. */
+    fun setCompleted(f: Boolean, now: ItemDate): Boolean = setCompleted(f, now) { true }
+
     /**
      * Set whether this item is complete, as of the date [now], and update the completion of its
      * ancestors. Reopening an overdue item moves its due date to [now], or later to match its
-     * children. Completing an item that is removed when complete removes it from its parents.
-     * Return whether any items were removed as a result. A root item cannot be completed.
+     * children. Completing an item that is removed when complete, this one or an ancestor, removes
+     * it from all its parents if [mayRemove] returns true for it; its children go with it unless
+     * they have other parents. Return whether any items were removed as a result. A root item
+     * cannot be completed.
      */
-    fun setCompleted(f: Boolean, now: ItemDate): Boolean {
+    fun setCompleted(f: Boolean, now: ItemDate, mayRemove: (Item) -> Boolean): Boolean {
         if (isRoot()) return false
         if (fulfilled == f) return false
         var ret = false
@@ -440,25 +445,19 @@ class Item : Iterable<Item>, JavaSerializable {
         }
         fulfilled = f
         completionIds = null
-        val remove = removeWhenComplete() && fulfilled
+        val remove = removeWhenComplete() && fulfilled && mayRemove(this)
         // Removing this item from a parent also removes that parent from parents.
         val currentParents: Iterable<Item> = if (remove) ArrayList(parents) else parents
         outer@ for (p in currentParents) {
             p.unfulfilledKids_computed = false
-            if (remove) {
-                try {
-                    ret = ret or p.removeKid(this)
-                } catch (e: Warning) {
-                    // Leave the item in place when removing it would lose its children.
-                }
-            }
+            if (remove) ret = ret or p.detachKid(this)
             for (k in p) {
                 if (!k.fulfilled) {
-                    ret = ret or p.setCompleted(false, now)
+                    ret = ret or p.setCompleted(false, now, mayRemove)
                     continue@outer
                 }
             }
-            ret = ret or p.setCompleted(true, now)
+            ret = ret or p.setCompleted(true, now, mayRemove)
         }
         return ret
     }

@@ -104,13 +104,15 @@ final class GlobalStoreTest {
 		author.newItem(false, "Errands");
 		Item errands = child(author, "Errands");
 		author.open(errands);
-		author.newItem(true, "Post office");
+		author.newItem(false, "Post office");
 		Item postOffice = child(author, "Post office");
 		author.open(postOffice);
 		author.newItem(false, "Stamps");
 		Item stamps = child(author, "Stamps");
 		author.tap(stamps);
 		author.up();
+		// Completing Stamps in a private one-shot would remove it here, so it becomes one-shot once complete.
+		postOffice.setRemoveOnFulfill(true);
 		Workspace.Publish publication = author.publish(origin);
 		finish(publication);
 		Checkoff early = Checkoff.complete(Id.random(), postOffice.id());

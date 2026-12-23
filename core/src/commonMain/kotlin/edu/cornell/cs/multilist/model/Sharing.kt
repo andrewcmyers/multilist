@@ -453,6 +453,16 @@ class Sharing {
         return subscription.items[snapshot.root]
     }
 
+    /**
+     * Return whether removing [item] from all its parents would leave every shared item that is
+     * reachable from [localRoot] still reachable there, so that removing a completed private
+     * one-shot never drops a shared item from this device, though it may take private items.
+     */
+    fun keepsSharedReachable(localRoot: Item, item: Item): Boolean {
+        val remaining = localRoot.reachableExcluding(setOf(item))
+        return item.reachableItems().none { it !in remaining && knownItem(it.id()) === it }
+    }
+
     /** Return whether [item] is the Shared item. */
     fun isFolder(item: Item): Boolean = folder?.item === item
 
@@ -761,12 +771,51 @@ class Sharing {
             actions.remove()
             outboxOrder.remove(pending.opId())
         }
+        if (localRoot != null) removeConfirmedOneShots(localRoot, subscription)
         replayPending(subscription, snapshot.items.keys, localDrafts)
         rememberVisibleItems()
         subscription.confirmed = if (cursor == null) null else snapshot
         subscription.cursor = cursor
         if (removedRoot) forget(subscription)
         return true
+    }
+
+    /**
+     * Remove from [localRoot] the completed private one-shots above the items of [subscription]
+     * whose completion the server has confirmed, since no item under them has an action still
+     * waiting for it. As when one is completed here, one stays if removing it would drop a shared
+     * item from this device, and its private items go with it unless they are elsewhere.
+     */
+    private fun removeConfirmedOneShots(localRoot: Item, subscription: Subscription) {
+        val oneShots = LinkedHashSet<Item>()
+        val seen = HashSet<Item>()
+        val remaining = ArrayDeque(subscription.visible())
+        while (remaining.isNotEmpty()) {
+            for (parent in remaining.removeFirst().parents()) {
+                if (!seen.add(parent)) continue
+                remaining.add(parent)
+                if (!parent.isRoot() && knownItem(parent.id()) !== parent && parent.removeWhenComplete()) oneShots.add(parent)
+            }
+        }
+        for (oneShot in oneShots) {
+            if (!oneShot.isComplete() || !oneShot.childrenComplete() || oneShot.parents().none()) continue
+            val inside = oneShot.reachableItems()
+            val waiting = subscriptions.values.any { view ->
+                view.pending.any { action -> view.items[actionTarget(action)]?.let { it in inside } == true }
+            }
+            if (waiting || !keepsSharedReachable(localRoot, oneShot)) continue
+            for (parent in oneShot.parents().toList()) {
+                parent.detachKid(oneShot)
+                if (knownItem(parent.id()) !== parent) refreshPrivateItem(parent)
+            }
+        }
+    }
+
+    /** Return the ID of the item that [action] checks off or edits. */
+    private fun actionTarget(action: Action): Id? = when (action) {
+        is Checkoff -> action.itemId
+        is SyncEdit -> action.target()
+        else -> null
     }
 
     /** Restore pending previews in device order across the subscriptions that share refreshed items. */
