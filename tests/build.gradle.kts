@@ -33,6 +33,7 @@ val unitTests = mapOf(
     "wireTest" to "sharing.WireTest",
     "storageTest" to "StorageTest",
     "protocolTest" to "sharing.ProtocolTest",
+    "docExamplesTest" to "DocExamplesTest",
 )
 
 val unitTestTasks = unitTests.map { (task, name) ->

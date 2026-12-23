@@ -17,6 +17,33 @@ import kotlinx.serialization.json.jsonObject
 class StorageJsonTest {
     private val state = Json.parseToJsonElement(Fixtures.STATE_JSON).jsonObject
 
+    /**
+     * A checklist written by another program may leave out every item field but id and name. An
+     * item without completed is complete if it has children and all are, at every level.
+     */
+    @Test
+    fun readAChecklistWithFieldsLeftOut() {
+        fun id(n: Int) = "00000000-0000-4000-8000-00000000000$n"
+        fun link(child: Int, n: Int) = """{"itemId": "${id(child)}", "id": "${id(n)}"}"""
+        val text = """{"format": "multilist", "version": 1, "kind": "checklist", "root": "${id(1)}", "items": [
+            {"id": "${id(1)}", "name": "Trip", "children": [${link(2, 5)}, ${link(3, 6)}]},
+            {"id": "${id(2)}", "name": "Pack", "children": [${link(4, 7)}]},
+            {"id": "${id(3)}", "name": "Book hotel", "completed": true},
+            {"id": "${id(4)}", "name": "Socks", "completed": true}]}"""
+        val trip = StorageJson.checklist(Json.parseToJsonElement(text).jsonObject)
+        val (pack, hotel) = trip.orderedKids().toList()
+        assertTrue(trip.isComplete() && pack.isComplete() && hotel.isComplete())
+        assertEquals("", trip.note())
+        assertEquals(null, trip.dueDate())
+        assertFalse(trip.removeWhenComplete())
+        assertTrue(trip.showComplete())
+
+        val socksOpen = text.replace(""""name": "Socks", "completed": true""", """"name": "Socks"""")
+        val reopened = StorageJson.checklist(Json.parseToJsonElement(socksOpen).jsonObject)
+        assertFalse(reopened.isComplete(), "An open item two levels down leaves the list open.")
+        assertFalse(reopened.orderedKids().first().isComplete())
+    }
+
     /** The saved state recorded from the Java model reads and writes back unchanged. */
     @Test
     fun rewriteTheRecordedState() {
@@ -119,7 +146,8 @@ class StorageJsonTest {
         rejects(valid.withItem(a.id()) { it.with("children", JsonArray(it["children"]!!.jsonArray + link(root.id()))) })
         rejects(valid.withItem(b.id()) { it.with("children", JsonArray(listOf(link(randomId())))) })
         rejects(valid.withItem(b.id()) { it.with("completed", JsonPrimitive(true)).with("completionIds", JsonArray(emptyList())) })
-        rejects(valid.withItem(b.id()) { JsonObject(it - "showCompleted") })
+        rejects(valid.withItem(b.id()) { JsonObject(it - "name") })
+        rejects(valid.withItem(b.id()) { it.with("showCompleted", JsonPrimitive("yes")) })
         rejects(valid.withItem(b.id()) { it.with("sort", JsonPrimitive("size")) })
         rejects(valid.withItem(b.id()) { it.with("due", JsonPrimitive(1.5)) })
         rejects(valid.withItem(b.id()) { it.with("name", JsonPrimitive(3)) })

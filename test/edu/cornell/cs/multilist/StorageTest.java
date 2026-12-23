@@ -174,7 +174,7 @@ public final class StorageTest {
 			children.put(new JSONObject().put("itemId", b.id().toString()).put("id", children.getJSONObject(0).getString("id")));
 		});
 		rejects("inconsistent completion", valid, json -> item(json, b).put("completed", true).put("completionIds", new JSONArray()));
-		rejects("a missing field", valid, json -> item(json, b).remove("showCompleted"));
+		rejects("a missing name", valid, json -> item(json, b).remove("name"));
 		rejects("a model read as a checklist", valid, json -> {});
 	}
 

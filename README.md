@@ -48,15 +48,8 @@ original MultiList app from the Play Store, with separate checklist data. Both
 appear as **MultiList**. To copy checklists from the original app, export a
 `.mlist` file from it and import that file into this one.
 
-This version saves its checklists, and exports `.mlist` files, as JSON in the
-format that `core/.../model/Storage.kt` describes. It still imports `.mlist`
-files from the original MultiList app, which used Java serialization, and the
-first launch after an upgrade from it converts the saved checklists. Versions
-of this app from before December 13, 2026, also used Java serialization, with
-item IDs as text. Their `.mlist` files still import, as new private lists, but
-their saved state, which includes sharing, is no longer read: a phone that
-upgrades from one keeps it aside and starts empty. The original MultiList
-app cannot import the JSON files.
+This version saves its checklists, and exports `.mlist` files, as JSON
+formatted described in [docs/import-format.md](docs/import-format.md).
 
 Signing reads `multilist-local.p12` (alias `multilist-local`) and `password`
 from `~/.android/multilist-local-signing/`. Set `MULTILIST_SIGNING_DIR` if you
@@ -101,7 +94,7 @@ The app icon, `ios/MultiList/Assets.xcassets/AppIcon.appiconset/icon-1024.png`,
 redraws the Android launcher icon at 1024 pixels, without transparency, as the
 App Store requires.
 
-## Try the single-server sharing prototype
+## Try the single-server prototype
 
 Install JDK 17 or newer. On a Mac, double-click **Start MultiList
 Server.command** in Finder or run this command from the repository.

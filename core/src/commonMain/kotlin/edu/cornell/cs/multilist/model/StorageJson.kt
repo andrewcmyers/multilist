@@ -10,6 +10,7 @@ import edu.cornell.cs.multilist.sharing.bool
 import edu.cornell.cs.multilist.sharing.isNull
 import edu.cornell.cs.multilist.sharing.long
 import edu.cornell.cs.multilist.sharing.obj
+import edu.cornell.cs.multilist.sharing.optBool
 import edu.cornell.cs.multilist.sharing.put
 import edu.cornell.cs.multilist.sharing.str
 import kotlinx.serialization.json.JsonElement
@@ -124,22 +125,27 @@ object StorageJson {
         item.storedCompletionIds()?.let { put("completionIds", WireJson.strings(it)) }
     }
 
-    /** Read the item records and install their links, validating the graph first. Return the items by ID. */
+    /**
+     * Read the item records and install their links, validating the graph first. Return the items
+     * by ID. An item record may leave out its note (empty), due date (none), oneShot (false),
+     * showCompleted (true), children (none), and completed: then an item is complete if it has
+     * children and all of them are, as when written by another program.
+     */
     private fun decodeItems(json: JsonObject): Map<Id, Item> {
         val root = WireJson.id(json.str("root"))
         val items = LinkedHashMap<Id, Item>()
         val outgoing = LinkedHashMap<Id, Map<Id, Id>>()
         val linkIds = HashSet<Id>()
+        val unstated = ArrayList<Item>()
         for (element in json.arr("items")) {
             val row = element.asObject()
             val id = WireJson.id(row.str("id"))
             val item = Item.sharedItem(id)
             item.setName(row.str("name"))
-            item.setNote(row.str("note"))
-            if (!row.containsKey("due")) throw JsonFormatException("Missing field due.")
+            item.setNote(if (row.containsKey("note")) row.str("note") else "")
             item.setDueDate(if (row.isNull("due")) null else MilliDate(row.long("due")))
-            item.setRemoveOnFulfill(row.bool("oneShot"))
-            item.setShowComplete(row.bool("showCompleted"))
+            item.setRemoveOnFulfill(row.optBool("oneShot"))
+            item.setShowComplete(!row.containsKey("showCompleted") || row.bool("showCompleted"))
             if (row.containsKey("sort")) {
                 item.setSortOrder(
                     when (row.str("sort")) {
@@ -150,13 +156,19 @@ object StorageJson {
                 )
             }
             val completionIds = if (row.containsKey("completionIds")) WireJson.ids(row.arr("completionIds")) else null
-            val completed = row.bool("completed")
-            if (completionIds != null && completed == completionIds.isEmpty()) {
-                throw JsonFormatException("Inconsistent completion state.")
+            if (row.containsKey("completed")) {
+                val completed = row.bool("completed")
+                if (completionIds != null && completed == completionIds.isEmpty()) {
+                    throw JsonFormatException("Inconsistent completion state.")
+                }
+                item.restoreCompletion(completed, completionIds)
+            } else if (completionIds != null) {
+                item.restoreCompletion(completionIds.isNotEmpty(), completionIds)
+            } else {
+                unstated.add(item)
             }
-            item.restoreCompletion(completed, completionIds)
             if (items.put(id, item) != null) throw JsonFormatException("Duplicate item.")
-            outgoing[id] = WireJson.readLinks(row, linkIds)
+            outgoing[id] = if (row.containsKey("children")) WireJson.readLinks(row, linkIds) else emptyMap()
         }
         if (!items.containsKey(root)) throw JsonFormatException("Missing root item.")
         WireJson.validateGraph(root, outgoing, true)
@@ -164,7 +176,22 @@ object StorageJson {
             val parent = items[parentId]!!
             for ((link, child) in links) parent.addSharedKid(items[child]!!, link)
         }
+        val decided = HashSet<Item>()
+        val unstatedSet = unstated.toSet()
+        for (item in unstated) deriveCompletion(item, unstatedSet, decided)
         return items
+    }
+
+    /**
+     * Set the completion of [item], one of [unstated], whose records did not say whether they are
+     * complete: complete if it has children and all are complete, deriving theirs first if they are
+     * also unstated. [decided] holds the unstated items already set, and gains [item]. The graph
+     * must be acyclic.
+     */
+    private fun deriveCompletion(item: Item, unstated: Set<Item>, decided: MutableSet<Item>) {
+        if (!decided.add(item)) return
+        for (child in item.orderedKids()) if (child in unstated) deriveCompletion(child, unstated, decided)
+        item.restoreCompletion(item.numKids() > 0 && item.childrenComplete(), null)
     }
 
     private fun sharing(sharing: Sharing): JsonObject = buildJsonObject {
