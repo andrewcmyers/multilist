@@ -284,15 +284,32 @@ class Position(private val model: Model) {
         return r
     }
 
-    private fun addKid(k: Item) {
+    /**
+     * Add [k] as the last child of the current item, which must not be shared and must not be
+     * reachable from [k]. If [k] or one of its descendants is incomplete, reopen the current item
+     * and its ancestors, as reopening a child does.
+     */
+    fun addKid(k: Item) {
         current.addKid(k)
+        reopenFor(listOf(k))
         notifyChanged()
     }
 
-    /** Move the top-level checklists of the separately loaded model [imported] into the current item. */
+    /**
+     * Move the top-level checklists of the separately loaded model [imported] into the current
+     * item, reopening it and its ancestors if any of them has incomplete items.
+     */
     fun importChecklists(imported: Model) {
+        val checklists = imported.root.orderedKids().toList()
         current.adoptKids(imported.root)
+        reopenFor(checklists)
         notifyChanged()
+    }
+
+    /** Reopen the current item, and so its ancestors, if it is complete and one of [added], its new children, is not entirely complete. */
+    private fun reopenFor(added: List<Item>) {
+        if (!current.isComplete() || added.all { it.isComplete() && !it.hasIncompleteKids() }) return
+        setCompleted(current, false, MilliDate(currentTimeMillis()))
     }
 
     /** A warning that a shared removal would lose locally visible children or pending edits. */

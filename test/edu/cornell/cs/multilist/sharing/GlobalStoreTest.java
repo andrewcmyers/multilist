@@ -20,6 +20,7 @@ final class GlobalStoreTest {
 	static void run(String origin, String key) throws Exception {
 		publishAroundASharedChecklist(origin, key);
 		completeThroughAnotherLink(origin, key);
+		reopenThroughAnotherLink(origin, key);
 		retireAOneShotWithAChildElsewhere(origin, key);
 		linkNewItemsUnderStoredOnes(origin, key);
 		shareTheLargestList(origin, key);
@@ -96,6 +97,45 @@ final class GlobalStoreTest {
 			assert !Id.parse(effects.getJSONObject(i).getString("itemId")).equals(trip.id()) : "The Gear link revealed Trip.";
 		}
 		assert SharingClient.fetch(tripPublication.link).items.get(trip.id()).isComplete();
+	}
+
+	/** Adding an incomplete item reopens the completed lists above it, including those seen only through another link. */
+	private static void reopenThroughAnotherLink(String origin, String key) throws Exception {
+		Workspace author = Workspace.Companion.load(null, new TestSessions(key, origin));
+		author.newItem(false, "Gear");
+		Item gear = child(author, "Gear");
+		author.open(gear);
+		author.newItem(false, "Packs");
+		Item packs = child(author, "Packs");
+		author.open(packs);
+		author.newItem(false, "Tent");
+		author.tap(child(author, "Tent"));
+		author.up();
+		Workspace.Publish gearPublication = author.publish(origin);
+		finish(gearPublication);
+		author.up();
+		author.newItem(false, "Trip");
+		Item trip = child(author, "Trip");
+		author.toggleSelected(gear);
+		author.open(trip);
+		author.paste();
+		author.clearSelection();
+		author.up();
+		author.tap(trip);
+		author.open(trip);
+		Workspace.Publish tripPublication = author.publish(origin);
+		finish(tripPublication);
+		assert SharingClient.fetch(tripPublication.link).items.get(trip.id()).isComplete();
+
+		author.open(gear);
+		author.open(packs);
+		author.newItem(false, "Stove");
+		assert !packs.isComplete() && !gear.isComplete() && !trip.isComplete() : "The preview reopens every list above Stove.";
+		sync(author);
+		assert !packs.isComplete() && !gear.isComplete() && !trip.isComplete() : "The server reopens every list above Stove.";
+		Snapshot fromGear = SharingClient.fetch(gearPublication.link);
+		assert !fromGear.items.get(packs.id()).isComplete() && !fromGear.items.get(gear.id()).isComplete();
+		assert !SharingClient.fetch(tripPublication.link).items.get(trip.id()).isComplete() : "Trip stays complete.";
 	}
 
 	/** A completed one-shot retires when its child stays reachable through another link, and is announced to the links that saw it. */

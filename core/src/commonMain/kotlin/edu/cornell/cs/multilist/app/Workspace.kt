@@ -578,7 +578,7 @@ class Workspace(model: Model, private val sessions: SessionStore) {
 
     /** Add [checklist], from [readImport], as a child of the current item. */
     fun addChecklist(checklist: Item) {
-        position.current().addKid(checklist)
+        position.addKid(checklist)
     }
 
     /** Replace the checklists with [backup], from [readImport], showing its root. */

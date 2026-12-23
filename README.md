@@ -379,14 +379,12 @@ The project builds with Gradle (`./gradlew`) and needs JDK 17 or newer. The
 JavaScript build, the web app, and their tests also need Node.js 22 or newer
 with npm.
 
-| Module | Contents |
-|---|---|
-| `core` | The checklist model, the sharing rules, and the JSON formats, shared by the server and the apps |
-| `server` | The sharing server |
-| `client-jvm` | The Android app's file import and export and its HTTP client, built for the tests |
-| `web` | The web app, which the server serves at `/multilist/app/` |
-| `ios` | The iPhone app, an Xcode project, built with Xcode rather than Gradle |
-| `tests` | Model, file-format, wire-format, and client-server tests, run by `./gradlew :tests:check` |
+ `core`       | The checklist model, the sharing rules, and the JSON formats, shared by the server and the apps
+ `server`     | The sharing server
+ `client-jvm` | The Android app's file import and export and its HTTP client, built for the tests
+ `web`        | The web app, which the server serves at `/multilist/app/`
+ `ios`        | The iPhone app, an Xcode project, built with Xcode rather than Gradle
+ `tests`      | Model, file-format, wire-format, and client-server tests, run by `./gradlew :tests:check`
 
 The Android app itself is in `src` and `res` and is built by `build-apk.sh`.
 

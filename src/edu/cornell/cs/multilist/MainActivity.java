@@ -1985,7 +1985,7 @@ public class MainActivity extends Activity {
 
 	/// Add the imported checklist to the open list.
 	private void addImportedChecklist(Item checklist) {
-		pos.current().addKid(checklist);
+		pos.addKid(checklist);
 		setup();
 	}
 

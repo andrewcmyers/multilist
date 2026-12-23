@@ -91,6 +91,44 @@ class WorkspaceTest {
         assertEquals(listOf("Groceries", "Hardware"), restored.position.current().orderedKids().map { it.name() })
     }
 
+    /** Adding an incomplete item under a completed private list reopens that list and every completed list above it. */
+    @Test
+    fun addingAnOpenItemReopensAncestors() {
+        val workspace = Workspace.load(null, Sessions(false))
+        workspace.newItem(false, "Trip")
+        workspace.newItem(false, "Errands")
+        val trip = child(workspace, "Trip")
+        val errands = child(workspace, "Errands")
+        workspace.open(trip)
+        workspace.newItem(false, "Packing")
+        val packing = child(workspace, "Packing")
+        workspace.open(packing)
+        workspace.newItem(false, "Tent")
+        workspace.setCompleted(child(workspace, "Tent"), true)
+        assertTrue(packing.isComplete() && trip.isComplete())
+
+        workspace.up()
+        workspace.up()
+        workspace.toggleSelected(errands)
+        workspace.open(trip)
+        workspace.open(packing)
+        workspace.paste()
+        assertTrue(packing.hasKid(errands))
+        assertFalse(packing.isComplete())
+        assertFalse(trip.isComplete())
+
+        workspace.setCompleted(errands, true)
+        assertTrue(packing.isComplete() && trip.isComplete())
+        val file = """{"format": "multilist", "version": 1, "kind": "checklist",
+            "root": "6f1c2a4e-8b3d-4e5f-9a7b-1c2d3e4f5a6b", "items": [
+            {"id": "6f1c2a4e-8b3d-4e5f-9a7b-1c2d3e4f5a6b", "name": "Post office",
+             "children": [{"itemId": "0b9e8d7c-6a5b-4c3d-8e2f-1a0b9c8d7e6f", "id": "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a"}]},
+            {"id": "0b9e8d7c-6a5b-4c3d-8e2f-1a0b9c8d7e6f", "name": "Stamps"}]}"""
+        workspace.addChecklist(workspace.readImport(file) as Item)
+        assertFalse(packing.isComplete())
+        assertFalse(trip.isComplete())
+    }
+
     /** Sorting is a setting of each list on this device: new items follow it, and choosing it again turns it off. */
     @Test
     fun sortAsAView() {
