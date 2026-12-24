@@ -43,18 +43,21 @@ public class DocExamplesTest {
 
 		Model backup = (Model) imported.get(2);
 		assert names(backup.root).equals(List.of("Groceries", "Chores"));
+		assert !backup.root.id().toString().equals("0c49dd20-0a4a-4b03-a2a9-769524327a69")
+				&& !child(backup.root, "Groceries").id().toString().equals("c9fd648a-18c3-4083-838a-6cc883897933")
+				: "Importing gives items written with UUIDs new IDs too.";
 
 		// The mistakes the document says are refused are refused.
 		block.reset();
 		block.find();
 		String first = block.group(1);
-		refused(first.replace("d595cd0a-af06-49df-9ccb-2909d083331a", "D595CD0A-AF06-49DF-9CCB-2909D083331A"), "an uppercase ID");
-		refused(first.replace("\"name\": \"Milk\"", "\"title\": \"Milk\""), "a missing name");
-		refused(first.replace("95aa14b3-bc12-45b1-bc66-de70c589c912", "37b2ce46-97f0-40ea-ad04-399a9f40f359"), "a repeated link ID");
-		refused(first.replace("\"itemId\": \"cf12131f-6c37-4ec8-8d36-bc6344699d36\"", "\"itemId\": \"d595cd0a-af06-49df-9ccb-2909d083331a\""),
-				"a link to the root");
-		refused(first.replace("\"itemId\": \"cf12131f-6c37-4ec8-8d36-bc6344699d36\"", "\"itemId\": \"0c49dd20-0a4a-4b03-a2a9-769524327a69\""),
-				"a link to a missing item");
+		refused(first.replace("{ \"name\": \"Milk\" }", "{ \"title\": \"Milk\" }"), "a missing name");
+		refused(first.replace("{ \"name\": \"Bread\" }", "{ \"name\": \"Bread\" }, { \"name\": \"Bread\" }"),
+				"two items with the same ID");
+		String backupText = block.find() && block.find() ? block.group(1) : null;
+		refused(backupText.replace("9fa4b4ea-21a2-4ab6-8d77-5fb20d8ba665", "a84458ce-6105-4958-87c8-ea22e79fa8aa"), "a repeated link ID");
+		refused(first.replace("\"itemId\": \"Bread\"", "\"itemId\": \"Groceries\""), "a link to the root");
+		refused(first.replace("\"itemId\": \"Bread\"", "\"itemId\": \"Eggs\""), "a link to a missing item");
 
 		// Without completed, an item with children is complete exactly when they all are.
 		String bothDone = first.replace("\"name\": \"Milk\"", "\"name\": \"Milk\", \"completed\": true")

@@ -55,9 +55,10 @@ object StorageJson {
     /** Decode a model document, including its sharing state. */
     fun model(json: JsonObject): Model {
         if (!isModel(json)) throw JsonFormatException("Expected a model.")
-        val items = decodeItems(json)
-        val model = Model(items[WireJson.id(json.str("root"))]!!)
-        if (json.containsKey("sharing")) model.restoreSharing(decodeSharing(json.obj("sharing"), items))
+        val ids = FileIds()
+        val items = decodeItems(json, ids)
+        val model = Model(items[ids.of(json.str("root"))]!!)
+        if (json.containsKey("sharing")) model.restoreSharing(decodeSharing(json.obj("sharing"), items, ids))
         return model
     }
 
@@ -65,7 +66,19 @@ object StorageJson {
     fun checklist(json: JsonObject): Item {
         if (isModel(json)) throw JsonFormatException("Expected a list.")
         if (json.containsKey("sharing")) throw JsonFormatException("An exported list has no sharing state.")
-        return decodeItems(json)[WireJson.id(json.str("root"))]!!
+        val ids = FileIds()
+        return decodeItems(json, ids)[ids.of(json.str("root"))]!!
+    }
+
+    /**
+     * The IDs of one document. A canonical UUID is that ID; any other string stands for a new
+     * random ID, the same one wherever the string appears in the document.
+     */
+    private class FileIds {
+        private val assigned = HashMap<String, Id>()
+
+        /** Return the ID that [text] stands for. */
+        fun of(text: String): Id = Id.parseOrNull(text) ?: assigned.getOrPut(text) { randomId() }
     }
 
     private fun checkHeader(json: JsonObject) {
@@ -126,22 +139,26 @@ object StorageJson {
     }
 
     /**
-     * Read the item records and install their links, validating the graph first. Return the items
-     * by ID. An item record may leave out its note (empty), due date (none), oneShot (false),
-     * showCompleted (true), children (none), and completed: then an item is complete if it has
-     * children and all of them are, as when written by another program.
+     * Read the item records and install their links, validating the graph first, converting the
+     * item and link IDs of the document with [ids]. Return the items by ID. An item record may
+     * leave out its ID, which is then its name, and its note (empty), due date (none), oneShot
+     * (false), showCompleted (true), children (none), and completed: then an item is complete if it
+     * has children and all of them are, as when written by another program. A link may leave out
+     * its ID, and then gets a new one.
      */
-    private fun decodeItems(json: JsonObject): Map<Id, Item> {
-        val root = WireJson.id(json.str("root"))
+    private fun decodeItems(json: JsonObject, ids: FileIds): Map<Id, Item> {
+        val root = ids.of(json.str("root"))
         val items = LinkedHashMap<Id, Item>()
         val outgoing = LinkedHashMap<Id, Map<Id, Id>>()
         val linkIds = HashSet<Id>()
         val unstated = ArrayList<Item>()
         for (element in json.arr("items")) {
             val row = element.asObject()
-            val id = WireJson.id(row.str("id"))
+            val name = row.str("name")
+            val text = if (row.containsKey("id")) row.str("id") else name
+            val id = ids.of(text)
             val item = Item.sharedItem(id)
-            item.setName(row.str("name"))
+            item.setName(name)
             item.setNote(if (row.containsKey("note")) row.str("note") else "")
             item.setDueDate(if (row.isNull("due")) null else MilliDate(row.long("due")))
             item.setRemoveOnFulfill(row.optBool("oneShot"))
@@ -167,8 +184,8 @@ object StorageJson {
             } else {
                 unstated.add(item)
             }
-            if (items.put(id, item) != null) throw JsonFormatException("Duplicate item.")
-            outgoing[id] = if (row.containsKey("children")) WireJson.readLinks(row, linkIds) else emptyMap()
+            if (items.put(id, item) != null) throw JsonFormatException("Two items have the ID \"$text\".")
+            outgoing[id] = if (row.containsKey("children")) WireJson.readLinks(row, linkIds, ids::of, ::randomId) else emptyMap()
         }
         if (!items.containsKey(root)) throw JsonFormatException("Missing root item.")
         WireJson.validateGraph(root, outgoing, true)
@@ -231,8 +248,8 @@ object StorageJson {
         )
     }
 
-    /** Decode sharing state whose subscriptions refer to [items], the decoded items by ID. */
-    private fun decodeSharing(json: JsonObject, items: Map<Id, Item>): Sharing {
+    /** Decode sharing state whose subscriptions refer to [items], the decoded items by ID, with item IDs converted by [ids]. */
+    private fun decodeSharing(json: JsonObject, items: Map<Id, Item>, ids: FileIds): Sharing {
         val subscriptions = ArrayList<Subscription>()
         val urls = HashSet<String>()
         val opIds = HashSet<Id>()
@@ -242,11 +259,11 @@ object StorageJson {
             if (!urls.add(url)) throw JsonFormatException("Duplicate subscription.")
             val known = LinkedHashMap<Id, Item>()
             for (id in row.arr("items")) {
-                val itemId = WireJson.id(id.asString())
+                val itemId = ids.of(id.asString())
                 known[itemId] = items[itemId] ?: throw JsonFormatException("Missing subscribed item.")
             }
             val subscription = Subscription(url, known)
-            for ((item, version) in row.obj("versions")) subscription.versions[WireJson.id(item)] = WireJson.id(version.asString())
+            for ((item, version) in row.obj("versions")) subscription.versions[ids.of(item)] = WireJson.id(version.asString())
             subscription.cursor = optionalString(row, "cursor")
             subscription.confirmed = if (row.isNull("confirmed")) null else WireJson.storedGraph(row.obj("confirmed"))
             for (action in row.arr("pending")) {
@@ -266,7 +283,7 @@ object StorageJson {
         // State saved before Shared has none.
         if (json.containsKey("shared")) {
             val row = json.obj("shared")
-            val item = items[WireJson.id(row.str("item"))] ?: throw JsonFormatException("Missing Shared item.")
+            val item = items[ids.of(row.str("item"))] ?: throw JsonFormatException("Missing Shared item.")
             sharing.folder = Sharing.SharedFolder(item, row.str("origin")).also {
                 it.claim = row.bool("claim")
                 it.removals.addAll(WireJson.ids(row.arr("remove")))

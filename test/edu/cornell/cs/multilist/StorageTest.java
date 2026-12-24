@@ -163,7 +163,6 @@ public final class StorageTest {
 		rejects("another format", valid, json -> json.put("format", "other"));
 		rejects("an unknown kind", valid, json -> json.put("kind", "other"));
 		rejects("a missing root", valid, json -> json.put("root", Id.random().toString()));
-		rejects("a malformed ID", valid, json -> item(json, a).put("id", "A"));
 		rejects("a duplicate item", valid, json -> json.getJSONArray("items").put(item(json, a)));
 		rejects("a missing child", valid, json -> item(json, b).getJSONArray("children")
 				.put(link(Id.random())));

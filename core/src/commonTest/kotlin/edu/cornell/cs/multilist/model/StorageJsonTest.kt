@@ -44,6 +44,35 @@ class StorageJsonTest {
         assertFalse(reopened.orderedKids().first().isComplete())
     }
 
+    /**
+     * IDs may be any strings, an item without one has its name as its ID, and a link without one
+     * gets a new one. A string that is not a canonical UUID stands for the same new ID wherever it
+     * appears.
+     */
+    @Test
+    fun readIdsThatAreAnyStrings() {
+        val text = """{"format": "multilist", "version": 1, "kind": "checklist", "root": "Trip", "items": [
+            {"name": "Trip", "children": [{"itemId": "pack", "id": "1"}, {"itemId": "Socks"}]},
+            {"id": "pack", "name": "Pack", "children": [{"itemId": "Socks"}]},
+            {"name": "Socks"}]}"""
+        val trip = StorageJson.checklist(Json.parseToJsonElement(text).jsonObject)
+        val (pack, socks) = trip.orderedKids().toList()
+        assertEquals(listOf("Pack", "Socks"), listOf(pack.name(), socks.name()))
+        assertTrue(pack.hasKid(socks), "Socks is one item in both lists.")
+        assertEquals(3, setOf(trip.id(), pack.id(), socks.id()).size)
+        assertEquals(trip.id(), StorageJson.checklist(StorageJson.checklist(trip)).id(), "Written IDs read back as themselves.")
+
+        assertFailsWith<JsonFormatException>("Two items named Socks without IDs have the same ID.") {
+            StorageJson.checklist(Json.parseToJsonElement(text.replace("""{"name": "Socks"}""", """{"name": "Socks"}, {"name": "Socks"}""")).jsonObject)
+        }
+        assertFailsWith<JsonFormatException>("Two links have the ID 1.") {
+            StorageJson.checklist(Json.parseToJsonElement(text.replace("""{"itemId": "Socks"}]}""", """{"itemId": "Socks", "id": "1"}]}""")).jsonObject)
+        }
+        assertFailsWith<JsonFormatException>("A link names no item.") {
+            StorageJson.checklist(Json.parseToJsonElement(text.replace(""""itemId": "pack"""", """"itemId": "Pack"""")).jsonObject)
+        }
+    }
+
     /** The saved state recorded from the Java model reads and writes back unchanged. */
     @Test
     fun rewriteTheRecordedState() {
@@ -141,7 +170,6 @@ class StorageJsonTest {
         rejects(valid.with("format", JsonPrimitive("other")))
         rejects(valid.with("kind", JsonPrimitive("other")))
         rejects(valid.with("root", JsonPrimitive(randomId().toString())))
-        rejects(valid.withItem(a.id()) { it.with("id", JsonPrimitive("A")) })
         rejects(valid.withItem(b.id()) { it.with("children", JsonArray(listOf(link(a.id())))) })
         rejects(valid.withItem(a.id()) { it.with("children", JsonArray(it["children"]!!.jsonArray + link(root.id()))) })
         rejects(valid.withItem(b.id()) { it.with("children", JsonArray(listOf(link(randomId())))) })

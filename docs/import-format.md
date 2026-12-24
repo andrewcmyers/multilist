@@ -18,7 +18,7 @@ can instead be added to the open list or replace all lists.
 A file can only be imported into a private list. To share
 imported lists, import them first and then share them.
 
-Importing makes a fresh copy: every item gets a new ID (UUID), so importing the same
+Importing makes a fresh copy: every item gets a new ID, so importing the same
 file twice gives two independent copies with nothing shared.
 
 The imported file should have the extension `.mlist` or `.json`, since
@@ -28,25 +28,24 @@ some apps' file pickers offer only files with one of those extensions.
 
 A checklist named Groceries, holding Milk and Bread. Fields that have their
 usual values can be left out, as here; [A fuller example](#a-fuller-example)
-shows them all.
+shows them all. These items have no `id`, so each is identified by its name.
 
 ```json
 {
   "format": "multilist",
   "version": 1,
   "kind": "checklist",
-  "root": "d595cd0a-af06-49df-9ccb-2909d083331a",
+  "root": "Groceries",
   "items": [
     {
-      "id": "d595cd0a-af06-49df-9ccb-2909d083331a",
       "name": "Groceries",
       "children": [
-        { "itemId": "d634677d-9258-4570-8ba2-2a190298f39d", "id": "37b2ce46-97f0-40ea-ad04-399a9f40f359" },
-        { "itemId": "cf12131f-6c37-4ec8-8d36-bc6344699d36", "id": "95aa14b3-bc12-45b1-bc66-de70c589c912" }
+        { "itemId": "Milk" },
+        { "itemId": "Bread" }
       ]
     },
-    { "id": "d634677d-9258-4570-8ba2-2a190298f39d", "name": "Milk" },
-    { "id": "cf12131f-6c37-4ec8-8d36-bc6344699d36", "name": "Bread" }
+    { "name": "Milk" },
+    { "name": "Bread" }
   ]
 }
 ```
@@ -74,12 +73,12 @@ identified at the top
 
 ### An item
 
-Only `id` and `name` are required. The other fields can omitted and
+Only `name` is required. The other fields can be omitted and
 receive a default value.
 
 | Field           | Type            | Default    | Meaning
 |-----------------|-----------------|------------|---------
-| `id`            | ID              | (required) | The item's unique ID
+| `id`            | ID              | `name`     | The item's unique ID
 | `name`          | string          | (required) | The text shown for the item. May be empty.
 | `note`          | string          | `""`       | A longer note, shown when the item is open. Line breaks are kept.
 | `due`           | number or null  | `null`     | The due date and time, in milliseconds since 1970-01-01T00:00:00Z, or `null` for none. See [Due dates](#due-dates).
@@ -96,21 +95,25 @@ Each entry in `children` is an object:
 | Field    | Type | Meaning |
 |----------|------|---------|
 | `itemId` | ID   | The ID of the child item, which must be in `items`. |
-| `id`     | ID   | An ID for this link itself, unique among all links in the document. |
+| `id`     | ID   | Optional. An ID for this link itself, unique among all links in the document. Files exported by the app have one; a converter can leave it out. |
 
 ### IDs
 
-Every ID is a UUID written in canonical form: 32 lowercase hexadecimal digits
-in groups of 8, 4, 4, 4, and 12, separated by hyphens, such as
-`d595cd0a-af06-49df-9ccb-2909d083331a`. Uppercase letters and braces are not
-accepted. Any UUID generator works, for example `uuidgen | tr A-Z a-z`, or
-`uuid.uuid4()` in Python. Since importing assigns new IDs, the IDs only need
-to be unique within the file.
+An ID is any string, such as `"milk"`, `"7"`, or a UUID. IDs only connect the
+items and links within the file: importing gives every item and link a new ID,
+so they only need to be unique within the file.
+
+An item without an `id` has its name as its ID. That is simplest when every
+item has a different name. When two different items have the same name, such
+as a Milk in each of two lists, give at least one of them an `id`. An item that
+is in several lists, like Charger in [A fuller example](#a-fuller-example), is
+one item with one ID, linked from each list.
 
 ### Rules for the whole document
 
 - Every `itemId` in a link names an item in `items`.
-- No two items have the same `id`, and no two links have the same `id`.
+- No two items have the same ID, counting the name of an item without an `id`
+  as its ID, and no two links have the same `id`.
 - The root has no parent: no link names it.
 - There are no cycles: an item is never its own descendant.
 - Every item can be reached from the root through links. (Items that cannot
@@ -163,10 +166,10 @@ in both.
   "format": "multilist",
   "version": 1,
   "kind": "checklist",
-  "root": "79d745a6-3caa-4102-9795-55649cbcf18b",
+  "root": "trip",
   "items": [
     {
-      "id": "79d745a6-3caa-4102-9795-55649cbcf18b",
+      "id": "trip",
       "name": "Trip to Ithaca",
       "note": "Leave by 8 a.m.\nTake the scenic route.",
       "due": 1799470740000,
@@ -174,14 +177,14 @@ in both.
       "completed": false,
       "showCompleted": true,
       "children": [
-        { "itemId": "7348a8c6-5ecf-4ecd-9e6c-a0f9bee21548", "id": "ea375446-d655-485c-8864-089d875b759b" },
-        { "itemId": "3b86039d-1276-4b5c-9e63-856fbb97bfc5", "id": "e157ab58-e901-4138-976d-8066fa760fc2" },
-        { "itemId": "2c391fd5-33d9-4e31-8372-f6f917b6aac3", "id": "47ae50f8-0dac-42a6-becf-6b256aa29575" },
-        { "itemId": "9b57b487-8171-43f1-b439-1f429b2d0960", "id": "c1d01cbf-d13e-48a7-bf80-fc74cd1d110e" }
+        { "itemId": "packing" },
+        { "itemId": "hotel" },
+        { "itemId": "before" },
+        { "itemId": "snacks" }
       ]
     },
     {
-      "id": "7348a8c6-5ecf-4ecd-9e6c-a0f9bee21548",
+      "id": "packing",
       "name": "Packing",
       "note": "",
       "due": null,
@@ -190,12 +193,12 @@ in both.
       "showCompleted": true,
       "sort": "name",
       "children": [
-        { "itemId": "1244ceeb-abd5-4185-b99f-e75d8761c972", "id": "948756e3-0cfd-4a20-83ad-787d2d95f96d" },
-        { "itemId": "b97e678d-7c74-40cb-98f5-b5a332d35afd", "id": "08b3fc4e-6cfd-4980-babc-342d4f74c6b3" }
+        { "itemId": "toothbrush" },
+        { "itemId": "charger" }
       ]
     },
     {
-      "id": "3b86039d-1276-4b5c-9e63-856fbb97bfc5",
+      "id": "hotel",
       "name": "Book hotel",
       "note": "",
       "due": null,
@@ -205,7 +208,7 @@ in both.
       "children": []
     },
     {
-      "id": "2c391fd5-33d9-4e31-8372-f6f917b6aac3",
+      "id": "before",
       "name": "Before leaving",
       "note": "",
       "due": null,
@@ -213,12 +216,12 @@ in both.
       "completed": false,
       "showCompleted": true,
       "children": [
-        { "itemId": "b97e678d-7c74-40cb-98f5-b5a332d35afd", "id": "5660fcf8-972b-4d29-902f-f0f7939f6d1b" },
-        { "itemId": "563af24f-7281-4e93-98cd-b54bab004da6", "id": "8b1c78fd-cf43-47a3-b525-060d9fa288ea" }
+        { "itemId": "charger" },
+        { "itemId": "plants" }
       ]
     },
     {
-      "id": "9b57b487-8171-43f1-b439-1f429b2d0960",
+      "id": "snacks",
       "name": "Buy snacks",
       "note": "",
       "due": null,
@@ -228,7 +231,7 @@ in both.
       "children": []
     },
     {
-      "id": "1244ceeb-abd5-4185-b99f-e75d8761c972",
+      "id": "toothbrush",
       "name": "Toothbrush",
       "note": "",
       "due": null,
@@ -238,7 +241,7 @@ in both.
       "children": []
     },
     {
-      "id": "b97e678d-7c74-40cb-98f5-b5a332d35afd",
+      "id": "charger",
       "name": "Charger",
       "note": "",
       "due": null,
@@ -248,7 +251,7 @@ in both.
       "children": []
     },
     {
-      "id": "563af24f-7281-4e93-98cd-b54bab004da6",
+      "id": "plants",
       "name": "Water the plants",
       "note": "",
       "due": null,
@@ -268,7 +271,8 @@ for the top level of all lists: it is not shown, and its children are the
 checklists. Exporting from the top level of the app writes this kind of file. On
 import, the app offers to add its checklists to the open list, or to replace all
 lists with them. Give the root the name `"ALL"`, and leave out its `completed`
-or set it to false.
+or set it to false. This example has the UUIDs that the app writes as IDs;
+they are treated like any other strings.
 
 ```json
 {
@@ -358,7 +362,8 @@ messages, whether a person or an agent follows them.
 4. **Reuse items that appear in several lists.** If the same task belongs in two
    lists, as when an email has a Today list and a By project list, give it one
    item and link to it from each list, rather than writing two items.
-5. **Assign IDs.** Generate a new UUID for every item and every link.
+5. **Assign IDs.** Leave out the `id` of an item whose name no other item has,
+   and give the others short unique IDs. Links need no IDs.
 6. **Check the rules** in [Rules for the whole document](#rules-for-the-whole-document),
    then save the file with the extension `.mlist` and import it.
 

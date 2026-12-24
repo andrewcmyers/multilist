@@ -244,13 +244,20 @@ object WireJson {
         return outgoing
     }
 
-    /** Read the child links of the item record [row] as link ID to child ID, adding the link IDs to [linkIds], which must not have them. */
-    internal fun readLinks(row: JsonObject, linkIds: MutableSet<Id>): Map<Id, Id> {
+    /**
+     * Read the child links of the item record [row] as link ID to child ID, adding the link IDs to
+     * [linkIds], which must not have them. [idOf] converts the item and link IDs of the record, and
+     * by default requires canonical UUIDs. If [newLinkId] is not null, a link without an ID gets
+     * one from it; otherwise every link must have one.
+     */
+    internal fun readLinks(
+        row: JsonObject, linkIds: MutableSet<Id>, idOf: (String) -> Id = ::id, newLinkId: (() -> Id)? = null,
+    ): Map<Id, Id> {
         val links = LinkedHashMap<Id, Id>()
         for (element in row.arr("children")) {
             val edge = element.asObject()
-            val child = id(edge.str("itemId"))
-            val link = id(edge.str("id"))
+            val child = idOf(edge.str("itemId"))
+            val link = if (newLinkId != null && !edge.containsKey("id")) newLinkId() else idOf(edge.str("id"))
             links[link] = child
             if (!linkIds.add(link)) throw JsonFormatException("Duplicate link ID.")
         }
