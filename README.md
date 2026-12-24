@@ -57,18 +57,22 @@ to the current list. The "clear" action makes the current selection empty.
 ## Shared lists
 
 Anyone with a link to a shared list can read the list, check items off, and
-make edits that do not make it larger.  To newly share lists with others, you
-need an account on the server.
+make edits that do not make it larger. To make other changes, you need an
+account on the server.
+
+Shared lists are durable because they are replicated both on the server and the
+application; they are safe as long as either the server or the app exists. It
+is also possible to change servers.
 
 ### Users
 
-Users can be created in the web app associated with the server you are using:
+Users can be created in the web app associated with the current server:
 choose **Account…** and then **Create an account**, or open
 `/multilist/app/#signup`, which the phone's sign-in dialog opens in the
 browser. You choose a password and then enter a confirmation code, which the
-server emails to you.  Signing in gives the app a session token, which the app
-uses instead of the password. A session lasts until you sign out or leave it
-unused for a year.
+server emails to you.  Signing in gives the app a session token so that you
+don't have to keep entering the password. Sessions last until you sign out or leave
+them unused for a year.
 
 To sign in on another device without typing the password, choose
 **Account…** on a device that is signed in, then **Sign in on another
@@ -77,40 +81,33 @@ device** (**Sign in elsewhere** on the phone). It shows a code such as
 and enter it. A code works once, within ten minutes.
 
 When you are signed in, **Shared** appears at the top of your lists.  It shows
-every list you have shared from any device you were signed in on. A
-list stays where it was when you share it, but Shared also links to it. You
-can add other shared lists to Shared as well. An item can be removed from Shared
-but that does not delete the item or stop sharing. Shared itself cannot be
-shared.
+every list you have shared from any device. A list stays where it was when you
+share it, but Shared also links to it. You can add other shared lists to Shared
+as well. An item can be removed from Shared but that does not delete the item
+or stop sharing. Shared itself cannot be shared.
 
 ### Sharing
 
-When viewing a list, choose the menu item **Share list…** to get a link for it.
+When viewing an item (list), choose the menu item **Share list…** to get a link for it.
 If the list is not already shared, it will become a shared list.
 
-Creating items, adding links, and growing
-text require a signed-in user with space left; the app asks you to sign in
-when needed, and **Account…** shows your account. **Review shared edits…**
-shows rejected edits saved on the device.
+Creating items, adding links, and adding text all require signing in as a user
+with space left; the app asks you to sign in when needed, and **Account…**
+shows your account. **Review shared edits…** shows rejected edits saved on the
+device.
 
-Each user has a quota, the space in bytes that the items and links they add
-may use: 512 bytes for an item plus its text, and 128 for a link. Text that
-someone else adds to an item counts against the item's creator. A new user
-gets 100 KB, about 150 items.
-
-When the server rejects an edit, its sync reply says why: the user must sign
-in, their space is used up, the list or a name or note is too large, the server
-is full, or a one-shot item cannot be reopened. The apps say so, and offer to
-sign in when that is the reason and you asked for the sync.
+Each user has a quota, the space in bytes that the items and links they add may
+use: 512 bytes for an item plus its text, and 128 for a link. Text that someone
+else adds to an item counts against the item's creator. A new user gets 100 KB,
+enough for about 150 items.  The server owner can increase your space quota.
 
 A device shares with one server at a time. To switch, choose **Disconnect
-from server…** on the phone, once your edits have synced. The lists stay on
-the device as private lists, with their item IDs. Opening a list's link again,
+from server…** on the phone, once your edits have synced. Shared lists stay on
+the device as private lists, with the same item IDs. Opening a list's link again,
 or sharing the list again with the same server, reunites it with the server's
 copy. The server's versions of the items it has replace the device's. Items
 added while disconnected are kept, including those under items that were
-already shared. The web app always uses the server that serves it, so it has
-no such command.
+already shared.
 
 ## Importing and exporting lists
 
