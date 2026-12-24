@@ -1,19 +1,16 @@
 -- The sharing server's MySQL schema: one global graph of items, keyed by item ID.
 -- Apply it as an administrator; the server's own user needs only SELECT, INSERT, UPDATE, and
--- DELETE. Servers before the global store used other tables (graphs, items, ...), and servers
--- before stamps used a store_journal table; these servers read neither.
+-- DELETE.
 --
 -- Stamps: every transaction that writes takes the next stamp from store_state in a small
 -- transaction of its own, which also adds it to store_stamps. Its commit removes it from
 -- store_stamps. The rows a transaction changes record its stamp.
 --
 -- IDs: every UUID (items, links, operations, completions, users, and the store) is kept as its
--- 16 bytes in a BINARY(16) column. A database made when they were kept as text, in CHAR(36)
--- columns, needs mysql-binary-ids-migration.sql applied.
+-- 16 bytes in a BINARY(16) column.
 --
 -- Users: an item or link records the user who added it, whose space it uses (owner_id, null
--- for those added before users or by no user), and an item its size. A database made before
--- users needs mysql-users-migration.sql applied first.
+-- for those added by no user), and an item its size.
 
 CREATE TABLE IF NOT EXISTS store_state (
     id TINYINT PRIMARY KEY,

@@ -16,7 +16,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -70,16 +69,7 @@ final class MySqlPublicationStore implements PublicationStore {
 			}
 		} catch (SQLException e) {
 			throw new SQLException("Could not open MySQL storage. Check the mysql settings, credentials, and that "
-					+ "the current server/mysql-schema.sql has been applied (after server/mysql-users-migration.sql, "
-					+ "for a database made before users).", e.getSQLState(), e.getErrorCode(), e);
-		}
-		try (Connection connection = store.connector.connect();
-				PreparedStatement statement = connection.prepareStatement("SELECT item_id FROM store_items LIMIT 0");
-				ResultSet result = statement.executeQuery()) {
-			if (result.getMetaData().getColumnType(1) != Types.BINARY) {
-				throw new SQLException("The MySQL database keeps IDs as text. Stop any server that uses it, back it up, "
-						+ "and apply server/mysql-binary-ids-migration.sql.");
-			}
+					+ "server/mysql-schema.sql has been applied.", e.getSQLState(), e.getErrorCode(), e);
 		}
 		store.initialize();
 		return store;

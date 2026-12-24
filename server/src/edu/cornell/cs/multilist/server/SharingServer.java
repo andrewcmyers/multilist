@@ -125,11 +125,6 @@ public final class SharingServer {
 			System.out.println("The SMTP server accepted a test message to " + args[2] + ".");
 			return;
 		}
-		if (config.optional("publishing.key.file") != null) {
-			// On stderr, so that the first line on stdout is still the one that gives the port.
-			System.err.println("publishing.key.file is no longer used: users sign in instead. Remove it from "
-					+ args[0] + ".");
-		}
 		PublicationStore store = switch (config.required("storage")) {
 			case "mysql" -> MySqlPublicationStore.fromConfig(config);
 			case "memory" -> new LocalPublicationStore(null);

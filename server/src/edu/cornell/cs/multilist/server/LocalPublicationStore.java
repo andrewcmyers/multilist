@@ -77,8 +77,8 @@ final class LocalPublicationStore implements PublicationStore {
 	private static final long USE_GRANULARITY = 24 * 60 * 60 * 1000L;
 
 	/**
-	 * Open the file, or start empty if file is null or absent. Throws IOException if the file was
-	 * written by an earlier server.
+	 * Open the file, or start empty if file is null or absent. Throws IOException if the file is not
+	 * a store in this server's format.
 	 */
 	LocalPublicationStore(Path file) throws IOException {
 		this.file = file == null ? null : file.toAbsolutePath();
@@ -403,7 +403,7 @@ final class LocalPublicationStore implements PublicationStore {
 	private void load() throws IOException {
 		JSONObject stored = new JSONObject(Files.readString(file));
 		if (!FORMAT.equals(stored.optString("format"))) {
-			throw new IOException(file + " was written by an earlier server, whose format this one does not read. "
+			throw new IOException(file + " is not a MultiList store in this server's format. "
 					+ "Move it aside to start with an empty store.");
 		}
 		items.clear();
@@ -456,26 +456,24 @@ final class LocalPublicationStore implements PublicationStore {
 					row.getString("status"), optString(row, "reason"), row.getJSONObject("operation").toString(),
 					row.has("effects") ? row.getJSONArray("effects").toString() : null));
 		}
-		// Stores saved before users had none of these.
-		for (Object value : stored.optJSONArray("users", new JSONArray())) {
+		for (Object value : stored.getJSONArray("users")) {
 			JSONObject row = (JSONObject) value;
 			User user = new User(id(row, "id"), row.getString("email"), row.getString("passwordHash"),
 					row.getLong("quota"), row.getBoolean("admin"), row.getLong("created"));
 			users.put(user.id(), user);
 			userIds.put(user.email(), user.id());
 		}
-		for (Object value : stored.optJSONArray("signups", new JSONArray())) {
+		for (Object value : stored.getJSONArray("signups")) {
 			JSONObject row = (JSONObject) value;
 			signups.put(row.getString("email"), new Signup(row.getString("email"), row.getString("passwordHash"),
 					row.getString("codeHash"), row.getLong("expires"), row.getInt("attempts")));
 		}
-		for (Object value : stored.optJSONArray("sessions", new JSONArray())) {
+		for (Object value : stored.getJSONArray("sessions")) {
 			JSONObject row = (JSONObject) value;
 			sessions.put(row.getString("tokenHash"), new Session(id(row, "user"), row.getLong("created"),
 					row.getLong("used")));
 		}
-		// Stores saved before Shared had none.
-		for (Object value : stored.optJSONArray("sharedLists", new JSONArray())) {
+		for (Object value : stored.getJSONArray("sharedLists")) {
 			JSONObject row = (JSONObject) value;
 			LinkedHashSet<Id> lists = new LinkedHashSet<>();
 			for (Object item : row.getJSONArray("items")) lists.add(Id.parse((String) item));

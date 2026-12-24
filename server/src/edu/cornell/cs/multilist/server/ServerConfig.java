@@ -19,7 +19,7 @@ import java.util.Set;
  */
 public final class ServerConfig {
 	private static final Set<String> PATH_KEYS =
-			Set.of("state.file", "publishing.key.file", "mysql.password.file", "mysql.jar", "android.apk.file",
+			Set.of("state.file", "mysql.password.file", "mysql.jar", "android.apk.file",
 					"mail.smtp.password.file");
 	private static final Set<PosixFilePermission> SHARED_ACCESS = EnumSet.of(
 			PosixFilePermission.GROUP_READ, PosixFilePermission.GROUP_WRITE, PosixFilePermission.GROUP_EXECUTE,
