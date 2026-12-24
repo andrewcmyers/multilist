@@ -327,9 +327,10 @@ class Position(private val model: Model) {
 
     /**
      * Remove the links from the current item to [children] and drop subscriptions whose last
-     * attachment disappears. Throws Warning if a child is not a child of the current item, or would
-     * lose its children. Unless [confirmed], throws SharedRemovalWarning if the removal would lose
-     * shared children or pending shared edits from this device.
+     * attachment disappears. Throws Warning if a child is not a child of the current item, or is
+     * private and has children that would no longer be reachable from the root. Unless
+     * [confirmed], throws SharedRemovalWarning if the removal would lose shared children or
+     * pending shared edits from this device.
      */
     @Throws(Item.Warning::class)
     fun removeKids(children: Collection<Item>, confirmed: Boolean) {
@@ -338,12 +339,17 @@ class Position(private val model: Model) {
         var hasShared = false
         for (child in removed) {
             if (!current.hasKid(child)) throw Item.Warning("Can't remove from another view")
-            if (sharing.subscription(child) == null) current.checkRemoveKid(child) else hasShared = true
+            if (sharing.subscription(child) != null) hasShared = true
+        }
+        val reachable = model.root.reachableWithoutChildren(current, removed)
+        for (child in removed) {
+            if (sharing.subscription(child) == null && !reachable.contains(child) && child.any { !reachable.contains(it) }) {
+                throw Item.Warning("Item has children that will be lost.")
+            }
         }
         if (sharing.subscriptions().isEmpty()) {
             for (child in removed) current.detachKid(child)
         } else {
-            val reachable = model.root.reachableWithoutChildren(current, removed)
             if (!confirmed) {
                 var losesChildren = false
                 if (hasShared) {

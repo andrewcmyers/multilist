@@ -91,6 +91,42 @@ class WorkspaceTest {
         assertEquals(listOf("Groceries", "Hardware"), restored.position.current().orderedKids().map { it.name() })
     }
 
+    /** A private item can be removed when its children stay reachable through other lists, but not when some would be lost. */
+    @Test
+    fun removeAnItemWhoseChildrenLiveElsewhere() {
+        val workspace = Workspace.load(null, Sessions(false))
+        workspace.newItem(false, "Hardware")
+        workspace.newItem(false, "Camping")
+        val hardware = child(workspace, "Hardware")
+        val camping = child(workspace, "Camping")
+        workspace.open(hardware)
+        workspace.newItem(false, "Batteries")
+        workspace.toggleSelected(child(workspace, "Batteries"))
+        workspace.up()
+        workspace.open(camping)
+        workspace.paste()
+        workspace.clearSelection()
+        workspace.newItem(false, "Tent")
+        workspace.up()
+
+        workspace.remove(listOf(hardware), false)
+        assertFalse(workspace.position.current().hasKid(hardware))
+        val warning = assertFailsWith<Item.Warning> { workspace.remove(listOf(camping), false) }
+        assertEquals("Item has children that will be lost.", warning.message)
+        assertTrue(workspace.position.current().hasKid(camping))
+
+        workspace.newItem(false, "Packing")
+        val packing = child(workspace, "Packing")
+        workspace.toggleSelected(camping.first { it.name() == "Batteries" })
+        workspace.toggleSelected(camping.first { it.name() == "Tent" })
+        workspace.open(packing)
+        workspace.paste()
+        workspace.clearSelection()
+        workspace.up()
+        workspace.remove(listOf(camping), false)
+        assertEquals(listOf("Batteries", "Tent"), packing.orderedKids().map { it.name() })
+    }
+
     /** Adding an incomplete item under a completed private list reopens that list and every completed list above it. */
     @Test
     fun addingAnOpenItemReopensAncestors() {

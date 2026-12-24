@@ -293,23 +293,6 @@ class Item : Iterable<Item>, JavaSerializable {
         importedRoot.unfulfilledKids_computed = false
     }
 
-    /**
-     * Remove the child [k]. Return whether it was a child.
-     * Throws Warning if [k] has children and no other parent, since they would be lost.
-     */
-    @Throws(Warning::class)
-    fun removeKid(k: Item): Boolean {
-        debugAssert { linkInvariant(k) }
-        checkRemoveKid(k)
-        return detachKid(k)
-    }
-
-    /** Throw Warning if removing the child [k] from its only parent would lose its children. */
-    @Throws(Warning::class)
-    internal fun checkRemoveKid(k: Item) {
-        if (k.numParents() < 2 && k.numKids() > 0) throw Warning("Item has children that will be lost.")
-    }
-
     /** Remove the link to the child [k], which must be a child. Return true. */
     fun detachKid(k: Item): Boolean {
         val result = kids.remove(k)
