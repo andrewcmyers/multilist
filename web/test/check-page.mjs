@@ -255,7 +255,8 @@ try {
   assert.equal(await a.eval('document.querySelector("a[data-android-app]").href'), `${origin}/multilist/app/MultiList.apk`);
   await a.click('#show-completed');
   assert.deepEqual(await a.rows(), [{ name: 'Bread', done: false }], 'Completed items are hidden');
-  assert.equal(await a.eval('document.getElementById("show-completed").textContent'), 'Show completed');
+  assert.equal(await a.eval('document.getElementById("show-completed").getAttribute("aria-label")'), 'Show completed');
+  assert.equal(await a.eval('document.getElementById("show-completed").getAttribute("aria-pressed")'), 'false');
   await a.click('#show-completed');
   assert.equal((await a.rows()).length, 2);
   // Sorting is a setting of the list: it shows a check mark, and choosing it again turns it off.
@@ -444,7 +445,8 @@ try {
 
   // Show subitems lists what is under each list, indented, and a list shown before without its items again.
   await a.click('#show-subitems');
-  assert.equal(await a.eval('document.getElementById("show-subitems").textContent'), 'Collapse');
+  assert.equal(await a.eval('document.getElementById("show-subitems").getAttribute("aria-label")'), 'Collapse');
+  assert.equal(await a.eval('document.getElementById("show-subitems").getAttribute("aria-pressed")'), 'true');
   const outline = () => a.eval(`Array.from(document.querySelectorAll("#rows .row"), (r) =>
     "  ".repeat(Number(r.style.getPropertyValue("--depth") || 0)) + r.querySelector(".name").textContent
     + (r.querySelector(".repeated") ? "*" : ""))`);
@@ -490,6 +492,21 @@ try {
   const boxColor = (name) => iphone.eval(`getComputedStyle(Array.from(document.querySelectorAll("#rows .row")).find((r) => r.querySelector(".name").textContent === ${JSON.stringify(name)}).querySelector("input[type=checkbox]")).borderTopColor`);
   assert.notEqual(await boxColor('Task 35'), await boxColor('Task 34'), 'A late item has a box of another color');
   assert.ok(await iphone.eval('Array.from(document.querySelectorAll("#rows .overdue .name"), (n) => n.textContent).join() === "Task 35"'), 'Only the late item is marked late');
+  // Expanding and collapsing keep the rows on screen in place, though rows above them come and go.
+  for (const name of ['Task 1', 'Task 3']) {
+    await iphone.clickRow(name, '.opens');
+    await iphone.add(`Under ${name}`);
+    await iphone.click('#up');
+  }
+  const named = (name) => `Array.from(document.querySelectorAll("#rows .row")).find((r) => r.querySelector(".name").textContent === ${JSON.stringify(name)})`;
+  await iphone.eval(`${named('Task 30')}.scrollIntoView({ block: "center" })`);
+  const before = await iphone.eval(`${named('Task 30')}.getBoundingClientRect().top`);
+  await iphone.click('#show-subitems');
+  await iphone.until('document.querySelectorAll("#rows .row").length === 42', 'expanding');
+  assert.ok(Math.abs(await iphone.eval(`${named('Task 30')}.getBoundingClientRect().top`) - before) < 2, 'Expanding keeps Task 30 in place');
+  await iphone.click('#show-subitems');
+  await iphone.until('document.querySelectorAll("#rows .row").length === 40', 'collapsing');
+  assert.ok(Math.abs(await iphone.eval(`${named('Task 30')}.getBoundingClientRect().top`) - before) < 2, 'Collapsing keeps Task 30 in place');
   for (const page of [a, b, c, iphone]) {
     assert.deepEqual(page.errors.filter((error) => !refused.test(error)), [], `${page.name} reported errors`);
   }

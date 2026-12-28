@@ -90,13 +90,20 @@ struct ListScreen: View {
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
             Button { Task { await store.search() } } label: { Label("Find items", systemImage: "magnifyingglass") }
+            // The toggles are in the color of things to do when they are on.
             Button { store.toggleShowSubitems() } label: {
-                Label(view.showSubitems ? "Collapse" : "Expand",
-                      systemImage: view.showSubitems ? "list.bullet.indent" : "list.bullet")
+                Label {
+                    Text(view.showSubitems ? "Collapse" : "Expand")
+                } icon: {
+                    ExpandArrows()
+                        .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                        .frame(width: 22, height: 22)
+                }
+                .foregroundStyle(view.showSubitems ? Color("Incomplete") : Color.secondary)
             }
             Button { store.toggleShowCompleted() } label: {
-                Label(view.showCompleted ? "Hide completed" : "Show completed",
-                      systemImage: view.showCompleted ? "eye.slash" : "eye")
+                Label(view.showCompleted ? "Hide completed" : "Show completed", systemImage: "checkmark.square")
+                    .foregroundStyle(view.showCompleted ? Color("Incomplete") : Color.secondary)
             }
             Menu { menu } label: { Label("Menu", systemImage: "ellipsis.circle") }
         }
@@ -144,6 +151,26 @@ struct ListScreen: View {
 }
 
 /// One child of the current item.
+/// Four arrows pointing out diagonally from the center: the icon of showing a list as an outline.
+private struct ExpandArrows: Shape {
+    func path(in rect: CGRect) -> Path {
+        // Drawn on a grid of 24 units, as in the web app's icon.
+        let unit = min(rect.width, rect.height) / 24
+        let left = rect.midX - 12 * unit, top = rect.midY - 12 * unit
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: left + x * unit, y: top + y * unit) }
+        var path = Path()
+        for (x, y) in [(4.0, 4.0), (20.0, 4.0), (4.0, 20.0), (20.0, 20.0)] {
+            let dx: CGFloat = x < 12 ? 1 : -1, dy: CGFloat = y < 12 ? 1 : -1
+            path.move(to: point(12 - 2 * dx, 12 - 2 * dy))
+            path.addLine(to: point(x, y))
+            path.move(to: point(x + 5 * dx, y))
+            path.addLine(to: point(x, y))
+            path.addLine(to: point(x, y + 5 * dy))
+        }
+        return path
+    }
+}
+
 private struct RowView: View {
     @Environment(Store.self) private var store
     let row: CoreRow

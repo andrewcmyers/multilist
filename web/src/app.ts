@@ -681,6 +681,39 @@ function folderIcon(): SVGSVGElement {
   return icon;
 }
 
+/**
+ * Run action, which changes which rows are shown, and then scroll so that the row that was at the
+ * top of the screen is where it was. If that row is gone, as when its list collapses, the nearest
+ * list that held it takes its place.
+ */
+async function keepingPlace(action: () => Promise<unknown>): Promise<void> {
+  // The sticky header covers the top of the page.
+  const below = document.querySelector('header')!.getBoundingClientRect().bottom;
+  const top = Array.from(document.querySelectorAll<HTMLElement>('#rows .row'))
+    .find((row) => row.getBoundingClientRect().bottom > below);
+  const key = top?.dataset.key;
+  const offset = top ? top.getBoundingClientRect().top : 0;
+  await action();
+  if (key === undefined) return;
+  const rows = new Map(Array.from(document.querySelectorAll<HTMLElement>('#rows .row'), (row) => [row.dataset.key, row]));
+  const parts = key.split('/');
+  for (let length = parts.length; length > 0; length--) {
+    const row = rows.get(parts.slice(0, length).join('/'));
+    if (row) {
+      window.scrollBy(0, row.getBoundingClientRect().top - offset);
+      return;
+    }
+  }
+}
+
+/** Show the header's icon toggle with ID id as on if pressed, labeled with what pressing it does. */
+function toggle(id: string, pressed: boolean, label: string): void {
+  const button = element(id);
+  button.setAttribute('aria-pressed', String(pressed));
+  button.setAttribute('aria-label', label);
+  button.title = label;
+}
+
 /** The list and item of the found row last scrolled into view, so that it is scrolled to once. */
 let revealed: string | null = null;
 
@@ -696,8 +729,8 @@ function render(): void {
   title.classList.toggle('selected', view.selected);
   document.title = view.isRoot ? 'MultiList' : `${view.title} – MultiList`;
   element<HTMLButtonElement>('up').disabled = view.isRoot;
-  element('show-completed').textContent = view.showCompleted ? 'Hide completed' : 'Show completed';
-  element('show-subitems').textContent = view.showSubitems ? 'Collapse' : 'Expand';
+  toggle('show-completed', view.showCompleted, view.showCompleted ? 'Hide completed' : 'Show completed');
+  toggle('show-subitems', view.showSubitems, view.showSubitems ? 'Collapse' : 'Expand');
   for (const item of document.querySelectorAll<HTMLElement>('[data-sort]')) {
     item.setAttribute('aria-checked', String(item.dataset.sort === view.sort));
   }
@@ -920,8 +953,8 @@ function setMenuOpen(open: boolean): void {
 function start(): void {
   element('up').addEventListener('click', () => { void perform(() => app.up()); });
   element('search').addEventListener('click', () => { void search(); });
-  element('show-completed').addEventListener('click', () => { void perform(() => app.toggleShowCompleted()); });
-  element('show-subitems').addEventListener('click', () => { void perform(() => app.toggleShowSubitems()); });
+  element('show-completed').addEventListener('click', () => { void keepingPlace(() => perform(() => app.toggleShowCompleted())); });
+  element('show-subitems').addEventListener('click', () => { void keepingPlace(() => perform(() => app.toggleShowSubitems())); });
   element('menu-button').addEventListener('click', () => setMenuOpen(element('menu').hidden));
   document.addEventListener('click', (event) => {
     const target = event.target as HTMLElement;

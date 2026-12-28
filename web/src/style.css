@@ -37,6 +37,8 @@ header {
   top: 0;
   z-index: 1;
   display: flex;
+  /* The buttons share the first row, and the title, which can be a long path, has the next. */
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
   padding: 0.5rem 0.75rem;
@@ -45,7 +47,8 @@ header {
 }
 
 header h1 {
-  flex: 1;
+  order: 1;
+  flex: 1 0 100%;
   margin: 0;
   font-size: 1.15rem;
   font-weight: 600;
@@ -62,12 +65,31 @@ header button {
   padding: 0.3rem 0.6rem;
   font: inherit;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 header button:disabled { visibility: hidden; }
 
-#search { display: grid; place-items: center; }
-#search svg { width: 1.1rem; height: 1.1rem; fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; }
+/* Up stays at the left; the other buttons go to the right. */
+#search { margin-inline-start: auto; }
+
+#search, #show-subitems, #show-completed { display: grid; place-items: center; }
+header button svg {
+  width: 1.1rem;
+  height: 1.1rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* A toggle's icon is in the color of things to do when it is on, and muted when it is off. */
+header button[aria-pressed] { color: rgba(255, 255, 255, 0.6); }
+header button[aria-pressed="true"] { color: #20c8ff; }
+@media (prefers-color-scheme: dark) {
+  /* The header is light there, so a toggle that is on has a dark background for its cyan. */
+  header button[aria-pressed="true"] { background: #1f2937; }
+}
 
 .menu { position: relative; }
 

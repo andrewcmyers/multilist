@@ -41,7 +41,6 @@ import android.view.View.OnKeyListener;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
-import android.widget.CompoundButton.OnCheckedChangeListener;
 import android.widget.GridLayout.LayoutParams;
 import android.widget.PopupMenu.OnMenuItemClickListener;
 import edu.cornell.cs.multilist.model.Id;
@@ -1937,38 +1936,77 @@ public class MainActivity extends Activity {
 		if (pos.copyBuffer().contains(current))
 			name.setBackgroundColor(selectedColor);
 		
-		// Whether the list shows what is under its items, indented, as an outline.
-		ToggleButton subitems = new ToggleButton(this);
+		// Whether the list shows what is under its items, indented, as an outline, and whether it
+		// shows its completed items: icons in the color of things to do when on.
+		ImageButton subitems = toggleButton(ToggleIconDrawable.Kind.EXPAND, current.showsSubitems(),
+				current.showsSubitems() ? "Collapse" : "Expand");
 		add(toprow, subitems);
-		subitems.setLayoutParams(new LinearLayout.LayoutParams(250, LinearLayout.LayoutParams.MATCH_PARENT));
-		subitems.setTextOn("expand");
-		subitems.setTextOff("expand");
-		subitems.setChecked(current.showsSubitems());
-		subitems.setContentDescription("Expand");
-		subitems.setOnCheckedChangeListener((button, isChecked) -> {
+		subitems.setOnClickListener(view -> {
 			finishEditing();
-			if (current.showsSubitems() != isChecked) pos.toggleShowSubitems();
-			setup();
-		});
-
-		ToggleButton tb = new ToggleButton(this);
-		add(toprow, tb);
-		tb.setLayoutParams(new LinearLayout.LayoutParams(250, LinearLayout.LayoutParams.MATCH_PARENT));
-		tb.setTextOn("all");
-		tb.setTextOff("all");
-		tb.setChecked(current.showComplete());
-		tb.setOnCheckedChangeListener(new OnCheckedChangeListener() {
-			@Override
-			public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
-				finishEditing();
-				current.setShowComplete(isChecked);
+			keepingPlace(() -> {
+				pos.toggleShowSubitems();
 				setup();
-			}
+			});
+		});
+		ImageButton completed = toggleButton(ToggleIconDrawable.Kind.COMPLETED, current.showComplete(),
+				current.showComplete() ? "Hide completed" : "Show completed");
+		add(toprow, completed);
+		completed.setOnClickListener(view -> {
+			finishEditing();
+			keepingPlace(() -> {
+				current.setShowComplete(!current.showComplete());
+				setup();
+			});
 		});
 
 		return toprow;
 	}
 	
+	/**
+	 * Run change, which changes which rows are shown and shows them again, and then scroll so that
+	 * the row that was at the top of the screen is where it was. If that row is gone, as when its
+	 * list collapses, the nearest list that held it takes its place.
+	 */
+	private void keepingPlace(Runnable change) {
+		int scrollY = scroller.getScrollY();
+		List<Item> anchor = null;
+		int offset = 0;
+		for (int i = 0; i < rows.size(); i++) {
+			View pane = rowPanes.get(i);
+			int top = grid.getTop() + pane.getTop();
+			if (top + pane.getHeight() > scrollY) {
+				anchor = rows.get(i).route;
+				offset = top - scrollY;
+				break;
+			}
+		}
+		change.run();
+		if (anchor == null) return;
+		List<Item> wanted = anchor;
+		int kept = offset;
+		scroller.post(() -> {
+			for (int length = wanted.size(); length > 0; length--) {
+				List<Item> list = wanted.subList(0, length);
+				for (int i = 0; i < rows.size(); i++) {
+					if (rows.get(i).route.equals(list)) {
+						scroller.scrollTo(0, grid.getTop() + rowPanes.get(i).getTop() - kept);
+						return;
+					}
+				}
+			}
+		});
+	}
+
+	/** Return a button for the top row showing kind, in the color of things to do if on, labeled description. */
+	private ImageButton toggleButton(ToggleIconDrawable.Kind kind, boolean on, String description) {
+		ImageButton button = new ImageButton(this);
+		button.setImageDrawable(new ToggleIconDrawable(kind, on ? ikArrowColor : completedColor,
+				getResources().getDisplayMetrics().density));
+		button.setContentDescription(description);
+		button.setLayoutParams(new LinearLayout.LayoutParams(180, LinearLayout.LayoutParams.MATCH_PARENT));
+		return button;
+	}
+
 	void navigateUp() {
 		finishEditing();
 		Item cur = pos.current();
