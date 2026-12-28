@@ -350,7 +350,11 @@ try {
     document.getElementById("new-item").requestSubmit();
   })()`);
   await b.until('document.getElementById("dialog-title").textContent === "Sign in"', 'the sign-in prompt after signing out');
-  await b.answer('Cancel');
+  // This server sends no email, so it cannot reset a forgotten password.
+  await b.answer('Forgot password', { email: 'a@example.com' });
+  await b.until('document.getElementById("dialog-title").textContent === "Reset password"', 'the reset dialog');
+  await b.answer('Send code');
+  await b.until('document.querySelector("#messages")?.textContent.includes("cannot reset passwords")', 'the warning that resets need email');
 
   // C, at localhost, opens the 127.0.0.1 link that a phone gives: the same server. The phone
   // app's link to create an account opens the sign-up dialog.
@@ -372,6 +376,14 @@ try {
   await c.until('document.getElementById("dialog-title").textContent === "Sign in with a code"', 'the code dialog');
   await c.answer('Sign in', { code: pairingCode.toLowerCase() });
   await c.until('document.querySelector("#messages")?.textContent.includes("Signed in as a@example.com.")', 'signing in with the code');
+  // C changes the account's password, which takes the current one.
+  await c.command('account');
+  await c.answer('Change password');
+  await c.until('document.getElementById("dialog-title").textContent === "Change password"', 'the change password dialog');
+  await c.answer('Change password', { current: 'wrong password', password: 'a new and better password' });
+  await c.until('document.querySelector("#messages")?.textContent.includes("Your current password is not right.")', 'the wrong password warning');
+  await c.answer('Change password', { current: 'correct horse battery', password: 'a new and better password' });
+  await c.until('document.querySelector("#messages")?.textContent.includes("Your password is changed.")', 'changing the password');
   // Joining shows Shared at the top, which fills by itself with the list A shared, but not with
   // lists A only opened. It has a folder, not a check box, and nothing can be added to it here.
   await c.until('document.querySelector("#rows .row.folder .name")?.textContent === "Shared"', 'Shared in C');
@@ -395,8 +407,8 @@ try {
   assert.deepEqual((await a.rows()).map((row) => row.name), ['Shared', 'Groceries', 'Trip']);
   await a.screenshot(join(scratch, 'root.png'));
 
-  // The browser reports the refusals of the short password, wrong code, and wrong password above.
-  const refused = /status of 40[013] .*\/multilist\/account\/(signup|verify|signin)$/;
+  // The browser reports the refusals of the short password, wrong code, wrong passwords, and reset above.
+  const refused = /status of (40[013]|501) .*\/multilist\/account\/(signup|verify|signin|password|forgot)$/;
   // An iPhone cannot install the Android app, so the menu does not offer it there. This page
   // comes last: opening it puts the other pages in the background, where they do not sync.
   const iphone = await browser.page('iPhone');

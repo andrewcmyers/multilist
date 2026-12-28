@@ -215,11 +215,13 @@ async function signIn(origin: string, reason?: string | null, email = ''): Promi
     { name: 'password', label: 'Password', type: 'password', autocomplete: 'current-password' },
   ], [
     ...(here ? [{ value: 'signup', label: 'Create an account' }] : []),
+    { value: 'forgot', label: 'Forgot password' },
     { value: 'code', label: 'Use a code' },
     { value: 'signin', label: 'Sign in', primary: true },
   ]);
   if (!answer) return false;
   if (answer.choice === 'signup') return signUp(origin, answer.values.email);
+  if (answer.choice === 'forgot') return resetPassword(origin, answer.values.email);
   if (answer.choice === 'code') return signInWithCode(origin);
   const result = await account(app.signIn(origin, answer.values.email, answer.values.password));
   if (!result) return signIn(origin, reason, answer.values.email);
@@ -240,6 +242,49 @@ async function signInWithCode(origin: string): Promise<boolean> {
       notify(`Signed in as ${result.email}.`);
       return true;
     }
+  }
+}
+
+/**
+ * Ask the server at origin to email a password reset code to an address, starting from email,
+ * then ask for the code and a new password, and return whether the user signed in with it.
+ */
+async function resetPassword(origin: string, email = ''): Promise<boolean> {
+  const answer = await ask('Reset password', 'Enter the email address of your account, and you will be emailed a '
+    + 'code for choosing a new password.', [
+    { name: 'email', label: 'Email address', value: email, type: 'email', autocomplete: 'username' },
+  ], [{ value: 'send', label: 'Send code', primary: true }]);
+  if (!answer) return false;
+  const address = answer.values.email.trim();
+  if (!(await account(app.forgotPassword(origin, address)))) return false;
+  for (;;) {
+    const reset = await ask('Choose a new password', `If an account uses ${address}, a code is on its way to it. It can `
+      + 'take a minute to arrive; check any spam folder too. Resetting your password signs you out on your other devices.', [
+      { name: 'code', label: 'Code', autocomplete: 'one-time-code' },
+      { name: 'password', label: 'New password, at least 8 characters', type: 'password', autocomplete: 'new-password' },
+    ], [{ value: 'reset', label: 'Reset password', primary: true }]);
+    if (!reset) return false;
+    const result = await account(app.resetPassword(origin, address, reset.values.code, reset.values.password));
+    if (result) {
+      notify(`Your password is reset. You are signed in as ${result.email}.`);
+      return true;
+    }
+  }
+}
+
+/** Ask for the current password and a new one for the account signed in to on the server at origin, and change it. */
+async function changePassword(origin: string): Promise<void> {
+  for (;;) {
+    const answer = await ask('Change password', 'Your other devices stay signed in.', [
+      { name: 'current', label: 'Current password', type: 'password', autocomplete: 'current-password' },
+      { name: 'password', label: 'New password, at least 8 characters', type: 'password', autocomplete: 'new-password' },
+    ], [{ value: 'change', label: 'Change password', primary: true }]);
+    if (!answer) return;
+    if (await account(app.changePassword(origin, answer.values.current, answer.values.password))) {
+      notify('Your password is changed.');
+      return;
+    }
+    if (app.signedIn(origin) == null) return;
   }
 }
 
@@ -290,10 +335,15 @@ async function showAccount(): Promise<void> {
   const answer = await ask('Account', `Signed in to ${origin} as ${result.email}. Your shared items use `
     + `${size(result.used ?? 0)} of your ${size(result.quota ?? 0)}.`, [], [
     { value: 'signout', label: 'Sign out' },
+    { value: 'password', label: 'Change password' },
     { value: 'pair', label: 'Sign in on another device', primary: true },
   ]);
   if (answer?.choice === 'pair') {
     await pairDevice(origin);
+    return;
+  }
+  if (answer?.choice === 'password') {
+    await changePassword(origin);
     return;
   }
   if (answer?.choice !== 'signout') return;

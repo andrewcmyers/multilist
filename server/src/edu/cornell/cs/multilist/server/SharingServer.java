@@ -104,17 +104,20 @@ public final class SharingServer {
 	private long totalsCounted;
 
 	/**
-	 * Start the server on loopback behind an optional HTTPS reverse proxy, or with --set-quota,
-	 * set the quota of the user with an email address, in bytes, and exit. With storage=file, stop
-	 * the server before setting a quota, since a running server keeps the file's state in memory.
+	 * Start the server on loopback behind an optional HTTPS reverse proxy; or with --set-quota,
+	 * set the quota of the user with an email address, in bytes, and exit; or with
+	 * --reset-password, ask at the terminal for a new password for the user with an email address,
+	 * set it, sign that user out everywhere, and exit. With storage=file, stop the server before
+	 * setting a quota or password, since a running server keeps the file's state in memory.
 	 */
 	public static void main(String[] args) throws IOException, SQLException {
 		boolean localDebug = args.length == 2 && args[1].equals("--local-debug");
 		boolean setQuota = args.length == 4 && args[1].equals("--set-quota");
 		boolean testEmail = args.length == 3 && args[1].equals("--test-email");
-		if (args.length != 1 && !localDebug && !setQuota && !testEmail) {
-			throw new IllegalArgumentException(
-					"Usage: SharingServer CONFIG_FILE [--local-debug | --set-quota EMAIL BYTES | --test-email ADDRESS]");
+		boolean resetPassword = args.length == 3 && args[1].equals("--reset-password");
+		if (args.length != 1 && !localDebug && !setQuota && !testEmail && !resetPassword) {
+			throw new IllegalArgumentException("Usage: SharingServer CONFIG_FILE [--local-debug | --set-quota EMAIL BYTES "
+					+ "| --reset-password EMAIL | --test-email ADDRESS]");
 		}
 		ServerConfig config = ServerConfig.load(Path.of(args[0]));
 		Mailer mailer = Mailer.fromConfig(config);
@@ -139,6 +142,15 @@ public final class SharingServer {
 			System.out.println("The quota of " + email + " is now " + quota + " bytes.");
 			return;
 		}
+		if (resetPassword) {
+			String email = args[2].trim().toLowerCase(java.util.Locale.ROOT);
+			AccountStore.User user = store.userByEmail(email);
+			if (user == null) throw new IllegalArgumentException("No user has the email address " + email + ".");
+			String password = askNewPassword(email);
+			store.setPassword(user.id(), Accounts.hashPassword(password), true);
+			System.out.println("Set a new password for " + email + " and signed them out on all their devices.");
+			return;
+		}
 		String quota = config.optional("accounts.initial.quota");
 		long initialQuota = quota == null ? INITIAL_QUOTA : Long.parseLong(quota);
 		Path androidApp = config.optionalPath("android.apk.file");
@@ -155,6 +167,32 @@ public final class SharingServer {
 		}
 		if (androidApp != null && !Files.isRegularFile(androidApp)) {
 			System.out.println("The Android app is not offered until this file exists: " + androidApp);
+		}
+	}
+
+	/**
+	 * Ask at the terminal, without showing what is typed, for a new password for the user email,
+	 * twice, and return it; or, without a terminal, read it from the first line of standard input.
+	 * Throws IllegalArgumentException if there is none, the two differ, or the password is too
+	 * short or too long.
+	 */
+	private static String askNewPassword(String email) throws IOException {
+		java.io.Console console = System.console();
+		String password;
+		if (console == null) {
+			password = new java.io.BufferedReader(new java.io.InputStreamReader(System.in, StandardCharsets.UTF_8)).readLine();
+			if (password == null) throw new IllegalArgumentException("No password was given on standard input.");
+		} else {
+			char[] first = console.readPassword("New password for %s: ", email);
+			char[] second = console.readPassword("The same password again: ");
+			if (first == null || second == null) throw new IllegalArgumentException("No password was entered.");
+			password = new String(first);
+			if (!password.equals(new String(second))) throw new IllegalArgumentException("The passwords differ.");
+		}
+		try {
+			return Accounts.newPassword(password);
+		} catch (RequestFailure e) {
+			throw new IllegalArgumentException(e.getMessage());
 		}
 	}
 

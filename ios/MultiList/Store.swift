@@ -406,11 +406,13 @@ final class Store {
             Field(name: "password", label: "Password", kind: .password),
         ], choices: [
             Choice(value: "signup", label: "Create an account"),
+            Choice(value: "forgot", label: "Forgot password"),
             Choice(value: "code", label: "Use a code"),
             Choice(value: "signin", label: "Sign in", primary: true),
         ]) else { return false }
         switch answer.choice {
         case "signup": return await signUp(origin, email: answer.value("email"))
+        case "forgot": return await resetPassword(origin, email: answer.value("email"))
         case "code": return await signInWithCode(origin)
         default: break
         }
@@ -433,6 +435,48 @@ final class Store {
                 notify("Signed in as \(result.email ?? "").")
                 return true
             }
+        }
+    }
+
+    /**
+     * Ask the server at [origin] to email a password reset code to an address, starting from
+     * [email], then ask for the code and a new password, and return whether the user signed in with it.
+     */
+    private func resetPassword(_ origin: String, email: String = "") async -> Bool {
+        guard let answer = await ask("Reset password", "Enter the email address of your account, and you will be emailed "
+            + "a code for choosing a new password.",
+            fields: [Field(name: "email", label: "Email address", value: email, kind: .email)],
+            choices: [Choice(value: "send", label: "Send code", primary: true)]) else { return false }
+        let address = answer.value("email").trimmingCharacters(in: .whitespaces)
+        guard await account(app.forgotPassword(server: origin, email: address)) != nil else { return false }
+        while true {
+            guard let reset = await ask("Choose a new password", "If an account uses \(address), a code is on its way to it. "
+                + "It can take a minute to arrive; check any spam folder too. Resetting your password signs you out on "
+                + "your other devices.", fields: [
+                Field(name: "code", label: "Code", kind: .code),
+                Field(name: "password", label: "New password, at least 8 characters", kind: .newPassword),
+            ], choices: [Choice(value: "reset", label: "Reset password", primary: true)]) else { return false }
+            if let result = await account(app.resetPassword(server: origin, email: address, code: reset.value("code"),
+                password: reset.value("password"))) {
+                notify("Your password is reset. You are signed in as \(result.email ?? address).")
+                return true
+            }
+        }
+    }
+
+    /// Ask for the current password and a new one for the account signed in to on the server at [origin], and change it.
+    private func changePassword(_ origin: String) async {
+        while true {
+            guard let answer = await ask("Change password", "Your other devices stay signed in.", fields: [
+                Field(name: "current", label: "Current password", kind: .password),
+                Field(name: "password", label: "New password, at least 8 characters", kind: .newPassword),
+            ], choices: [Choice(value: "change", label: "Change password", primary: true)]) else { return }
+            if await account(app.changePassword(server: origin, current: answer.value("current"),
+                password: answer.value("password"))) != nil {
+                notify("Your password is changed.")
+                return
+            }
+            if app.signedIn(server: origin) == nil { return }
         }
     }
 
@@ -499,10 +543,15 @@ final class Store {
         let answer = await ask("Account", "Signed in to \(origin) as \(result.email ?? ""). Your shared items use "
             + "\(size(result.used?.doubleValue ?? 0)) of your \(size(result.quota?.doubleValue ?? 0)).", choices: [
             Choice(value: "signout", label: "Sign out", destructive: true),
+            Choice(value: "password", label: "Change password"),
             Choice(value: "pair", label: "Sign in on another device", primary: true),
         ])
         if answer?.choice == "pair" {
             await pairDevice(origin)
+            return
+        }
+        if answer?.choice == "password" {
+            await changePassword(origin)
             return
         }
         guard answer?.choice == "signout" else { return }

@@ -80,6 +80,12 @@ device** (**Sign in elsewhere** on the phone). It shows a code such as
 `K7Q4-MX2P`. On the other device, choose **Use a code** in the sign-in dialog
 and enter it. A code works once, within ten minutes.
 
+If you forget your password, choose **Forgot password** in the sign-in dialog
+(**Forgot password?** on Android). The server emails you a code, which you enter
+with a new password. Resetting your password signs you out on all your devices.
+To change a password you know, choose **Account…**, then **Change password**;
+your other devices stay signed in.
+
 When you are signed in, **Shared** appears at the top of your lists.  It shows
 every list you have shared from any device. A list stays where it was when you
 share it, but Shared also links to it. You can add other shared lists to Shared
@@ -206,7 +212,11 @@ dependencies. The accounts and checklist data stay in
 Set `accounts.initial.quota` in the server's configuration to change user
 quotas. The operator sets a user's quota with `./server/run.sh --set-quota
 EMAIL BYTES`, adding the configuration file for a configured server. With file
-storage, stop the server first. Items completed and removed as one-shots stop
+storage, stop the server first. A server that sends no email cannot reset
+forgotten passwords, so its operator sets a new one with
+`./server/run.sh --reset-password EMAIL`, which asks for the password and signs
+the user out on all their devices; again add the configuration file for a
+configured server, and stop a server with file storage first. Items completed and removed as one-shots stop
 counting; items unlinked from a list stay on the server and still count.
 
 For local Mac or USB debugging, double-click **Start MultiList Debug
@@ -374,6 +384,7 @@ with npm.
  `server`     | The sharing server
  `client-jvm` | The Android app's file import and export and its HTTP client, built for the tests
  `web`        | The web app, which the server serves at `/multilist/app/`
+ `mcp`        | The MCP server, through which an AI assistant reads and changes checklists; see [mcp/README.md](mcp/README.md)
  `ios`        | The iPhone app, an Xcode project, built with Xcode rather than Gradle
  `tests`      | Model, file-format, wire-format, and client-server tests, run by `./gradlew :tests:check`
 

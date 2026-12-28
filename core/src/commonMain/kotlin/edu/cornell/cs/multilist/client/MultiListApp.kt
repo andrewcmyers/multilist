@@ -469,6 +469,21 @@ class MultiListApp @Throws(IllegalArgumentException::class) constructor(
     fun signInWithCode(server: String, code: String): AccountStart =
         startAccount { workspace.signInWithCode(server, code) }
 
+    /** Start asking the server at [server] to email a password reset code to [email], for [resetPassword]. */
+    fun forgotPassword(server: String, email: String): AccountStart =
+        startAccount { workspace.forgotPassword(server, email) }
+
+    /**
+     * Start setting the password of the account of [email] on the server at [server] to [password]
+     * with the reset [code] that it emailed, which signs out the account's other devices and signs in.
+     */
+    fun resetPassword(server: String, email: String, code: String, password: String): AccountStart =
+        startAccount { workspace.resetPassword(server, email, code, password) }
+
+    /** Start changing the password of the account signed in to on the server at [server]; nothing is sent if none is signed in. */
+    fun changePassword(server: String, current: String, password: String): AccountStart =
+        startAccount { workspace.changePassword(server, current, password) }
+
     /** Start asking for a pairing code that signs another device in to this account; nothing is sent if none is signed in. */
     fun pair(server: String): AccountStart = startAccount { workspace.pair(server) }
 

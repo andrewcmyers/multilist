@@ -152,6 +152,48 @@ object SharingProtocol {
             put("password", password)
         })
 
+    /**
+     * Return a request that asks the server at [origin] to email a password reset code to [email],
+     * for [resetPassword]. [acknowledged] reads the response.
+     */
+    @JvmStatic
+    fun forgotPassword(origin: String, email: String): HttpRequest = accountRequest(origin, "/forgot",
+        buildJsonObject { put("email", email) })
+
+    /**
+     * Return a request that sets the password of the account of [email] on the server at [origin]
+     * to [password] with the reset [code] that the server emailed, which signs out every session
+     * of the account and signs in. [session] reads the response.
+     */
+    @JvmStatic
+    fun resetPassword(origin: String, email: String, code: String, password: String): HttpRequest =
+        accountRequest(origin, "/reset", buildJsonObject {
+            put("email", email)
+            put("code", code)
+            put("password", password)
+        })
+
+    /**
+     * Return a request that changes the password of the account of the session [token] on the
+     * server at [origin] from [current] to [password]. [acknowledged] reads the response.
+     */
+    @JvmStatic
+    fun changePassword(origin: String, token: String, current: String, password: String): HttpRequest =
+        HttpRequest("POST", origin + ACCOUNT_PATH + "/password", token, buildJsonObject {
+            put("password", current)
+            put("newPassword", password)
+        }.toString())
+
+    /**
+     * Check the response to a request that returns nothing when it succeeds. Throws NotSignedIn
+     * if the session has ended, and SharingException with the server's explanation if it failed.
+     */
+    @JvmStatic
+    @Throws(SharingException::class)
+    fun acknowledged(status: Int, body: String) {
+        parsing { accountResponse(status, body) }
+    }
+
     /** Return a request that ends the session [token] on the server at [origin]. */
     @JvmStatic
     fun signOut(origin: String, token: String): HttpRequest =

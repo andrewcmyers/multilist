@@ -2,6 +2,7 @@ package edu.cornell.cs.multilist.server;
 
 import edu.cornell.cs.multilist.model.Id;
 import edu.cornell.cs.multilist.server.SharingServer.RequestFailure;
+import edu.cornell.cs.multilist.server.AccountStore.Reset;
 import edu.cornell.cs.multilist.server.AccountStore.Signup;
 import edu.cornell.cs.multilist.server.AccountStore.User;
 import edu.cornell.cs.multilist.server.StoreRows.Changes;
@@ -65,6 +66,8 @@ final class LocalPublicationStore implements PublicationStore {
 	private final Map<String, Pairing> pairings = new HashMap<>();
 
 	private record Pairing(Id user, long expires) {}
+	/** The password resets by email address. Kept only in memory, since a code lasts an hour and can be asked for again. */
+	private final Map<String, Reset> resets = new HashMap<>();
 	/** The lists under each user's Shared item, by user ID, in the order they were shared or added. */
 	private final Map<Id, LinkedHashSet<Id>> sharedLists = new HashMap<>();
 	/** The space each user's live items and links use, by user ID. */
@@ -159,6 +162,26 @@ final class LocalPublicationStore implements PublicationStore {
 	@Override
 	public synchronized void removeSignup(String email) throws IOException {
 		if (signups.remove(email) != null) saveAccounts();
+	}
+
+	@Override public synchronized Reset reset(String email) { return resets.get(email); }
+
+	@Override public synchronized void putReset(Reset reset) { resets.put(reset.email(), reset); }
+
+	@Override public synchronized void removeReset(String email) { resets.remove(email); }
+
+	@Override
+	public synchronized boolean setPassword(Id userId, String passwordHash, boolean signOut) throws IOException {
+		User user = users.get(userId);
+		if (user == null) return false;
+		users.put(userId, new User(userId, user.email(), passwordHash, user.quota(), user.admin(), user.created()));
+		if (signOut) {
+			sessions.values().removeIf(session -> session.user().equals(userId));
+			pairings.values().removeIf(pairing -> pairing.user().equals(userId));
+			resets.remove(user.email());
+		}
+		saveAccounts();
+		return true;
 	}
 
 	@Override

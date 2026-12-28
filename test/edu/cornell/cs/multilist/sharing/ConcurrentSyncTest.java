@@ -62,6 +62,8 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 	private static MySqlConnector mysqlConnector;
 	private final Path state;
 	private final boolean mysql;
+	/** The configuration file of the server that startServer started last. */
+	private Path serverConfig;
 	/** The session token of the test's user, who signs up when the server first starts. */
 	private String key;
 	private final List<CompletionRetry> retries = new ArrayList<>();
@@ -169,6 +171,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 			WorkspaceSyncTest.privateOneShots(origin, key);
 			GlobalStoreTest.run(origin, key);
 			AccountTest.run(origin);
+			if (mysql) AccountTest.operatorReset(origin, serverConfig);
 			if (mysql) concurrentAliasWrites();
 			concurrentWritersAndReader();
 			interrupted = checkOldCursor();
@@ -422,6 +425,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 		else config = config.with("storage", "file").with("state.file", state.toString());
 		Path configFile = dir.resolve("server.properties");
 		config.write(configFile);
+		serverConfig = configFile;
 		ProcessBuilder builder = new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
 				"-cp", System.getProperty("java.class.path"),
 				"edu.cornell.cs.multilist.server.SharingServer", configFile.toString());
@@ -1087,7 +1091,7 @@ public final class ConcurrentSyncTest implements AutoCloseable {
 	/** Empty the MySQL test database after the server stops, in foreign-key order. */
 	@Override public void close() throws SQLException {
 		if (!mysql) return;
-		List<String> tables = List.of("account_shared_lists", "account_pairings", "account_sessions", "account_signups", "account_users", "store_receipts", "store_retirement_visibility", "store_completion_ids",
+		List<String> tables = List.of("account_shared_lists", "account_pairings", "account_sessions", "account_signups", "account_resets", "account_users", "store_receipts", "store_retirement_visibility", "store_completion_ids",
 				"store_links", "store_entry_points", "store_stamps", "store_retired_links", "store_items", "store_state");
 		try (Connection db = mysqlConnection()) {
 			db.setAutoCommit(false);

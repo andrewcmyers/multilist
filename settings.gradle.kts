@@ -20,6 +20,8 @@ include(":core")
 include(":server")
 // The web app, which the sharing server serves.
 include(":web")
+// The MCP server, through which an AI assistant reads and changes checklists.
+include(":mcp")
 // The iPhone app, which Xcode builds; on a Mac with Xcode, `./gradlew build` checks that it compiles.
 include(":ios")
 // The plain-Java parts of the Android app that the JVM tests use.

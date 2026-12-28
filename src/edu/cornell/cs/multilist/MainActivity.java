@@ -596,6 +596,9 @@ public class MainActivity extends Activity {
 		Toast.makeText(this, "List link copied.", Toast.LENGTH_SHORT).show();
 	}
 
+	/** The autofill hint for a new password, as androidx.autofill.HintConstants names it. */
+	private static final String NEW_PASSWORD_HINT = "newPassword";
+
 	/** The preferences that keep this device's sessions: by server origin, the token, and the email address after a tab. */
 	private static final String SESSIONS = "sessions";
 
@@ -676,10 +679,12 @@ public class MainActivity extends Activity {
 				warn("Open " + SharingProtocol.signUpPage(origin) + " in a browser to create an account.");
 			}
 		});
+		Button forgot = new Button(this, null, android.R.attr.borderlessButtonStyle);
+		forgot.setText("Forgot password?");
 		LinearLayout fields = new LinearLayout(this);
 		fields.setOrientation(LinearLayout.VERTICAL);
-		add(fields, email, password, create);
-		new AlertDialog.Builder(this).setTitle("Sign in").setMessage(reason + "\n\n" + origin)
+		add(fields, email, password, forgot, create);
+		AlertDialog signIn = new AlertDialog.Builder(this).setTitle("Sign in").setMessage(reason + "\n\n" + origin)
 				.setView(fields).setNegativeButton(android.R.string.cancel, null)
 				.setNeutralButton("Use a code", (dialog, button) -> requestCodeSignIn(origin, after))
 				.setPositiveButton("Sign in", (dialog, button) -> {
@@ -692,6 +697,122 @@ public class MainActivity extends Activity {
 					submitSharing(() -> SharingClient.signIn(origin, address, secret), session -> {
 						signedIn(origin, session);
 						after.run();
+					}, true, true);
+				}).show();
+		forgot.setOnClickListener(view -> {
+			signIn.dismiss();
+			requestPasswordReset(origin, email.getText().toString().trim(), after);
+		});
+	}
+
+	/**
+	 * Ask for the email address of an account on the server at origin, starting with address, and
+	 * have the server email it a password reset code; then ask for the code and a new password,
+	 * sign in with them, and run after.
+	 */
+	private void requestPasswordReset(String origin, String address, Runnable after) {
+		EditText email = sharingField("Email address",
+				InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+		email.setText(address);
+		new AlertDialog.Builder(this).setTitle("Reset password")
+				.setMessage("Enter the email address of your account, and you will be emailed a code for choosing a new password.")
+				.setView(email).setNegativeButton(android.R.string.cancel, null)
+				.setPositiveButton("Send code", (dialog, button) -> {
+					if (sharingBusy) {
+						warn("Sharing is busy. Try again shortly.");
+						return;
+					}
+					String entered = email.getText().toString().trim();
+					submitSharing(() -> {
+						SharingClient.forgotPassword(origin, entered);
+						return entered;
+					}, sent -> requestResetCode(origin, sent, after), true, true);
+				}).show();
+	}
+
+	/**
+	 * Ask for the password reset code that the server at origin emailed to address and a new
+	 * password, sign in with them, and run after. A wrong code asks again.
+	 */
+	private void requestResetCode(String origin, String address, Runnable after) {
+		EditText code = sharingField("Code", InputType.TYPE_CLASS_NUMBER);
+		EditText password = sharingField("New password, at least 8 characters",
+				InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+		password.setAutofillHints(NEW_PASSWORD_HINT);
+		LinearLayout fields = new LinearLayout(this);
+		fields.setOrientation(LinearLayout.VERTICAL);
+		add(fields, code, password);
+		new AlertDialog.Builder(this).setTitle("Choose a new password")
+				.setMessage("If an account uses " + address + ", a code is on its way to it. It can take a minute to "
+						+ "arrive; check any spam folder too. Resetting your password signs you out on your other devices.")
+				.setView(fields).setNegativeButton(android.R.string.cancel, null)
+				.setPositiveButton("Reset password", (dialog, button) -> {
+					if (sharingBusy) {
+						warn("Sharing is busy. Try again shortly.");
+						return;
+					}
+					String entered = code.getText().toString();
+					String secret = password.getText().toString();
+					submitSharing(() -> {
+						try {
+							return SharingClient.resetPassword(origin, address, entered, secret);
+						} catch (IOException e) {
+							return e;
+						}
+					}, result -> {
+						if (result instanceof Session) {
+							signedIn(origin, (Session) result);
+							Toast.makeText(this, "Your password is reset.", Toast.LENGTH_SHORT).show();
+							after.run();
+						} else {
+							warn(((IOException) result).getMessage());
+							requestResetCode(origin, address, after);
+						}
+					}, true, true);
+				}).show();
+	}
+
+	/**
+	 * Ask for the current password of the account of the session token with the server at origin
+	 * and a new one, and change it. A wrong current password asks again.
+	 */
+	private void changePassword(String origin, String token) {
+		EditText current = sharingField("Current password", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+		EditText password = sharingField("New password, at least 8 characters",
+				InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+		current.setAutofillHints(View.AUTOFILL_HINT_PASSWORD);
+		password.setAutofillHints(NEW_PASSWORD_HINT);
+		LinearLayout fields = new LinearLayout(this);
+		fields.setOrientation(LinearLayout.VERTICAL);
+		add(fields, current, password);
+		new AlertDialog.Builder(this).setTitle("Change password").setMessage("Your other devices stay signed in.")
+				.setView(fields).setNegativeButton(android.R.string.cancel, null)
+				.setPositiveButton("Change password", (dialog, button) -> {
+					if (sharingBusy) {
+						warn("Sharing is busy. Try again shortly.");
+						return;
+					}
+					String old = current.getText().toString();
+					String secret = password.getText().toString();
+					submitSharing(() -> {
+						try {
+							inSession(origin, () -> {
+								SharingClient.changePassword(origin, token, old, secret);
+								return null;
+							});
+							return null;
+						} catch (SharingClient.SignInRequired e) {
+							throw e;
+						} catch (IOException e) {
+							return e;
+						}
+					}, failure -> {
+						if (failure == null) {
+							Toast.makeText(this, "Your password is changed.", Toast.LENGTH_SHORT).show();
+						} else {
+							warn(failure.getMessage());
+							changePassword(origin, token);
+						}
 					}, true, true);
 				}).show();
 	}
@@ -749,14 +870,22 @@ public class MainActivity extends Activity {
 			return;
 		}
 		String server = origin;
-		submitSharing(() -> inSession(server, () -> SharingClient.account(server, token)), account ->
-				new AlertDialog.Builder(this).setTitle("Account")
-						.setMessage("Signed in to " + server + " as " + account.email + ". Your shared items use "
-								+ size(account.used) + " of your " + size(account.quota) + ".")
-						.setNegativeButton("Sign out", (dialog, button) -> signOut(server, token))
-						.setNeutralButton("Sign in elsewhere", (dialog, button) -> pairDevice(server, token))
-						.setPositiveButton(android.R.string.ok, null)
-						.show(), true, true);
+		submitSharing(() -> inSession(server, () -> SharingClient.account(server, token)), account -> {
+			Button change = new Button(this, null, android.R.attr.borderlessButtonStyle);
+			change.setText("Change password");
+			AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Account")
+					.setMessage("Signed in to " + server + " as " + account.email + ". Your shared items use "
+							+ size(account.used) + " of your " + size(account.quota) + ".")
+					.setView(change)
+					.setNegativeButton("Sign out", (shown, button) -> signOut(server, token))
+					.setNeutralButton("Sign in elsewhere", (shown, button) -> pairDevice(server, token))
+					.setPositiveButton(android.R.string.ok, null)
+					.show();
+			change.setOnClickListener(view -> {
+				dialog.dismiss();
+				changePassword(server, token);
+			});
+		}, true, true);
 	}
 
 	/** Forget the session token with the server at origin, and ask the server to end it. */

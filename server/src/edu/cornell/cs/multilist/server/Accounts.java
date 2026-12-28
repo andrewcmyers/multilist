@@ -1,6 +1,7 @@
 package edu.cornell.cs.multilist.server;
 
 import edu.cornell.cs.multilist.model.Id;
+import edu.cornell.cs.multilist.server.AccountStore.Reset;
 import edu.cornell.cs.multilist.server.AccountStore.Signup;
 import edu.cornell.cs.multilist.server.AccountStore.User;
 import edu.cornell.cs.multilist.server.SharingServer.RequestFailure;
@@ -35,6 +36,13 @@ import org.json.JSONObject;
  *
  * <p>A signed-in device can get a pairing code, which signs another device in to the same account
  * once, within PAIRING_LIFETIME, so that the password need not be typed there.
+ *
+ * <p>A user who forgot their password asks for a reset code, which is emailed to their address
+ * under the same limits as confirmation codes, and enters it with a new password. That ends all
+ * their sessions and signs in. The reply to asking for a code is the same whether or not an
+ * account uses the address. A server with no SMTP server cannot send reset codes, so its
+ * operator sets passwords instead. A signed-in user can also change their password by entering
+ * the current one, which keeps their sessions.
  */
 final class Accounts {
 	/** PBKDF2 iterations, as OWASP recommends for HMAC-SHA-256 in 2023. */
@@ -112,6 +120,9 @@ final class Accounts {
 			case "/signout" -> signOut(authorization);
 			case "/pair" -> pair(authorization);
 			case "/redeem" -> redeem(body.getString("code"));
+			case "/forgot" -> forgot(email(body));
+			case "/reset" -> reset(email(body), body.getString("code").trim(), password(body));
+			case "/password" -> changePassword(authorization, body.getString("password"), newPassword(body.getString("newPassword")));
 			default -> throw new RequestFailure(404);
 		};
 	}
@@ -132,16 +143,7 @@ final class Accounts {
 				throw new RequestFailure(429, "A code was sent to this address less than a minute ago. "
 						+ "Check your email, including any spam folder.");
 			}
-			synchronized (emailsSent) {
-				if (now - emailsSent[1] >= 60 * 60 * 1000L) {
-					emailsSent[0] = 0;
-					emailsSent[1] = now;
-				}
-				if (emailsSent[0] >= MAX_EMAILS_PER_HOUR) {
-					throw new RequestFailure(429, "The server has sent many confirmation codes recently. Try again later.");
-				}
-				emailsSent[0]++;
-			}
+			countEmail(now);
 		}
 		String code = String.format("%06d", random.nextInt(1_000_000));
 		store.putSignup(new Signup(email, hashPassword(password), codeHash(email, code), now + CODE_LIFETIME, 0));
@@ -157,6 +159,23 @@ final class Accounts {
 			throw new RequestFailure(503, "The server could not send the confirmation email. Try again later.");
 		}
 		return new JSONObject().put("email", email);
+	}
+
+	/**
+	 * Count an email sent at now. Throws RequestFailure if the server has sent MAX_EMAILS_PER_HOUR
+	 * in the last hour.
+	 */
+	private void countEmail(long now) throws RequestFailure {
+		synchronized (emailsSent) {
+			if (now - emailsSent[1] >= 60 * 60 * 1000L) {
+				emailsSent[0] = 0;
+				emailsSent[1] = now;
+			}
+			if (emailsSent[0] >= MAX_EMAILS_PER_HOUR) {
+				throw new RequestFailure(429, "The server has sent many codes by email recently. Try again later.");
+			}
+			emailsSent[0]++;
+		}
 	}
 
 	/** Return the text of the email that gives a confirmation code. */
@@ -186,6 +205,103 @@ final class Accounts {
 		return session(user);
 	}
 
+	/**
+	 * Email a password reset code to the address, if an account uses it, replacing any earlier code;
+	 * the reply is the same if none does. A code is sent to an address at most once in
+	 * RESEND_INTERVAL. Throws RequestFailure if the server cannot send email.
+	 */
+	private JSONObject forgot(String email) throws IOException, SQLException, RequestFailure {
+		if (mailer == null) {
+			throw new RequestFailure(501, "This server cannot send email, so it cannot reset passwords. "
+					+ "Ask the person who runs it to set a new password for you.");
+		}
+		long now = System.currentTimeMillis();
+		User user = store.userByEmail(email);
+		Reset earlier = user == null ? null : store.reset(email);
+		boolean recent = earlier != null && now - (earlier.expires() - CODE_LIFETIME) < RESEND_INTERVAL;
+		if (user != null && !recent && Mailer.canSendTo(email)) {
+			countEmail(now);
+			String code = String.format("%06d", random.nextInt(1_000_000));
+			store.putReset(new Reset(email, codeHash(email, code), now + CODE_LIFETIME, 0));
+			try {
+				mailer.send(email, "Your MultiList password reset code", resetMessage(code));
+			} catch (IOException e) {
+				System.err.println("Could not send a password reset code: " + e.getMessage());
+				store.removeReset(email);
+				throw new RequestFailure(503, "The server could not send the email. Try again later.");
+			}
+		}
+		return new JSONObject().put("email", email);
+	}
+
+	/** Return the text of the email that gives a password reset code. */
+	private static String resetMessage(String code) {
+		return "Your MultiList password reset code is " + code + ".\n\n"
+				+ "Enter it within " + CODE_LIFETIME / 60_000 + " minutes, with a new password, to reset your password.\n"
+				+ "Resetting your password signs you out on all your devices.\n\n"
+				+ "If you did not ask to reset your password, you can ignore this email.\n"
+				+ "Your password stays the same without the code.\n";
+	}
+
+	/**
+	 * Set the password of the account using the address to password if code is its reset code,
+	 * ending all its sessions, and start a new session.
+	 */
+	private JSONObject reset(String email, String code, String password) throws IOException, SQLException, RequestFailure {
+		Reset reset = store.reset(email);
+		if (reset == null || reset.expires() < System.currentTimeMillis() || reset.attempts() >= MAX_CODE_ATTEMPTS) {
+			throw new RequestFailure(410, "This code has expired. Ask for a new one.");
+		}
+		if (!MessageDigest.isEqual(codeHash(email, code).getBytes(StandardCharsets.UTF_8),
+				reset.codeHash().getBytes(StandardCharsets.UTF_8))) {
+			store.putReset(new Reset(email, reset.codeHash(), reset.expires(), reset.attempts() + 1));
+			throw new RequestFailure(403, "That code is not right. Check it and try again.");
+		}
+		User user = store.userByEmail(email);
+		if (user == null || !store.setPassword(user.id(), hashPassword(password), true)) {
+			store.removeReset(email);
+			throw new RequestFailure(410, "This code has expired. Ask for a new one.");
+		}
+		synchronized (failures) {
+			failures.remove(email);
+		}
+		return session(user);
+	}
+
+	/**
+	 * Change the password of the account whose session the Authorization header carries from
+	 * current to password, keeping its sessions. Wrong current passwords count as failed sign-ins.
+	 */
+	private JSONObject changePassword(String authorization, String current, String password)
+			throws IOException, SQLException, RequestFailure {
+		User user = user(authorization);
+		if (user == null) throw RequestFailure.signIn("Sign in first.");
+		long now = System.currentTimeMillis();
+		synchronized (failures) {
+			long[] failed = failures.get(user.email());
+			if (failed != null && now - failed[1] < THROTTLE_WINDOW && failed[0] >= MAX_FAILURES) {
+				throw new RequestFailure(429, "Too many wrong passwords. Try again in a few minutes.");
+			}
+		}
+		if (!checkPassword(current, user.passwordHash())) {
+			recordFailure(user.email(), now);
+			throw new RequestFailure(403, "Your current password is not right.");
+		}
+		store.setPassword(user.id(), hashPassword(password), false);
+		return new JSONObject();
+	}
+
+	/** Record a failed sign-in or wrong current password for the address at now. */
+	private void recordFailure(String email, long now) {
+		synchronized (failures) {
+			// Forget failures outside the window, so that the record stays small.
+			if (failures.size() >= 10_000) failures.values().removeIf(entry -> now - entry[1] >= THROTTLE_WINDOW);
+			long[] failed = failures.get(email);
+			if (failed == null || now - failed[1] >= THROTTLE_WINDOW) failures.put(email, new long[] {1, now});
+			else failed[0]++;
+		}
+	}
+
 	/** Start a session for the user with this email address and password. */
 	private JSONObject signIn(String email, String password) throws IOException, SQLException, RequestFailure {
 		long now = System.currentTimeMillis();
@@ -198,13 +314,7 @@ final class Accounts {
 		User user = store.userByEmail(email);
 		boolean matches = checkPassword(password, user == null ? decoy : user.passwordHash());
 		if (user == null || !matches) {
-			synchronized (failures) {
-				// Forget failures outside the window, so that the record stays small.
-				if (failures.size() >= 10_000) failures.values().removeIf(entry -> now - entry[1] >= THROTTLE_WINDOW);
-				long[] failed = failures.get(email);
-				if (failed == null || now - failed[1] >= THROTTLE_WINDOW) failures.put(email, new long[] {1, now});
-				else failed[0]++;
-			}
+			recordFailure(email, now);
 			throw new RequestFailure(403, "The email address or password is not right.");
 		}
 		synchronized (failures) {
@@ -288,7 +398,11 @@ final class Accounts {
 
 	/** Return the request's new password, or fail if it is too short or too long. */
 	private static String password(JSONObject body) throws RequestFailure {
-		String password = body.getString("password");
+		return newPassword(body.getString("password"));
+	}
+
+	/** Return password, a new password, or fail with the reason if it is too short or too long. */
+	static String newPassword(String password) throws RequestFailure {
 		if (password.length() < MIN_PASSWORD) {
 			throw new RequestFailure(400, "Choose a password of at least " + MIN_PASSWORD + " characters.");
 		}

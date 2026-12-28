@@ -25,6 +25,12 @@ interface AccountStore {
 	 */
 	record Signup(String email, String passwordHash, String codeHash, long expires, int attempts) {}
 
+	/**
+	 * A password reset waiting for the code emailed to a user's address: the hash of the code, when
+	 * it expires, and how many wrong codes have been entered.
+	 */
+	record Reset(String email, String codeHash, long expires, int attempts) {}
+
 	/** Return the user with this lowercase email address, or null if there is none. */
 	User userByEmail(String email) throws IOException, SQLException;
 
@@ -45,6 +51,22 @@ interface AccountStore {
 
 	/** Remove the sign-up for this email address, if there is one. */
 	void removeSignup(String email) throws IOException, SQLException;
+
+	/** Return the password reset in progress for this email address, or null if there is none. */
+	Reset reset(String email) throws IOException, SQLException;
+
+	/** Add or replace the password reset for its email address. */
+	void putReset(Reset reset) throws IOException, SQLException;
+
+	/** Remove the password reset for this email address, if there is one. */
+	void removeReset(String email) throws IOException, SQLException;
+
+	/**
+	 * Set the password hash of the user userId and return true, or return false if there is no such
+	 * user. If signOut, also end all their sessions, forget their pairing codes, and remove any
+	 * password reset for their address, all at once.
+	 */
+	boolean setPassword(Id userId, String passwordHash, boolean signOut) throws IOException, SQLException;
 
 	/** Start a session for the user userId, identified by the hash of its token, at now. */
 	void addSession(String tokenHash, Id userId, long now) throws IOException, SQLException;

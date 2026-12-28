@@ -2,6 +2,7 @@ package edu.cornell.cs.multilist.server;
 
 import edu.cornell.cs.multilist.model.Id;
 import edu.cornell.cs.multilist.server.SharingServer.RequestFailure;
+import edu.cornell.cs.multilist.server.AccountStore.Reset;
 import edu.cornell.cs.multilist.server.AccountStore.Signup;
 import edu.cornell.cs.multilist.server.AccountStore.User;
 import edu.cornell.cs.multilist.server.StoreRows.Changes;
@@ -62,7 +63,8 @@ final class MySqlPublicationStore implements PublicationStore {
 					"SELECT stamp FROM store_stamps LIMIT 0", "SELECT owner_id, stamp FROM store_links LIMIT 0",
 					"SELECT owner_id, size_bytes FROM store_items LIMIT 0", "SELECT " + USER_COLUMNS + " FROM account_users LIMIT 0",
 					"SELECT email FROM account_signups LIMIT 0", "SELECT reason FROM store_receipts LIMIT 0", "SELECT token_hash FROM account_sessions LIMIT 0",
-					"SELECT code_hash FROM account_pairings LIMIT 0", "SELECT item_id FROM account_shared_lists LIMIT 0")) {
+					"SELECT code_hash FROM account_pairings LIMIT 0", "SELECT item_id FROM account_shared_lists LIMIT 0",
+					"SELECT email FROM account_resets LIMIT 0")) {
 				try (PreparedStatement statement = connection.prepareStatement(check)) {
 					statement.executeQuery().close();
 				}
@@ -176,6 +178,57 @@ final class MySqlPublicationStore implements PublicationStore {
 	public void removeSignup(String email) throws SQLException {
 		try (Connection connection = autocommit()) {
 			execute(connection, "DELETE FROM account_signups WHERE email = ?", email);
+		}
+	}
+
+	@Override
+	public Reset reset(String email) throws SQLException {
+		try (Connection connection = autocommit()) {
+			List<Reset> rows = query(connection, "SELECT email, code_hash, expires_ms, attempts FROM account_resets WHERE email = ?",
+					r -> new Reset(r.getString(1), r.getString(2), r.getLong(3), r.getInt(4)), email);
+			return rows.isEmpty() ? null : rows.get(0);
+		}
+	}
+
+	@Override
+	public void putReset(Reset reset) throws SQLException {
+		try (Connection connection = autocommit()) {
+			execute(connection, "REPLACE INTO account_resets (email, code_hash, expires_ms, attempts) VALUES (?, ?, ?, ?)",
+					reset.email(), reset.codeHash(), reset.expires(), reset.attempts());
+		}
+	}
+
+	@Override
+	public void removeReset(String email) throws SQLException {
+		try (Connection connection = autocommit()) {
+			execute(connection, "DELETE FROM account_resets WHERE email = ?", email);
+		}
+	}
+
+	@Override
+	public boolean setPassword(Id userId, String passwordHash, boolean signOut) throws SQLException {
+		try (Connection connection = connector.connect()) {
+			connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+			connection.setAutoCommit(false);
+			try {
+				List<String> emails = query(connection, "SELECT email FROM account_users WHERE user_id = ? FOR UPDATE",
+						r -> r.getString(1), userId);
+				if (emails.isEmpty()) {
+					connection.rollback();
+					return false;
+				}
+				execute(connection, "UPDATE account_users SET password_hash = ? WHERE user_id = ?", passwordHash, userId);
+				if (signOut) {
+					execute(connection, "DELETE FROM account_sessions WHERE user_id = ?", userId);
+					execute(connection, "DELETE FROM account_pairings WHERE user_id = ?", userId);
+					execute(connection, "DELETE FROM account_resets WHERE email = ?", emails.get(0));
+				}
+				connection.commit();
+				return true;
+			} catch (SQLException | RuntimeException e) {
+				connection.rollback();
+				throw e;
+			}
 		}
 	}
 

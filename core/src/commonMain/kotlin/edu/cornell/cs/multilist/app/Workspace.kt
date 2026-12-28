@@ -186,6 +186,22 @@ class Workspace(model: Model, private val sessions: SessionStore) {
         }
     }
 
+    /**
+     * A request to the server at [origin] that returns nothing when it succeeds, such as asking
+     * for a password reset code or changing the password, completed by [finish]. If the session
+     * it uses has ended, this device forgets it.
+     */
+    inner class Acknowledged internal constructor(private val origin: String, request: HttpRequest) : Exchange(request, false) {
+        override fun apply(status: Int, body: String) {
+            try {
+                SharingProtocol.acknowledged(status, body)
+            } catch (e: NotSignedIn) {
+                sessions.removeSession(origin)
+                throw e
+            }
+        }
+    }
+
     /** Ending a session on a server, which this device has already forgotten. Its response does not matter. */
     inner class SignOut internal constructor(request: HttpRequest) : Exchange(request, false) {
         override fun apply(status: Int, body: String) {}
@@ -272,6 +288,35 @@ class Workspace(model: Model, private val sessions: SessionStore) {
     fun confirm(server: String, email: String, code: String): SignIn {
         val origin = SharingProtocol.origin(server)
         return SignIn(origin, SharingProtocol.confirm(origin, email.trim(), code.trim()))
+    }
+
+    /** Ask the server at the address [server] to email a password reset code to [email], for [resetPassword]. */
+    @Throws(SharingException::class)
+    fun forgotPassword(server: String, email: String): Acknowledged {
+        val origin = SharingProtocol.origin(server)
+        return Acknowledged(origin, SharingProtocol.forgotPassword(origin, email.trim()))
+    }
+
+    /**
+     * Set the password of the account of [email] on the server at the address [server] to
+     * [password] with the reset [code] that the server emailed, which signs out its other devices
+     * and signs in here.
+     */
+    @Throws(SharingException::class)
+    fun resetPassword(server: String, email: String, code: String, password: String): SignIn {
+        val origin = SharingProtocol.origin(server)
+        return SignIn(origin, SharingProtocol.resetPassword(origin, email.trim(), code.trim(), password))
+    }
+
+    /**
+     * Return a request that changes the password of the account signed in to on the server at the
+     * address [server] from [current] to [password], or null if none is signed in.
+     */
+    @Throws(SharingException::class)
+    fun changePassword(server: String, current: String, password: String): Acknowledged? {
+        val origin = SharingProtocol.origin(server)
+        val token = sessions.token(origin) ?: return null
+        return Acknowledged(origin, SharingProtocol.changePassword(origin, token, current, password))
     }
 
     /** Sign in to the server at the address [server] with a pairing [code] from a device that is signed in. */

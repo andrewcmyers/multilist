@@ -6,6 +6,7 @@ usage() {
 Usage: ./server/run.sh [--data-dir DIR] [--local-debug] [--in-memory]
        ./server/run.sh [--local-debug] CONFIG_FILE
        ./server/run.sh [--data-dir DIR | CONFIG_FILE] --set-quota EMAIL BYTES
+       ./server/run.sh [--data-dir DIR | CONFIG_FILE] --reset-password EMAIL
        ./server/run.sh CONFIG_FILE --test-email ADDRESS
 
 With no CONFIG_FILE, run locally on port 8765 and connect a USB Android phone
@@ -20,7 +21,8 @@ With --local-debug, a USB phone is connected as in local mode. Never use it with
 a server that others can reach.
 
 With --set-quota, set the space that a user's lists may use, in bytes, and exit.
-For file storage, stop the server first.
+With --reset-password, ask for a new password for a user, set it, sign the user
+out on all their devices, and exit. For file storage, stop the server first.
 
 With --test-email, send a test message to ADDRESS through the SMTP server that
 CONFIG_FILE configures for confirmation codes, and exit.
@@ -95,7 +97,7 @@ data_dir="$HOME/Library/Application Support/MultiLists/sharing"
 config_file=
 local_debug=false
 in_memory=false
-set_quota=()
+operator_command=()
 test_email=""
 
 while [[ $# -gt 0 ]]; do
@@ -109,8 +111,13 @@ while [[ $# -gt 0 ]]; do
         --in-memory) in_memory=true ;;
         --set-quota)
             [[ $# -ge 3 && $3 =~ ^[0-9]+$ ]] || { usage >&2; exit 2; }
-            set_quota=(--set-quota "$2" "$3")
+            operator_command=(--set-quota "$2" "$3")
             shift 2
+            ;;
+        --reset-password)
+            [[ $# -ge 2 && -n $2 ]] || { usage >&2; exit 2; }
+            operator_command=(--reset-password "$2")
+            shift
             ;;
         --test-email)
             [[ $# -ge 2 && -n $2 ]] || { usage >&2; exit 2; }
@@ -133,8 +140,8 @@ if [[ -n "$config_file" ]]; then
     [[ -f "$config_file" ]] || fail "No such configuration file: $config_file"
     local_setup=false
 fi
-if [[ ${#set_quota[@]} -gt 0 ]] && ($in_memory || $local_debug); then usage >&2; exit 2; fi
-if [[ -n "$test_email" ]] && ($in_memory || $local_debug || [[ -z "$config_file" ]] || [[ ${#set_quota[@]} -gt 0 ]]); then
+if [[ ${#operator_command[@]} -gt 0 ]] && ($in_memory || $local_debug); then usage >&2; exit 2; fi
+if [[ -n "$test_email" ]] && ($in_memory || $local_debug || [[ -z "$config_file" ]] || [[ ${#operator_command[@]} -gt 0 ]]); then
     usage >&2
     exit 2
 fi
@@ -173,7 +180,7 @@ if $local_setup; then
             property state.file "$data_dir/state.json"
         fi
     } > "$config_file"
-    if [[ ${#set_quota[@]} -gt 0 ]]; then
+    if [[ ${#operator_command[@]} -gt 0 ]]; then
         :
     elif $in_memory; then
         printf 'Server data: in memory (discarded when the server exits).\n'
@@ -190,8 +197,8 @@ if [[ -n "$test_email" ]]; then
     java -cp "$classpath" edu.cornell.cs.multilist.server.SharingServer "${server_args[@]}" --test-email "$test_email"
     exit
 fi
-if [[ ${#set_quota[@]} -gt 0 ]]; then
-    java -cp "$classpath" edu.cornell.cs.multilist.server.SharingServer "${server_args[@]}" "${set_quota[@]}"
+if [[ ${#operator_command[@]} -gt 0 ]]; then
+    java -cp "$classpath" edu.cornell.cs.multilist.server.SharingServer "${server_args[@]}" "${operator_command[@]}"
     exit
 fi
 if $local_debug; then server_args+=(--local-debug); fi

@@ -123,6 +123,39 @@ public final class SharingClient {
 		}
 	}
 
+	/** Ask the server at origin to email a password reset code to email. Throws IOException with the server's reason if it cannot. */
+	public static void forgotPassword(String origin, String email) throws IOException {
+		Response response = send(SharingProtocol.forgotPassword(origin, email.trim()));
+		try {
+			SharingProtocol.acknowledged(response.status, response.body);
+		} catch (SharingException e) {
+			throw new IOException(e.getMessage(), e);
+		}
+	}
+
+	/**
+	 * Set the password of the account of email on the server at origin to password with the reset
+	 * code that the server emailed, which ends the account's sessions, and return a new session.
+	 */
+	public static Session resetPassword(String origin, String email, String code, String password) throws IOException {
+		Response response = send(SharingProtocol.resetPassword(origin, email.trim(), code.trim(), password));
+		try {
+			return SharingProtocol.session(response.status, response.body);
+		} catch (SharingException e) {
+			throw new IOException(e.getMessage(), e);
+		}
+	}
+
+	/** Change the password of the account of the session token on the server at origin from current to password. */
+	public static void changePassword(String origin, String token, String current, String password) throws IOException {
+		Response response = send(SharingProtocol.changePassword(origin, token, current, password));
+		try {
+			SharingProtocol.acknowledged(response.status, response.body);
+		} catch (SharingException e) {
+			throw failure(e);
+		}
+	}
+
 	/** Ask the server at origin to end the session token. */
 	public static void signOut(String origin, String token) throws IOException {
 		send(SharingProtocol.signOut(origin, token));

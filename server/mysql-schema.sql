@@ -114,6 +114,14 @@ CREATE TABLE IF NOT EXISTS account_signups (
     attempts INT NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
 
+-- Password resets waiting for the code emailed to the user's address, kept as a hash.
+CREATE TABLE IF NOT EXISTS account_resets (
+    email VARCHAR(254) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PRIMARY KEY,
+    code_hash CHAR(64) NOT NULL,
+    expires_ms BIGINT NOT NULL,
+    attempts INT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
+
 -- Sessions, by the SHA-256 hash of their token, which only the client keeps.
 CREATE TABLE IF NOT EXISTS account_sessions (
     token_hash CHAR(64) PRIMARY KEY,

@@ -25,6 +25,7 @@ final class AccountTest {
 	private AccountTest() {}
 
 	private static final String PASSWORD = "correct horse battery";
+	private static final String NEW_PASSWORD = "a new and better password";
 
 	/** Sign up on the server at origin with a new account for email, and return its session token. */
 	static String newSession(String origin, String email) throws Exception {
@@ -93,7 +94,23 @@ final class AccountTest {
 		send(SharingProtocol.sync(link, List.of(), second.token), 403);
 		send(SharingProtocol.sync(link, List.of(), session.token), 200);
 		send(SharingProtocol.sync(link, List.of(), null), 200);
-		System.out.println("Users signed up, signed in, and signed out.");
+
+		// Without email, the server cannot reset passwords.
+		failsWith("This server cannot send email, so it cannot reset passwords. "
+				+ "Ask the person who runs it to set a new password for you.", () -> SharingProtocol.forgotPassword(origin, lower));
+
+		// Changing the password takes the current one, and keeps the sessions.
+		failsWith("Your current password is not right.",
+				() -> SharingProtocol.changePassword(origin, session.token, "wrong password", NEW_PASSWORD));
+		failsWith("Choose a password of at least 8 characters.",
+				() -> SharingProtocol.changePassword(origin, session.token, PASSWORD, "short"));
+		failsWith("Your sign-in has expired. Sign in again.",
+				() -> SharingProtocol.changePassword(origin, second.token, PASSWORD, NEW_PASSWORD));
+		acknowledged(send(SharingProtocol.changePassword(origin, session.token, PASSWORD, NEW_PASSWORD), 200));
+		failsWith("The email address or password is not right.", () -> SharingProtocol.signIn(origin, lower, PASSWORD));
+		session(send(SharingProtocol.signIn(origin, lower, NEW_PASSWORD), 200));
+		account(send(SharingProtocol.account(origin, session.token), 200));
+		System.out.println("Users signed up, signed in, signed out, and changed their passwords.");
 	}
 
 	/**
@@ -161,7 +178,26 @@ final class AccountTest {
 		} finally {
 			server.stop();
 		}
-		System.out.println("Quotas limited each user's space, and the operator raised one.");
+
+		// The operator sets A's password with the server stopped, which signs A out.
+		Response refused = resetByOperator(config, "nobody-" + id() + "@example.com", NEW_PASSWORD);
+		assert refused.status() != 0 && refused.body().contains("No user has the email address") : refused.body();
+		refused = resetByOperator(config, aEmail, "short");
+		assert refused.status() != 0 && refused.body().contains("Choose a password of at least 8 characters.") : refused.body();
+		Response done = resetByOperator(config, aEmail.toUpperCase(java.util.Locale.ROOT), NEW_PASSWORD);
+		assert done.status() == 0 && done.body().contains("Set a new password for " + aEmail) : done.body();
+		server = new Server(config);
+		try {
+			String origin = server.origin;
+			String token = a;
+			failsWith("Your sign-in has expired. Sign in again.", () -> SharingProtocol.account(origin, token));
+			failsWith("The email address or password is not right.", () -> SharingProtocol.signIn(origin, aEmail, PASSWORD));
+			session(send(SharingProtocol.signIn(origin, aEmail, NEW_PASSWORD), 200));
+			account(send(SharingProtocol.account(origin, b), 200));
+		} finally {
+			server.stop();
+		}
+		System.out.println("Quotas limited each user's space, and the operator raised one and set a password.");
 	}
 
 	private static SyncEdit create(Item parent, String name) {
@@ -195,6 +231,40 @@ final class AccountTest {
 		Response response = send(request);
 		assert response.status() == expected : request.url + ": " + response.status() + " " + response.body();
 		return response;
+	}
+
+	private static void acknowledged(Response response) throws SharingException {
+		SharingProtocol.acknowledged(response.status(), response.body());
+	}
+
+	/**
+	 * Run --reset-password for email with the configuration file config, giving it password on
+	 * standard input, and return its exit status and output.
+	 */
+	private static Response resetByOperator(Path config, String email, String password) throws Exception {
+		Process command = new ProcessBuilder(java(), "-cp", System.getProperty("java.class.path"),
+				"edu.cornell.cs.multilist.server.SharingServer", config.toString(), "--reset-password", email)
+				.redirectErrorStream(true).start();
+		try (java.io.OutputStream in = command.getOutputStream()) {
+			in.write((password + "\n").getBytes(StandardCharsets.UTF_8));
+		}
+		String output = new String(command.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+		return new Response(command.waitFor(), output);
+	}
+
+	/**
+	 * Check that the operator of the running server at origin, whose configuration file is config
+	 * and whose storage is shared with other processes, can set a user's password, which signs them out.
+	 */
+	static void operatorReset(String origin, Path config) throws Exception {
+		String email = "operator-" + id() + "@example.com";
+		String token = newSession(origin, email);
+		Response done = resetByOperator(config, email, NEW_PASSWORD);
+		assert done.status() == 0 && done.body().contains("Set a new password for " + email) : done.body();
+		failsWith("Your sign-in has expired. Sign in again.", () -> SharingProtocol.account(origin, token));
+		failsWith("The email address or password is not right.", () -> SharingProtocol.signIn(origin, email, PASSWORD));
+		session(send(SharingProtocol.signIn(origin, email, NEW_PASSWORD), 200));
+		System.out.println("The operator set a user's password, which signed them out.");
 	}
 
 	private static String code(Response response) throws SharingException {
@@ -273,6 +343,42 @@ final class AccountTest {
 				// The emailed code creates the account.
 				assert session(send(SharingProtocol.confirm(server.origin, email, code.group(1)), 200)).account.email.equals(email);
 
+				// A forgotten password is reset with an emailed code, which signs out every session.
+				String origin = server.origin;
+				Session before = session(send(SharingProtocol.signIn(origin, email, PASSWORD), 200));
+				Response issued = send(SharingProtocol.pair(origin, before.token), 200);
+				Pairing pairing = SharingProtocol.pairing(issued.status(), issued.body());
+				Response asked = send(SharingProtocol.forgotPassword(origin, email), 200);
+				acknowledged(asked);
+				String resetMail = smtp.take();
+				assert resetMail.contains("RCPT TO:<" + email + ">")
+						&& resetMail.contains("\r\nSubject: Your MultiList password reset code\r\n") : resetMail;
+				java.util.regex.Matcher reset = java.util.regex.Pattern.compile("password reset code is (\\d{6})\\.").matcher(resetMail);
+				assert reset.find() : resetMail;
+				String resetCode = reset.group(1);
+
+				// Asking again within a minute, or for an address no account uses, sends nothing and replies alike.
+				Response nobody = send(SharingProtocol.forgotPassword(origin, "nobody-" + id() + "@example.com"), 200);
+				send(SharingProtocol.forgotPassword(origin, email), 200);
+				assert new JSONObject(nobody.body()).keySet().equals(new JSONObject(asked.body()).keySet()) : nobody.body();
+				assert smtp.received() == 0;
+
+				String wrongCode = resetCode.equals("000000") ? "111111" : "000000";
+				failsWith("That code is not right. Check it and try again.",
+						() -> SharingProtocol.resetPassword(origin, email, wrongCode, NEW_PASSWORD));
+				failsWith("Choose a password of at least 8 characters.",
+						() -> SharingProtocol.resetPassword(origin, email, resetCode, "short"));
+				Session afterReset = session(send(SharingProtocol.resetPassword(origin, email, resetCode, NEW_PASSWORD), 200));
+				assert afterReset.account.email.equals(email);
+				failsWith("Your sign-in has expired. Sign in again.", () -> SharingProtocol.account(origin, before.token));
+				failsWith("That code is not right, or it has expired or been used. Get a new one from a device that is signed in.",
+						() -> SharingProtocol.redeem(origin, pairing.code));
+				failsWith("This code has expired. Ask for a new one.",
+						() -> SharingProtocol.resetPassword(origin, email, resetCode, "yet another password"));
+				failsWith("The email address or password is not right.", () -> SharingProtocol.signIn(origin, email, PASSWORD));
+				session(send(SharingProtocol.signIn(origin, email, NEW_PASSWORD), 200));
+				account(send(SharingProtocol.account(origin, afterReset.token), 200));
+
 				// A refused email fails the sign-up, which is not kept.
 				smtp.refuseRecipients = true;
 				String refused = "refused-" + id() + "@example.com";
@@ -318,7 +424,7 @@ final class AccountTest {
 				}
 			}
 		}
-		System.out.println("Sign-up emailed confirmation codes through SMTP, at most once a minute to an address.");
+		System.out.println("Sign-up and password resets emailed codes through SMTP, at most once a minute to an address.");
 	}
 
 	/**
