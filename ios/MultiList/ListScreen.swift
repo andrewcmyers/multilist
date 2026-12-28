@@ -23,7 +23,7 @@ struct ListScreen: View {
                     }
                     if !store.view.isRoot && !store.view.folder { DetailsSection() }
                     Section {
-                        ForEach(store.rows, id: \.id) { RowView(row: $0) }
+                        ForEach(store.rows, id: \.key) { RowView(row: $0) }
                         if store.rows.isEmpty {
                             Text(store.view.folder ? "Lists you share, and shared items you add here, appear here on every device you sign in to." : "No items yet.")
                                 .foregroundStyle(.secondary)
@@ -35,7 +35,7 @@ struct ListScreen: View {
                     // After going up, as in the Android app, the item just left is in view.
                     if store.rows.contains(where: { $0.id == left }) { scroller.scrollTo(left, anchor: .center) }
                 }
-                .onChange(of: store.rows.first(where: { $0.found })?.id) { _, found in
+                .onChange(of: store.rows.first(where: { $0.found })?.key) { _, found in
                     // The item that a search found is in view.
                     if let found { scroller.scrollTo(found, anchor: .center) }
                 }
@@ -90,6 +90,10 @@ struct ListScreen: View {
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
             Button { Task { await store.search() } } label: { Label("Find items", systemImage: "magnifyingglass") }
+            Button { store.toggleShowSubitems() } label: {
+                Label(view.showSubitems ? "Collapse" : "Expand",
+                      systemImage: view.showSubitems ? "list.bullet.indent" : "list.bullet")
+            }
             Button { store.toggleShowCompleted() } label: {
                 Label(view.showCompleted ? "Hide completed" : "Show completed",
                       systemImage: view.showCompleted ? "eye.slash" : "eye")
@@ -169,7 +173,7 @@ private struct RowView: View {
                     + (row.oneShot ? ", removed when complete" : ""))
             }
 
-            if store.editing == row.id {
+            if store.editing == row.key {
                 TextField("Name", text: $store.nameDraft)
                     .focused($focused)
                     .submitLabel(.done)
@@ -185,6 +189,10 @@ private struct RowView: View {
                             .foregroundStyle(row.completed ? .secondary : .primary)
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 4)
+                        // An item whose items an earlier row shows says so instead of showing them again.
+                        if row.repeated {
+                            Text("shown above").font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     .contentShape(Rectangle())
                 }
@@ -202,6 +210,8 @@ private struct RowView: View {
             .buttonStyle(.borderless)
             .accessibilityLabel("Open \(row.name)")
         }
+        // An item under another list in the outline is indented by its depth.
+        .padding(.leading, CGFloat(row.depth) * 24)
         .listRowBackground(row.selected ? Color("Selected") : row.found ? Color("Incomplete").opacity(0.25) : nil)
         .swipeActions(edge: .trailing) {
             if !row.folder { rowActions }

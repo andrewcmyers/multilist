@@ -277,11 +277,11 @@ final class Store {
                 if let warning = outcome.warning { warn(warning) } else { changed = true }
             }
         }
-        if let id = editing {
+        if let key = editing {
             editing = nil
             let name = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !name.isEmpty, name != rows.first(where: { $0.id == id })?.name {
-                let outcome = app.rename(id: id, name: name)
+            if !name.isEmpty, name != rows.first(where: { $0.key == key })?.name {
+                let outcome = app.rename(key: key, name: name)
                 if let warning = outcome.warning { warn(warning) } else { changed = true }
             }
         }
@@ -301,7 +301,7 @@ final class Store {
     func startEditing(_ row: CoreRow) {
         commitEdits()
         nameDraft = row.name
-        editing = row.id
+        editing = row.key
     }
 
     /// Stop editing a name in place without changing it.
@@ -309,11 +309,11 @@ final class Store {
         editing = nil
     }
 
-    func open(_ row: CoreRow) { act { self.app.open(id: row.id) } }
+    func open(_ row: CoreRow) { act { self.app.open(key: row.key) } }
     func up() { act { self.app.up() } }
-    func tap(_ row: CoreRow) { act { self.app.tap(id: row.id) } }
-    func toggleSelected(_ row: CoreRow) { act { self.app.toggleSelected(id: row.id) } }
-    func remove(_ row: CoreRow) { Task { await perform { self.app.remove(id: row.id, confirmed: $0) } } }
+    func tap(_ row: CoreRow) { act { self.app.tap(key: row.key) } }
+    func toggleSelected(_ row: CoreRow) { act { self.app.toggleSelected(key: row.key) } }
+    func remove(_ row: CoreRow) { Task { await perform { self.app.remove(key: row.key, confirmed: $0) } } }
     func setDue(_ due: Date?) {
         let shown = view.due
         act { self.app.setDueDate(before: shown, after: kotlinMillis(due)) }
@@ -321,6 +321,7 @@ final class Store {
     func sortByName() { act { self.app.sortByName() } }
     func sortByDate() { act { self.app.sortByDate() } }
     func toggleShowCompleted() { act { self.app.toggleShowCompleted() } }
+    func toggleShowSubitems() { act { self.app.toggleShowSubitems() } }
     func selectAll() { act { self.app.selectAll() } }
 
     /// The text last searched for, offered again the next time.

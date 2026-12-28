@@ -432,6 +432,26 @@ try {
   await a.until('/^Selected: \\d+ items$/.test(document.getElementById("selection-text").textContent)', 'selecting the matches');
   await a.click('[data-command="clear-selection"]');
 
+  // Show subitems lists what is under each list, indented, and a list shown before without its items again.
+  await a.click('#show-subitems');
+  assert.equal(await a.eval('document.getElementById("show-subitems").textContent'), 'Collapse');
+  const outline = () => a.eval(`Array.from(document.querySelectorAll("#rows .row"), (r) =>
+    "  ".repeat(Number(r.style.getPropertyValue("--depth") || 0)) + r.querySelector(".name").textContent
+    + (r.querySelector(".repeated") ? "*" : ""))`);
+  assert.deepEqual(await outline(), ['Groceries', '  Milk', '  Eggs'], 'Search showed Groceries through Shared.');
+  // Each list keeps its own setting: the top level does not show subitems until asked.
+  await a.click('#up');
+  assert.deepEqual(await outline(), ['Shared', 'Groceries', 'Trip']);
+  await a.click('#show-subitems');
+  assert.deepEqual(await outline(), ['Shared', '  Groceries', '    Milk', '    Eggs', 'Groceries*', 'Trip']);
+  // An indented item is checked off where it is shown.
+  await a.eval(`Array.from(document.querySelectorAll('#rows .row[data-key*="/"]'))
+    .find((r) => r.querySelector(".name").textContent === "Eggs").querySelector("input[type=checkbox]").click()`);
+  await a.until(`Array.from(document.querySelectorAll('#rows .row[data-key*="/"]'))
+    .find((r) => r.querySelector(".name").textContent === "Eggs")?.querySelector("input[type=checkbox]").checked`, 'checking off Eggs');
+  await a.click('#show-subitems');
+  assert.deepEqual(await outline(), ['Shared', 'Groceries', 'Trip']);
+
   // The browser reports the refusals of the short password, wrong code, wrong passwords, and reset above.
   const refused = /status of (40[013]|501) .*\/multilist\/account\/(signup|verify|signin|password|forgot)$/;
   // An iPhone cannot install the Android app, so the menu does not offer it there. This page

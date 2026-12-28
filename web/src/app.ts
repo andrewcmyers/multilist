@@ -54,9 +54,9 @@ function load(): MultiListApp {
 
 let app = load();
 restoreLocation();
-/** The ID of the row whose name is being edited, if any. */
+/** The key of the row whose name is being edited, if any. */
 let editing: string | null = null;
-/** The ID of the row whose actions are shown, if any. */
+/** The key of the row whose actions are shown, if any. */
 let rowMenu: string | null = null;
 let syncing = false;
 /** Whether the user asked to sync while a sync was running, so another follows it. */
@@ -582,6 +582,8 @@ function drawRow(row: Row): HTMLLIElement {
   const item = document.createElement('li');
   item.className = 'row';
   item.dataset.id = row.id;
+  item.dataset.key = row.key;
+  if (row.depth > 0) item.style.setProperty('--depth', String(row.depth));
   if (row.completed) item.classList.add('completed');
   if (row.selected) item.classList.add('selected');
   if (row.late) item.classList.add('overdue');
@@ -599,12 +601,12 @@ function drawRow(row: Row): HTMLLIElement {
       + (row.oneShot ? ', removed when complete' : ''));
     check.addEventListener('click', (event) => {
       event.preventDefault();
-      void perform(() => app.tap(row.id));
+      void perform(() => app.tap(row.key));
     });
     item.append(check);
   }
 
-  if (editing === row.id) {
+  if (editing === row.key) {
     const input = document.createElement('input');
     input.className = 'edit';
     input.value = row.name;
@@ -615,7 +617,7 @@ function drawRow(row: Row): HTMLLIElement {
       done = true;
       editing = null;
       if (save && input.value.trim() !== '' && input.value !== row.name) {
-        void perform(() => app.rename(row.id, input.value.trim()));
+        void perform(() => app.rename(row.key, input.value.trim()));
       } else {
         render();
       }
@@ -630,27 +632,34 @@ function drawRow(row: Row): HTMLLIElement {
   } else {
     // As on the phone, the name acts like the check box; the arrow opens the item.
     // A one-shot item, removed when complete, has a small raised ① after its name (style.css).
-    const name = button(row.name, () => { void perform(() => app.tap(row.id)); }, row.oneShot ? 'name one-shot' : 'name');
+    const name = button(row.name, () => { void perform(() => app.tap(row.key)); }, row.oneShot ? 'name one-shot' : 'name');
     if (row.oneShot) name.title = 'One-shot: removed when complete';
     item.append(name);
   }
-  if (rowMenu === row.id) {
+  if (row.repeated) {
+    const repeated = document.createElement('span');
+    repeated.className = 'repeated';
+    repeated.textContent = 'shown above';
+    repeated.title = 'This item is also in a list above, where its items are shown.';
+    item.append(repeated);
+  }
+  if (rowMenu === row.key) {
     const actions = document.createElement('span');
     actions.className = 'row-menu';
     actions.append(
-      button('Edit', () => { rowMenu = null; editing = row.id; render(); }),
-      button(row.selected ? 'Deselect' : 'Select', () => { rowMenu = null; void perform(() => app.toggleSelected(row.id)); }),
-      button('Remove', () => { rowMenu = null; void perform((sure) => app.remove(row.id, sure)); }),
+      button('Edit', () => { rowMenu = null; editing = row.key; render(); }),
+      button(row.selected ? 'Deselect' : 'Select', () => { rowMenu = null; void perform(() => app.toggleSelected(row.key)); }),
+      button('Remove', () => { rowMenu = null; void perform((sure) => app.remove(row.key, sure)); }),
     );
     item.append(actions);
   }
   if (!row.folder) {
-    const more = button('⋯', () => { rowMenu = rowMenu === row.id ? null : row.id; render(); }, 'more');
+    const more = button('⋯', () => { rowMenu = rowMenu === row.key ? null : row.key; render(); }, 'more');
     more.setAttribute('aria-label', `Actions for ${row.name}`);
     item.append(more);
   }
   // Every item opens, to show or add its children. The arrow stands out when some are incomplete.
-  const opens = button('›', () => { void perform(() => app.open(row.id)); }, row.hasIncompleteKids ? 'opens active' : 'opens');
+  const opens = button('›', () => { void perform(() => app.open(row.key)); }, row.hasIncompleteKids ? 'opens active' : 'opens');
   opens.setAttribute('aria-label', `Open ${row.name}`);
   item.append(opens);
   return item;
@@ -685,6 +694,7 @@ function render(): void {
   document.title = view.isRoot ? 'MultiList' : `${view.title} – MultiList`;
   element<HTMLButtonElement>('up').disabled = view.isRoot;
   element('show-completed').textContent = view.showCompleted ? 'Hide completed' : 'Show completed';
+  element('show-subitems').textContent = view.showSubitems ? 'Collapse' : 'Expand';
   for (const item of document.querySelectorAll<HTMLElement>('[data-sort]')) {
     item.setAttribute('aria-checked', String(item.dataset.sort === view.sort));
   }
@@ -908,6 +918,7 @@ function start(): void {
   element('up').addEventListener('click', () => { void perform(() => app.up()); });
   element('search').addEventListener('click', () => { void search(); });
   element('show-completed').addEventListener('click', () => { void perform(() => app.toggleShowCompleted()); });
+  element('show-subitems').addEventListener('click', () => { void perform(() => app.toggleShowSubitems()); });
   element('menu-button').addEventListener('click', () => setMenuOpen(element('menu').hidden));
   document.addEventListener('click', (event) => {
     const target = event.target as HTMLElement;

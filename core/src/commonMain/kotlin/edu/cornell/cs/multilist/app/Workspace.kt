@@ -605,6 +605,55 @@ class Workspace(model: Model, private val sessions: SessionStore) {
         position.toggleShowCompleted()
     }
 
+    /** Toggle whether the current item shows its children's descendants indented under them, on this device. */
+    fun toggleShowSubitems() {
+        finishEditing()
+        position.toggleShowSubitems()
+    }
+
+    /** Show the last item of [route], an outline row's route from the current item. */
+    fun openAt(route: List<Item>) {
+        finishEditing()
+        position.moveDownAlong(route)
+    }
+
+    /**
+     * Respond to a tap on the check box of the last item of [route], an outline row's route from
+     * the current item, as [tap] does for a child: show it if it has incomplete descendants, and
+     * otherwise toggle whether it is complete. Return whether the view moved to it.
+     */
+    fun tapAt(route: List<Item>): Boolean {
+        val item = route.last()
+        if (item.hasIncompleteKids() || isFolder(item)) {
+            openAt(route)
+            return true
+        }
+        return tap(item)
+    }
+
+    /**
+     * Start editing the name of the last item of [route], an outline row's route from the current
+     * item, in place, showing its list first if that is not the current item.
+     */
+    @Throws(Item.Warning::class)
+    fun startEditingAt(route: List<Item>) {
+        finishEditing()
+        val item = route.last()
+        if (isShared(item)) throw Item.Warning("Rename shared items with a name change.")
+        position.moveDownAlong(route.dropLast(1))
+        position.startEditing(item)
+    }
+
+    /**
+     * Remove the last item of [route], an outline row's route from the current item, from the list
+     * it is shown in, as [remove] does for children of the current item.
+     */
+    @Throws(Item.Warning::class)
+    fun removeAt(route: List<Item>, confirmed: Boolean) {
+        finishEditing()
+        position.within(route.dropLast(1)) { remove(listOf(route.last()), confirmed) }
+    }
+
     // Files
 
     /** Return the state to save on this device, as JSON text. */

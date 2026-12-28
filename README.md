@@ -50,6 +50,14 @@ Items can be given a due date by navigating into them. A longer text note can
 also be added there.  For items that are late, the checkbox is shown in red.
 The next item due underneath the current item is shown, in red if late.
 
+To see everything under a list at once, indented like an outline, choose
+**Expand**, and **Collapse** to go back. Each list remembers this setting on
+the device, as it does whether completed items are shown. An item that is in
+more than one of the lists shown appears each time, but the items under it are
+shown only the first time; later it says "shown above". Items in the outline
+can be checked off, opened, selected, edited, and removed from their own lists
+where they are shown.
+
 The app maintains a current selection. Items in the current selection are
 highlighted in yellow. Items in the current selection can be removed or added
 to the current list. The "clear" action makes the current selection empty.

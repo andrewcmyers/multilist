@@ -134,6 +134,7 @@ object StorageJson {
         put("completed", item.isComplete())
         put("showCompleted", item.showComplete())
         item.sortOrder()?.let { put("sort", if (it == SortOrder.ALPHABETIC) "name" else "date") }
+        if (item.showsSubitems()) put("showSubitems", true)
         put("children", WireJson.links(item))
         item.storedCompletionIds()?.let { put("completionIds", WireJson.strings(it)) }
     }
@@ -163,6 +164,7 @@ object StorageJson {
             item.setDueDate(if (row.isNull("due")) null else MilliDate(row.long("due")))
             item.setRemoveOnFulfill(row.optBool("oneShot"))
             item.setShowComplete(!row.containsKey("showCompleted") || row.bool("showCompleted"))
+            item.showSubitems = row.optBool("showSubitems")
             if (row.containsKey("sort")) {
                 item.setSortOrder(
                     when (row.str("sort")) {

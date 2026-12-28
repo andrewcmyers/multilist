@@ -90,17 +90,20 @@ public class MainActivity extends Activity {
 
 	/** GUI-independent state */
 	Position pos;
-	int edit_row; // which row of the grid is being edited.
-	boolean unsaved_update;
 
 	LinearLayout outer;
 	ScrollView scroller;
 	//LinearLayout box;
 	GridLayout grid;
 	LinearLayout top_line, box, bottom_line;
+	/** The rows shown, in order, which can show an item more than once. */
+	List<Position.OutlineRow> rows;
+	/** The view of each row, by its position in rows. */
+	List<ViewGroup> rowPanes;
+	/** The view of each item's first row, to scroll to. */
 	Map<Item, ViewGroup> itemPanes;
-	Map<View, Item> items;
-	Map<Item, Integer> vert_pos;
+	/** The row, by its position in rows, that each view with a context menu belongs to. */
+	Map<View, Integer> rowOf;
 	Button select_menu;
 	ViewGroup copy_buffer;
 	TextView edit_text;
@@ -292,6 +295,32 @@ public class MainActivity extends Activity {
 	public void onUserInteraction() {
 		super.onUserInteraction();
 		recordSyncActivity();
+		scheduleAutosave();
+	}
+
+	/** How long after a change the lists are saved, in milliseconds. */
+	private static final long AUTOSAVE_DELAY = 10_000;
+
+	/** The state last written to the state file, or null if none has been written since the app started. */
+	private String savedState;
+
+	/** Whether autosave is waiting to run. */
+	private boolean autosaveScheduled;
+
+	/** Save the lists, with the note being typed, if they changed since they were last saved. */
+	private final Runnable autosave = () -> {
+		autosaveScheduled = false;
+		if (destroyed || model == null) return;
+		Item current = pos.current();
+		if (notes != null && !shared(current)) current.setNote(notes.getText().toString());
+		if (!saveModel()) warn("Could not save the lists on this device.");
+	};
+
+	/** Save the lists AUTOSAVE_DELAY from now, if they have changed by then, unless a save is already waiting. */
+	private void scheduleAutosave() {
+		if (autosaveScheduled) return;
+		autosaveScheduled = true;
+		sharingHandler.postDelayed(autosave, AUTOSAVE_DELAY);
 	}
 
 	/** Refresh sooner when the user returns or interacts with the app. */
@@ -310,6 +339,8 @@ public class MainActivity extends Activity {
 
 	@Override
 	protected void onStop() {
+		sharingHandler.removeCallbacks(autosave);
+		autosaveScheduled = false;
 		saveModel();
 		super.onStop();
 	}
@@ -322,19 +353,25 @@ public class MainActivity extends Activity {
 		super.onDestroy();
 	}
 
-	/** Save the current graph and the durable sharing queue together. Return whether it was saved. */
+	/**
+	 * Save the current graph and the durable sharing queue together, unless they are as last saved.
+	 * Return whether they are saved.
+	 */
 	private synchronized boolean saveModel() {
 		AtomicFile file = stateFile();
 		FileOutputStream out = null;
+		String encoded;
 		try {
-			byte[] state = IO.encodeState(model).getBytes(StandardCharsets.UTF_8);
+			encoded = IO.encodeState(model);
+			if (encoded.equals(savedState)) return true;
 			out = file.startWrite();
-			out.write(state);
+			out.write(encoded.getBytes(StandardCharsets.UTF_8));
 			file.finishWrite(out);
 		} catch (IOException e) {
 			if (out != null) file.failWrite(out);
 			return false;
 		}
+		savedState = encoded;
 		SharedPreferences prefs = getPreferences(MODE_PRIVATE);
 		if (prefs.contains(PERSISTENT_STATE_KEY)) prefs.edit().remove(PERSISTENT_STATE_KEY).commit();
 		return true;
@@ -1042,6 +1079,14 @@ public class MainActivity extends Activity {
 
 	/** Unlink the observed shared attachments or use the existing private removal flow. */
 	private void removeItems(Item parent, Collection<Item> children) {
+		removeItems(parent, children, Collections.emptyList());
+	}
+
+	/**
+	 * Remove children from parent, the last item of route, whose items lead down from a child of
+	 * the current item, or the current item itself if route is empty.
+	 */
+	private void removeItems(Item parent, Collection<Item> children, List<Item> route) {
 		for (Item child : children) {
 			if (isFolder(child)) {
 				warn("Shared can't be removed. Sign out to remove it.");
@@ -1050,7 +1095,7 @@ public class MainActivity extends Activity {
 		}
 		Subscription subscription = pos.sharingView(parent);
 		if (subscription == null) {
-			removeLocalItems(parent, children, false);
+			removeLocalItems(parent, children, route, false);
 			return;
 		}
 		try {
@@ -1235,12 +1280,14 @@ public class MainActivity extends Activity {
     /** Set up all the views for the current model and position.
      */
 	private void setup() {
+		// Every change ends by showing it again, including changes that a sync brings.
+		scheduleAutosave();
 
 		box.removeAllViews();
 
+		rowPanes = new ArrayList<>();
 		itemPanes = new HashMap<>();
-		items = new HashMap<View, Item>();
-		vert_pos = new HashMap<Item, Integer>();
+		rowOf = new HashMap<>();
 		
 		setup_top_line();
 		setup_item_rows();
@@ -1505,14 +1552,13 @@ public class MainActivity extends Activity {
 		final Item current = pos.current();
 		int i = 0;
 
-		for (Item k : pos.items()) {
-			if (!current.showComplete() && k.isComplete() && k != pos.found())
-				continue;
+		rows = pos.outline();
+		for (Position.OutlineRow r : rows) {
 			ViewGroup h = new LinearLayout(this);
-			itemPanes.put(k, h);
-			vert_pos.put(k, i);
+			rowPanes.add(h);
+			if (!itemPanes.containsKey(r.item)) itemPanes.put(r.item, h);
 			grid.addView(h, nameCell(i));
-			setup_row(k, i);
+			setup_row(i);
 			i++;
 		}
 		if (sharedDraftParent == current) setupSharedDraftRow(i);
@@ -1532,9 +1578,7 @@ public class MainActivity extends Activity {
 		Item it = pos.createKid();
 		if (one_shot) it.setRemoveOnFulfill(true);
 		pos.setCompleted(it, false, AndroidDateFactory.now());
-		itemPanes.put(it, new LinearLayout(MainActivity.this));
 		pos.startEditing(it);
-		edit_row = pos.current().numKids() - 1;
 		setup();
 	}
 
@@ -1546,9 +1590,19 @@ public class MainActivity extends Activity {
 		if (!shared(viewedItem)) viewedItem.setNote(notes.getText().toString());
 		finishSharedDraft();
 		if (pos.isEditing()) {
+			Item edited = pos.editItem();
 			pos.finishEditing(edit_text.getText().toString());
-			setup_row(pos.editItem(), edit_row);
+			int row = childRow(edited);
+			if (row >= 0) setup_row(row);
 		}
+	}
+
+	/** Return the position in rows of the row of k, a child of the current item, or -1 if it has none. */
+	private int childRow(Item k) {
+		for (int i = 0; i < rows.size(); i++) {
+			if (rows.get(i).item == k && rows.get(i).depth() == 0) return i;
+		}
+		return -1;
 	}
 
 	static ViewGroup add(ViewGroup p, View... n) {
@@ -1557,14 +1611,22 @@ public class MainActivity extends Activity {
 		return p;
 	}
 
-	private void setup_row(final Item k, final int i) {
-		final ViewGroup row = itemPanes.get(k);
-		boolean edited = pos.isEditing(k);
+	/**
+	 * Draw row i of rows: indented by its depth, with its check box and name, or its name being
+	 * edited, and the arrow that opens it.
+	 */
+	private void setup_row(final int i) {
+		final Position.OutlineRow r = rows.get(i);
+		final Item k = r.item;
+		final ViewGroup row = rowPanes.get(i);
+		boolean edited = pos.isEditing(k) && r.depth() == 0;
 		Button down = null;
 		row.removeAllViews();
 		final android.widget.CheckBox cb;
 		ViewGroup checkbox_area = new LinearLayout(this);
 		checkbox_area.setMinimumWidth(180);
+		// An item under another list in the outline is indented by its depth.
+		checkbox_area.setPadding(Math.round(r.depth() * 28 * getResources().getDisplayMetrics().density), 0, 0, 0);
 		row.addView(checkbox_area, fillWidth());
 
 		if (pos.isCopying() && pos.copyBuffer().contains(k)) {
@@ -1588,7 +1650,7 @@ public class MainActivity extends Activity {
 				public boolean onKey(View v, int keyCode, KeyEvent event) {
 					if (keyCode == KeyEvent.KEYCODE_ENTER) {
 						pos.finishEditing(tf.getText().toString());
-						setup_row(k, i);
+						setup_row(i);
 					}
 					return false;
 				}
@@ -1599,6 +1661,16 @@ public class MainActivity extends Activity {
 			// The box's label is the name, which showCompletion draws.
 			cb.setTag(k);
 			checkbox_area.addView(cb, fillWidth());
+			if (r.repeated && k.numKids() > 0) {
+				// An item whose items an earlier row shows says so instead of showing them again.
+				TextView repeated = new TextView(this);
+				repeated.setText("shown above");
+				repeated.setTextColor(completedColor);
+				repeated.setPadding(8, 0, 8, 0);
+				repeated.setGravity(android.view.Gravity.CENTER_VERTICAL);
+				checkbox_area.addView(repeated, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+						LinearLayout.LayoutParams.MATCH_PARENT));
+			}
 		}
 		// A ticked box means the item is complete, as in the web app.
 		cb.setChecked(k.isComplete());
@@ -1613,10 +1685,10 @@ public class MainActivity extends Activity {
 			down.setTextColor(ikArrowColor);
 		}
 		add(buttons, down);
-		addHandlers(cb, down, k);
-		items.put(cb, k);
-		items.put(checkbox_area, k);
-		items.put(row, k);
+		addHandlers(cb, down, r);
+		rowOf.put(cb, i);
+		rowOf.put(checkbox_area, i);
+		rowOf.put(row, i);
 
 		registerForContextMenu(checkbox_area);
 		registerForContextMenu(cb);
@@ -1625,54 +1697,67 @@ public class MainActivity extends Activity {
 
 	@Override
 	public void onCreateContextMenu(ContextMenu c, View v, ContextMenuInfo inf) {
-		Item k = items.get(v);
-		if (k == context_item || isFolder(k))
+		Integer i = rowOf.get(v);
+		if (i == null) return;
+		Position.OutlineRow r = rows.get(i);
+		if (r == context_row || isFolder(r.item))
 			return; // avoid duplicating items; Shared is not edited, selected, or removed
 		c.add("edit");
 		c.add("select");
 		c.add("remove");
 
-		context_item = k;
+		context_row = r;
 	}
 
-	Item context_item;
+	/** The row whose context menu is open, or null. */
+	Position.OutlineRow context_row;
 
 	@Override
 	public boolean onContextItemSelected(MenuItem item) {
 		String op = item.getTitle().toString();
-		Item k = context_item;
+		Position.OutlineRow r = context_row;
+		if (r == null) return true;
 		if (op.equals("edit")) {
-			editKid(k);
+			editKid(r);
 		} else if (op.equals("select")) {
-			copyKid(k);
+			copyKid(r.item);
 		} else if (op.equals("remove")) {
-			removeKid(k);
+			removeKid(r);
 		}
 		return true;
 	}
 
-	private void editKid(Item k) {
+	/** Start editing the name of the item of row r: in place, in its own list, or through a shared edit. */
+	private void editKid(Position.OutlineRow r) {
 		finishEditing();
+		Item k = r.item;
 		if (shared(k)) {
 			editSharedText(k, "name");
 			return;
 		}
+		pos.moveDownAlong(r.route.subList(0, r.route.size() - 1));
 		pos.startEditing(k);
-		setup_row(k, vert_pos.get(k));
+		setup();
 	}
 
-	private void removeKid(Item k) {
-		removeItems(pos.current(), Collections.singleton(k));
+	/** Remove the item of row r from the list it is shown in. */
+	private void removeKid(Position.OutlineRow r) {
+		removeItems(r.parent, Collections.singleton(r.item), r.route.subList(0, r.route.size() - 1));
 	}
 
 	/** Remove local links or ask before discarding visible children or queued edits. */
-	private void removeLocalItems(Item parent, Collection<Item> children, boolean confirmed) {
-		if (pos.current() != parent) return;
+	private void removeLocalItems(Item parent, Collection<Item> children, List<Item> route, boolean confirmed) {
+		Item at = pos.current();
+		for (Item step : route) {
+			if (!at.hasKid(step)) return;
+			at = step;
+		}
+		if (at != parent) return;
 		finishEditing();
 		try {
 			// Removing a list from Shared asks the server to forget it there, on every device.
 			List<Id> lists = isFolder(parent) ? model.sharing().folderLists(children) : Collections.emptyList();
-			pos.removeKids(children, confirmed);
+			pos.removeKidsAt(route, children, confirmed);
 			if (!lists.isEmpty()) {
 				model.sharing().noteRemovedFromFolder(lists);
 				sharedDue = true;
@@ -1683,7 +1768,7 @@ public class MainActivity extends Activity {
 		} catch (SharedRemovalWarning e) {
 			new AlertDialog.Builder(this).setTitle("Remove shared list?")
 					.setMessage(e.getMessage()).setNegativeButton(android.R.string.cancel, null)
-					.setPositiveButton("Remove", (dialog, button) -> removeLocalItems(parent, children, true))
+					.setPositiveButton("Remove", (dialog, button) -> removeLocalItems(parent, children, route, true))
 					.show();
 		} catch (Warning w) {
 			warn(w.getMessage());
@@ -1701,7 +1786,7 @@ public class MainActivity extends Activity {
 
 	@Override
 	public void onContextMenuClosed(Menu m) {
-		context_item = null;
+		context_row = null;
 	}
 
 	private void warn(String message) {
@@ -1712,21 +1797,22 @@ public class MainActivity extends Activity {
 		d.show();
 	}
 
-	private void addHandlers(final CheckBox cb, Button down, final Item k) {
-		assert k != null;
+	private void addHandlers(final CheckBox cb, Button down, final Position.OutlineRow r) {
+		final Item k = r.item;
 
 		cb.setOnClickListener(new OnClickListener() {
 			@Override
 			public void onClick(View v) {
 				// Shared has no completion: tapping it opens it.
 				if (k.hasIncompleteKids() || isFolder(k)) {
-					navigateDownTo(k);
-					return;					
+					navigateAlong(r.route);
+					return;
 				}
 				Item viewedItem = pos.current();
 				boolean completed = (shared(k) && k.removeWhenComplete() && k.isComplete()) || cb.isChecked();
 				boolean removed = setItemCompleted(k, completed);
-				if (removed || !pos.showCompleted()) {
+				// In an outline, completing an item can change the rows of its lists.
+				if (removed || !pos.showCompleted() || pos.current().showsSubitems()) {
 					finishEditing(viewedItem);
 					setup();
 				} else {
@@ -1737,7 +1823,7 @@ public class MainActivity extends Activity {
 		down.setOnClickListener(new OnClickListener() {
 			@Override
 			public void onClick(View v) {
-				navigateDownTo(k);
+				navigateAlong(r.route);
 			}
 		});
 	}
@@ -1790,9 +1876,10 @@ public class MainActivity extends Activity {
 		cb.setText(label);
 	}
 
-	void navigateDownTo(Item k) {
+	/** Show the last item of route, whose items lead down from a child of the current item. */
+	void navigateAlong(List<Item> route) {
 		finishEditing();
-		pos.moveDownTo(k);
+		pos.moveDownAlong(route);
 		setup();
 		scheduleAutomaticSync();
 	}
@@ -1850,6 +1937,20 @@ public class MainActivity extends Activity {
 		if (pos.copyBuffer().contains(current))
 			name.setBackgroundColor(selectedColor);
 		
+		// Whether the list shows what is under its items, indented, as an outline.
+		ToggleButton subitems = new ToggleButton(this);
+		add(toprow, subitems);
+		subitems.setLayoutParams(new LinearLayout.LayoutParams(250, LinearLayout.LayoutParams.MATCH_PARENT));
+		subitems.setTextOn("expand");
+		subitems.setTextOff("expand");
+		subitems.setChecked(current.showsSubitems());
+		subitems.setContentDescription("Expand");
+		subitems.setOnCheckedChangeListener((button, isChecked) -> {
+			finishEditing();
+			if (current.showsSubitems() != isChecked) pos.toggleShowSubitems();
+			setup();
+		});
+
 		ToggleButton tb = new ToggleButton(this);
 		add(toprow, tb);
 		tb.setLayoutParams(new LinearLayout.LayoutParams(250, LinearLayout.LayoutParams.MATCH_PARENT));

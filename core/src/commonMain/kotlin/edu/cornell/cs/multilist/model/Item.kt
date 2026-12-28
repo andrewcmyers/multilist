@@ -42,6 +42,13 @@ class Item : Iterable<Item>, JavaSerializable {
     @kotlin.jvm.Transient
     internal var sortOrder: SortOrder? = null
 
+    /**
+     * Whether the item, when open, shows its children's descendants indented under them. Kept on
+     * this device in its JSON state, like [sortOrder].
+     */
+    @kotlin.jvm.Transient
+    internal var showSubitems = false
+
     /** Whether completing this item removes it from its parents. */
     @JvmField
     var removeOnFulfill = false
@@ -211,6 +218,7 @@ class Item : Iterable<Item>, JavaSerializable {
         copy.fulfilled = fulfilled
         copy.showFulfilled = showFulfilled
         copy.sortOrder = sortOrder
+        copy.showSubitems = showSubitems
         copy.removeOnFulfill = removeOnFulfill
         copies[this] = copy
         ancestors.add(this)
@@ -460,6 +468,9 @@ class Item : Iterable<Item>, JavaSerializable {
     fun setSortOrder(order: SortOrder?) {
         sortOrder = order
     }
+
+    /** Return whether the item, when open, shows its children's descendants indented under them. */
+    fun showsSubitems(): Boolean = showSubitems
 
     /** Return the children in the order they are shown: by [sortOrder], with ties in the order added. */
     fun shownKids(): List<Item> = sortOrder?.let { kid_ordering.sortedWith(comparator(it)) } ?: kid_ordering

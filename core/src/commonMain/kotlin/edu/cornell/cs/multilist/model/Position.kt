@@ -16,7 +16,8 @@ class Position(private val model: Model) {
 
     /** The child of [current] being edited, if [editing]. */
     private var edit_item: Item? = null
-    private val copy_buffer: MutableSet<Item> = HashSet()
+    /** The items selected for copying, in the order they were selected. */
+    private val copy_buffer: MutableSet<Item> = LinkedHashSet()
 
     /** The child of [current] that [showFound] showed, until the view moves. */
     private var found: Item? = null
@@ -230,6 +231,89 @@ class Position(private val model: Model) {
     /** Toggle whether the current item shows its completed children. */
     fun toggleShowCompleted() {
         current.showFulfilled = !current.showFulfilled
+    }
+
+    /** Toggle whether the current item shows its children's descendants indented under them. */
+    fun toggleShowSubitems() {
+        current.showSubitems = !current.showSubitems
+        notifyChanged()
+    }
+
+    /**
+     * A row of the outline of the current item: [item], shown in the list [parent], reached from
+     * the current item through [route], which starts with a child of the current item and ends
+     * with [item]. [repeated] means that [item] appears in an earlier row, so this row does not
+     * show its children.
+     */
+    class OutlineRow internal constructor(
+        @JvmField val item: Item,
+        @JvmField val parent: Item,
+        @JvmField val route: List<Item>,
+        @JvmField val repeated: Boolean,
+    ) {
+        /** Return how far the row is indented: 0 for a child of the current item. */
+        fun depth(): Int = route.size - 1
+    }
+
+    /**
+     * Return the rows to show for the current item: its children in display order, and, if it
+     * shows subitems, each child's descendants after it, in display order, to any depth. An item
+     * reached a second time gets a row, marked repeated, but its children are not shown again.
+     * Completed items are left out, with what is under them, if the current item hides them,
+     * except for the found item.
+     */
+    fun outline(): List<OutlineRow> {
+        val rows = ArrayList<OutlineRow>()
+        val shown = HashSet<Item>()
+        val hideCompleted = !current.showComplete()
+        fun visit(parent: Item, route: List<Item>) {
+            for (child in parent.shownKids()) {
+                if (hideCompleted && child.isComplete() && child !== found) continue
+                val childRoute = route + listOf(child)
+                val repeated = !shown.add(child)
+                rows.add(OutlineRow(child, parent, childRoute, repeated))
+                if (current.showSubitems && !repeated) visit(child, childRoute)
+            }
+        }
+        visit(current, emptyList())
+        return rows
+    }
+
+    /**
+     * Remove [children] from the last item of [route], whose items lead down from a child of the
+     * current item, as [removeKids] does for the current item, and keep showing the current item.
+     * An empty [route] removes them from the current item.
+     */
+    @Throws(Item.Warning::class)
+    fun removeKidsAt(route: List<Item>, children: Collection<Item>, confirmed: Boolean) {
+        within(route) { removeKids(children, confirmed) }
+    }
+
+    /** Show the last item of [route], moving down through each of its items, the first a child of the current item. */
+    fun moveDownAlong(route: List<Item>) {
+        for (item in route) moveDownTo(item)
+    }
+
+    /**
+     * Run [action] with the last item of [route] shown, moving down through each of its items, the
+     * first a child of the current item, and then show the current item again, as far as its
+     * links remain, with the same found item. Return what [action] returns. Requires that no edit
+     * is active, and that [action] leaves none active.
+     */
+    fun <T> within(route: List<Item>, action: () -> T): T {
+        val savedPath = ArrayList(path)
+        val savedCurrent = current
+        val savedFound = found
+        try {
+            moveDownAlong(route)
+            return action()
+        } finally {
+            path.clear()
+            path.addAll(savedPath)
+            current = savedCurrent
+            found = savedFound
+            moveUpUntilOk()
+        }
     }
 
     /** Return whether [k] is being edited. */

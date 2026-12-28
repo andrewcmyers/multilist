@@ -86,6 +86,7 @@ receive a default value.
 | `completed`     | boolean         | see below  | Whether the item is checked off.
 | `showCompleted` | boolean         | `true`     | Whether the item, when open, shows its completed children.
 | `sort`          | string          | none       | How the item, when open, sorts its children: `"name"` or `"date"` (by due date). Without it, they are shown in the order of `children`.
+| `showSubitems`  | boolean         | `false`    | Whether the item, when open, shows everything under its children, indented, as an outline.
 | `children`      | array of links  | `[]`       | The item's children, in the order to show them.
 
 ### A link

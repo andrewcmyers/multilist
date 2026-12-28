@@ -54,9 +54,14 @@ class Outcome internal constructor(
     val ok: Boolean get() = warning == null && confirm == null
 }
 
-/** One child of the current item, as a row of the list. */
+/**
+ * One row of the current item's list: a child, or, when the current item shows subitems, a
+ * descendant indented under its list. Actions name a row by its [key].
+ */
 @JsExport
 class Row internal constructor(
+    /** The row's name for actions: the IDs of the items from a child of the current item to this one, joined by "/". A child's key is its ID. */
+    val key: String,
     val id: String,
     val name: String,
     val completed: Boolean,
@@ -73,6 +78,10 @@ class Row internal constructor(
     val late: Boolean,
     /** Whether a search found this item and showed its list, so it is highlighted and scrolled into view. */
     val found: Boolean,
+    /** How far the row is indented: 0 for a child of the current item. */
+    val depth: Int,
+    /** Whether the item has children that an earlier row shows, so they are not shown again here. */
+    val repeated: Boolean,
 )
 
 /** A due date of a descendant, shown under the current item's own. [late] means it is past or after the item's due date. */
@@ -98,6 +107,8 @@ class View internal constructor(
     val folder: Boolean,
     val selected: Boolean,
     val showCompleted: Boolean,
+    /** Whether the rows include the descendants of the current item's children, indented. */
+    val showSubitems: Boolean,
     /** How the rows are sorted: "name", "date", or null for the order they were added. */
     val sort: String?,
     val note: String,
@@ -303,14 +314,15 @@ class MultiListApp @Throws(IllegalArgumentException::class) constructor(
         val now = MilliDate(currentTimeMillis())
         val dates = HashMap<Item, Position.DateAnalysis>()
         val found = position.found()
-        for (item in position.items()) {
-            if (!current.showComplete() && item.isComplete() && item !== found) continue
+        for (row in position.outline()) {
+            val item = row.item
             val folder = workspace.isFolder(item)
             rows.add(
                 Row(
-                    item.id().toString(), item.name(), item.isComplete(), item.hasIncompleteKids(), workspace.isSelected(item),
-                    item === editing, item.removeWhenComplete(), folder, !folder && position.isLate(dates, item, now),
-                    item === found,
+                    row.route.joinToString("/") { it.id().toString() }, item.id().toString(), item.name(), item.isComplete(),
+                    item.hasIncompleteKids(), workspace.isSelected(item), item === editing && row.depth() == 0,
+                    item.removeWhenComplete(), folder, !folder && position.isLate(dates, item, now), item === found,
+                    row.depth(), row.repeated && item.numKids() > 0,
                 ),
             )
         }
@@ -335,7 +347,7 @@ class MultiListApp @Throws(IllegalArgumentException::class) constructor(
         val folder = workspace.isFolder(current)
         return View(
             current.id().toString(), current.isRoot(), if (current.isRoot()) "" else position.topline(current), shared, workspace.publishedLink(), folder,
-            workspace.isSelected(current), current.showComplete(),
+            workspace.isSelected(current), current.showComplete(), current.showsSubitems(),
             when (current.sortOrder()) {
                 SortOrder.ALPHABETIC -> "name"
                 SortOrder.DUE_DATE -> "date"
@@ -348,9 +360,21 @@ class MultiListApp @Throws(IllegalArgumentException::class) constructor(
         )
     }
 
-    /** Return the child of the current item with ID [id]. */
-    private fun child(id: String): Item =
-        Id.parseOrNull(id)?.let { key -> position.current().firstOrNull { it.id() == key } } ?: throw Item.Warning("That item is no longer here.")
+    /**
+     * Return the items of the row with [key]: a child of the current item, then each item under
+     * the one before it, to the row's item. Throws Item.Warning if the row is no longer there.
+     */
+    private fun route(key: String): List<Item> {
+        val route = ArrayList<Item>()
+        var parent = position.current()
+        for (part in key.split('/')) {
+            val id = Id.parseOrNull(part)
+            val child = id?.let { wanted -> parent.firstOrNull { it.id() == wanted } } ?: throw Item.Warning("That item is no longer here.")
+            route.add(child)
+            parent = child
+        }
+        return route
+    }
 
     /** Run [action] and describe its outcome. */
     internal fun act(action: () -> Unit): Outcome = try {
@@ -366,14 +390,17 @@ class MultiListApp @Throws(IllegalArgumentException::class) constructor(
         Outcome(e.message, false, null, null)
     }
 
-    /** Show the child [id]. */
-    fun open(id: String): Outcome = act { workspace.open(child(id)) }
+    /** Show the item of the row with [key]. */
+    fun open(key: String): Outcome = act { workspace.openAt(route(key)) }
 
     /** Show the parent of the current item. Requires that the current item is not the root. */
     fun up(): Outcome = act { workspace.up() }
 
-    /** Respond to a tap on the check box of the child [id]: open it if it has incomplete descendants, and otherwise toggle its completion. */
-    fun tap(id: String): Outcome = act { workspace.tap(child(id)) }
+    /**
+     * Respond to a tap on the check box of the row with [key]: open its item if it has incomplete
+     * descendants, and otherwise toggle its completion.
+     */
+    fun tap(key: String): Outcome = act { workspace.tapAt(route(key)) }
 
     /**
      * Add a child to the current item, removed when complete if [oneShot]. In a shared checklist,
@@ -381,14 +408,14 @@ class MultiListApp @Throws(IllegalArgumentException::class) constructor(
      */
     fun newItem(oneShot: Boolean, name: String?): Outcome = act { workspace.newItem(oneShot, name) }
 
-    /** Start editing the name of the private child [id] in place. */
-    fun startEditing(id: String): Outcome = act { workspace.startEditing(child(id)) }
+    /** Start editing the name of the private item of the row with [key] in place, showing its list first if it is indented. */
+    fun startEditing(key: String): Outcome = act { workspace.startEditingAt(route(key)) }
 
     /** Finish editing in place, naming the item [name]. */
     fun finishEditing(name: String): Outcome = act { workspace.finishEditing(name) }
 
-    /** Rename the child [id]. */
-    fun rename(id: String, name: String): Outcome = act { workspace.rename(child(id), name) }
+    /** Rename the item of the row with [key]. */
+    fun rename(key: String, name: String): Outcome = act { workspace.rename(route(key).last(), name) }
 
     /** Set the current item's note. */
     fun setNote(note: String): Outcome = act { workspace.setNote(note) }
@@ -397,8 +424,8 @@ class MultiListApp @Throws(IllegalArgumentException::class) constructor(
     fun setDueDate(before: Double?, after: Double?): Outcome =
         act { workspace.setDueDate(before?.toLong(), after?.toLong()) }
 
-    /** Select or deselect the child [id]. */
-    fun toggleSelected(id: String): Outcome = act { workspace.toggleSelected(child(id)) }
+    /** Select or deselect the item of the row with [key]. */
+    fun toggleSelected(key: String): Outcome = act { workspace.toggleSelected(route(key).last()) }
 
     /** Return the number of items on this device whose names contain [text], ignoring case. */
     fun searchCount(text: String): Int = workspace.search(text).size
@@ -431,8 +458,8 @@ class MultiListApp @Throws(IllegalArgumentException::class) constructor(
     /** Set whether each selected item is complete. */
     fun setSelectedCompleted(completed: Boolean): Outcome = act { workspace.setSelectedCompleted(completed) }
 
-    /** Remove the child [id] from the current item. */
-    fun remove(id: String, confirmed: Boolean): Outcome = act { workspace.remove(listOf(child(id)), confirmed) }
+    /** Remove the item of the row with [key] from the list it is shown in. */
+    fun remove(key: String, confirmed: Boolean): Outcome = act { workspace.removeAt(route(key), confirmed) }
 
     /** Remove the selected items from the current item. */
     fun removeSelected(confirmed: Boolean): Outcome = act { workspace.removeSelected(confirmed) }
@@ -442,6 +469,9 @@ class MultiListApp @Throws(IllegalArgumentException::class) constructor(
 
     /** Show the current item's children sorted by due date, or in the order added if they already are. */
     fun sortByDate(): Outcome = act { workspace.sort(SortOrder.DUE_DATE) }
+
+    /** Show or hide the descendants of the current item's children, indented under them, on this device. */
+    fun toggleShowSubitems(): Outcome = act { workspace.toggleShowSubitems() }
 
     /** Show or hide the current item's completed children. */
     fun toggleShowCompleted(): Outcome = act { workspace.toggleShowCompleted() }
