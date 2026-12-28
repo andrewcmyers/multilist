@@ -495,6 +495,29 @@ class Workspace(model: Model, private val sessions: SessionStore) {
         for (item in position.current()) position.extendCopy(item)
     }
 
+    /** Return the items whose names contain [text], ignoring case, in outline order, as Position.search finds them. */
+    fun search(text: String): List<Item> = position.search(text)
+
+    /**
+     * Show the list that contains the next item whose name contains [text], as Position.nextMatch
+     * chooses it, marking it as found. Throws Item.Warning if none does.
+     */
+    @Throws(Item.Warning::class)
+    fun goToMatch(text: String) {
+        finishEditing()
+        val next = position.nextMatch(text) ?: throw Item.Warning("No item's name contains \"${text.trim()}\".")
+        position.showFound(next)
+    }
+
+    /** Select exactly the items whose names contain [text], ignoring case. Throws Item.Warning if none does. */
+    @Throws(Item.Warning::class)
+    fun selectMatches(text: String) {
+        finishEditing()
+        val matches = search(text)
+        if (matches.isEmpty()) throw Item.Warning("No item's name contains \"${text.trim()}\".")
+        position.select(matches)
+    }
+
     /** Deselect everything. */
     fun clearSelection() {
         finishEditing()

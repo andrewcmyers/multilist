@@ -35,6 +35,10 @@ struct ListScreen: View {
                     // After going up, as in the Android app, the item just left is in view.
                     if store.rows.contains(where: { $0.id == left }) { scroller.scrollTo(left, anchor: .center) }
                 }
+                .onChange(of: store.rows.first(where: { $0.found })?.id) { _, found in
+                    // The item that a search found is in view.
+                    if let found { scroller.scrollTo(found, anchor: .center) }
+                }
                 .refreshable { await store.sync(manual: true) }
                 .simultaneousGesture(edgeSwipe)
                 .navigationBarTitleDisplayMode(.inline)
@@ -85,6 +89,7 @@ struct ListScreen: View {
                 .background(view.selected ? Color("Selected") : .clear, in: RoundedRectangle(cornerRadius: 4))
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
+            Button { Task { await store.search() } } label: { Label("Find items", systemImage: "magnifyingglass") }
             Button { store.toggleShowCompleted() } label: {
                 Label(view.showCompleted ? "Hide completed" : "Show completed",
                       systemImage: view.showCompleted ? "eye.slash" : "eye")
@@ -197,7 +202,7 @@ private struct RowView: View {
             .buttonStyle(.borderless)
             .accessibilityLabel("Open \(row.name)")
         }
-        .listRowBackground(row.selected ? Color("Selected") : nil)
+        .listRowBackground(row.selected ? Color("Selected") : row.found ? Color("Incomplete").opacity(0.25) : nil)
         .swipeActions(edge: .trailing) {
             if !row.folder { rowActions }
         }

@@ -150,7 +150,9 @@ public class MainActivity extends Activity {
 			/** Completed items, in the web app's muted gray for dark themes. */
 			completedColor = Color.argb(255, 156, 163, 175),
 			/** The boxes of late items, in the web app's red for dark themes. */
-			lateColor = Color.argb(255, 252, 129, 129);
+			lateColor = Color.argb(255, 252, 129, 129),
+			/** The item that a search found, in a dark shade of the color of things still to do. */
+			foundColor = Color.argb(255, 16, 72, 96);
 
 	int md5(byte[] b) {
 		MessageDigest md = null;
@@ -1504,7 +1506,7 @@ public class MainActivity extends Activity {
 		int i = 0;
 
 		for (Item k : pos.items()) {
-			if (!current.showComplete() && k.isComplete())
+			if (!current.showComplete() && k.isComplete() && k != pos.found())
 				continue;
 			ViewGroup h = new LinearLayout(this);
 			itemPanes.put(k, h);
@@ -1567,6 +1569,8 @@ public class MainActivity extends Activity {
 
 		if (pos.isCopying() && pos.copyBuffer().contains(k)) {
 			row.setBackgroundColor(selectedColor);
+		} else if (k == pos.found()) {
+			row.setBackgroundColor(foundColor);
 		}
 
 		if (edited) {
@@ -1896,6 +1900,7 @@ public class MainActivity extends Activity {
 
     @Override
 	public boolean onCreateOptionsMenu(Menu menu) {
+		menu.add("Find…").setIcon(android.R.drawable.ic_menu_search).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
 		menu.add("new");
 		menu.add("hide/show completed");
 		menu.add("sort by name").setCheckable(true);
@@ -1929,7 +1934,10 @@ public class MainActivity extends Activity {
 	@Override
 	public boolean onOptionsItemSelected(MenuItem item) {
 		String op = item.getTitle().toString();
-		if (op.equals("new")) {
+		if (op.equals("Find…")) {
+			search();
+			return true;
+		} else if (op.equals("new")) {
 			newKid(false);
 		} else if (op.equals("hide/show completed")) {
 			toggleShowCompleted();
@@ -2129,6 +2137,73 @@ public class MainActivity extends Activity {
 					pos = new Position(model);
 					setup();
 				}).show();
+	}
+
+	/** The text last searched for, offered again the next time. */
+	private String lastSearch = "";
+
+	/** Return a description of how many items on this device have names that contain text, and which of them is shown. */
+	private String searchSummary(String text) {
+		if (text.trim().isEmpty()) return "Type part of an item's name.";
+		int count = pos.search(text).size();
+		if (count == 0) return "No items match.";
+		int shown = pos.foundIndex(text) + 1;
+		if (count == 1) return shown > 0 ? "1 item matches. It is the one shown." : "1 item matches.";
+		return shown > 0 ? count + " items match. Showing " + shown + " of " + count + "; Go shows the next."
+				: count + " items match.";
+	}
+
+	/**
+	 * Ask for part of an item's name, showing how many items match as it is typed, and then show
+	 * the list of the next match, or select all the matches.
+	 */
+	private void search() {
+		finishEditing();
+		EditText text = sharingField("Name contains", InputType.TYPE_CLASS_TEXT);
+		text.setText(lastSearch);
+		text.setSelection(lastSearch.length());
+		AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Find items").setMessage(searchSummary(lastSearch))
+				.setView(text).setNegativeButton(android.R.string.cancel, null)
+				.setNeutralButton("Select", (shown, button) -> showMatches(text.getText().toString(), false))
+				.setPositiveButton("Go", (shown, button) -> showMatches(text.getText().toString(), true))
+				.create();
+		text.addTextChangedListener(new android.text.TextWatcher() {
+			@Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+			@Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+			@Override public void afterTextChanged(android.text.Editable s) {
+				dialog.setMessage(searchSummary(s.toString()));
+			}
+		});
+		text.setOnEditorActionListener((view, action, event) -> {
+			dialog.dismiss();
+			showMatches(text.getText().toString(), true);
+			return true;
+		});
+		dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+		dialog.show();
+	}
+
+	/**
+	 * Show the list of the next item whose name contains text, as Position.nextMatch chooses it,
+	 * if go, and otherwise select all such items.
+	 */
+	private void showMatches(String text, boolean go) {
+		lastSearch = text;
+		java.util.List<Item> matches = pos.search(text);
+		if (matches.isEmpty()) {
+			warn("No item's name contains \"" + text.trim() + "\".");
+			return;
+		}
+		if (go) {
+			Item next = pos.nextMatch(text);
+			pos.showFound(next);
+			setup();
+			scheduleAutomaticSync();
+			scrollTo(next);
+		} else {
+			pos.select(matches);
+			setup();
+		}
 	}
 
 	private void select_all() {

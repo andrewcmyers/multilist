@@ -49,16 +49,19 @@ final class Dialog: Identifiable {
     let list: [String]
     /// Text for the user to copy or pass on, such as a share link, shown with a share button.
     let shared: String?
+    /// If not nil, the message to show for the fields' values by name, which replaces [message] as they change.
+    let live: (([String: String]) -> String)?
     private var resume: ((Answer?) -> Void)?
 
     init(title: String, message: String, fields: [Field], choices: [Choice], list: [String], shared: String?,
-         resume: @escaping (Answer?) -> Void) {
+         live: (([String: String]) -> String)? = nil, resume: @escaping (Answer?) -> Void) {
         self.title = title
         self.message = message
         self.fields = fields
         self.choices = choices
         self.list = list
         self.shared = shared
+        self.live = live
         self.resume = resume
     }
 
@@ -197,12 +200,16 @@ final class Store {
 
     // MARK: Dialogs
 
-    /// Show a dialog, and return the chosen action's value with the fields' values, or nil if it was cancelled.
+    /**
+     * Show a dialog, and return the chosen action's value with the fields' values, or nil if it was
+     * cancelled. If [live] is not nil, the message is what it returns for the fields' values as they change.
+     */
     func ask(_ title: String, _ message: String, fields: [Field] = [], choices: [Choice], list: [String] = [],
-             shared: String? = nil) async -> Answer? {
+             shared: String? = nil, live: (([String: String]) -> String)? = nil) async -> Answer? {
         dialog?.answer(nil)
         return await withCheckedContinuation { continuation in
-            dialog = Dialog(title: title, message: message, fields: fields, choices: choices, list: list, shared: shared) {
+            dialog = Dialog(title: title, message: message, fields: fields, choices: choices, list: list, shared: shared,
+                            live: live) {
                 continuation.resume(returning: $0)
             }
         }
@@ -315,6 +322,37 @@ final class Store {
     func sortByDate() { act { self.app.sortByDate() } }
     func toggleShowCompleted() { act { self.app.toggleShowCompleted() } }
     func selectAll() { act { self.app.selectAll() } }
+
+    /// The text last searched for, offered again the next time.
+    private var lastSearch = ""
+
+    /// Describe how many items on this iPhone have names that contain [text], and which of them is shown.
+    private func searchSummary(_ text: String) -> String {
+        if text.trimmingCharacters(in: .whitespaces).isEmpty { return "Type part of an item's name." }
+        let count = Int(app.searchCount(text: text))
+        if count == 0 { return "No items match." }
+        let shown = Int(app.shownMatch(text: text))
+        if count == 1 { return shown > 0 ? "1 item matches. It is the one shown." : "1 item matches." }
+        return shown > 0 ? "\(count) items match. Showing \(shown) of \(count); Go shows the next." : "\(count) items match."
+    }
+
+    /**
+     * Ask for part of an item's name, showing how many items match as it is typed, and then show
+     * the list of the next match, or select all the matches.
+     */
+    func search() async {
+        guard let answer = await ask("Find items", searchSummary(lastSearch),
+            fields: [Field(name: "text", label: "Name contains", value: lastSearch)],
+            choices: [Choice(value: "select", label: "Select"), Choice(value: "go", label: "Go", primary: true)],
+            live: { [weak self] values in self?.searchSummary(values["text"] ?? "") ?? "" }) else { return }
+        lastSearch = answer.value("text")
+        let text = lastSearch
+        if answer.choice == "select" {
+            _ = await perform { _ in self.app.selectMatches(text: text) }
+        } else {
+            _ = await perform { _ in self.app.goToMatch(text: text) }
+        }
+    }
     func clearSelection() { act { self.app.clearSelection() } }
     func paste() { act { self.app.paste() } }
     func setSelectedCompleted(_ completed: Bool) { act { self.app.setSelectedCompleted(completed: completed) } }

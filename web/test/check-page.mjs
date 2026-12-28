@@ -407,6 +407,31 @@ try {
   assert.deepEqual((await a.rows()).map((row) => row.name), ['Shared', 'Groceries', 'Trip']);
   await a.screenshot(join(scratch, 'root.png'));
 
+  // Search counts the matches as they are typed, shows the first, and selects them all.
+  await a.click('#search');
+  await a.until('document.getElementById("dialog-title").textContent === "Find items"', 'the search dialog');
+  assert.equal(await a.dialogMessage(), "Type part of an item's name.");
+  await a.eval(`(() => {
+    const input = document.querySelector('#dialog-fields input[name="text"]');
+    input.value = "EGG";
+    input.dispatchEvent(new Event("input"));
+  })()`);
+  assert.equal(await a.dialogMessage(), '1 item matches.');
+  await a.answer('Go');
+  await a.until('document.getElementById("title").textContent.startsWith("Groceries")', 'going to the match');
+  assert.equal(await a.eval('document.querySelector("#rows .row.found .name")?.textContent'), 'Eggs');
+  await a.click('#up');
+  assert.equal(await a.eval('document.querySelectorAll("#rows .row.found").length'), 0);
+  await a.click('#search');
+  await a.until('document.getElementById("dialog-title").textContent === "Find items"', 'the search dialog again');
+  assert.equal(await a.dialogMessage(), '1 item matches.', 'The last search is offered again.');
+  await a.answer('Select', { text: 'zzz' });
+  await a.until('document.querySelector("#messages")?.textContent.includes("No item\'s name contains")', 'no matches');
+  await a.click('#search');
+  await a.answer('Select', { text: 'e' });
+  await a.until('/^Selected: \\d+ items$/.test(document.getElementById("selection-text").textContent)', 'selecting the matches');
+  await a.click('[data-command="clear-selection"]');
+
   // The browser reports the refusals of the short password, wrong code, wrong passwords, and reset above.
   const refused = /status of (40[013]|501) .*\/multilist\/account\/(signup|verify|signin|password|forgot)$/;
   // An iPhone cannot install the Android app, so the menu does not offer it there. This page

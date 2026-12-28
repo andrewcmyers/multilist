@@ -114,9 +114,13 @@ function notify(text: string): void { show(text, false); }
 interface Field { name: string; label: string; value?: string; type?: string; autocomplete?: string }
 interface Choice { value: string; label: string; primary?: boolean }
 
-/** Show a dialog, and return the chosen action's value with the fields' values, or null if it was cancelled. */
-function ask(title: string, message: string, fields: Field[], choices: Choice[], list: string[] = []):
-    Promise<{ choice: string; values: Record<string, string> } | null> {
+/**
+ * Show a dialog, and return the chosen action's value with the fields' values, or null if it was
+ * cancelled. If live is given, the message is what it returns for the fields' values whenever
+ * they change, and Enter in a field chooses the primary action.
+ */
+function ask(title: string, message: string, fields: Field[], choices: Choice[], list: string[] = [],
+    live?: (values: Record<string, string>) => string): Promise<{ choice: string; values: Record<string, string> } | null> {
   const dialog = element<HTMLDialogElement>('dialog');
   element('dialog-title').textContent = title;
   element('dialog-message').textContent = message;
@@ -143,6 +147,21 @@ function ask(title: string, message: string, fields: Field[], choices: Choice[],
     label.append(input);
     fieldArea.append(label);
     inputs.push(input);
+  }
+  if (live) {
+    const primary = choices.find((choice) => choice.primary);
+    for (const input of inputs) {
+      input.addEventListener('input', () => {
+        const values: Record<string, string> = {};
+        for (const each of inputs) values[each.name] = each.value;
+        element('dialog-message').textContent = live(values);
+      });
+      input.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' || event.isComposing || !primary) return;
+        event.preventDefault();
+        dialog.close(primary.value);
+      });
+    }
   }
   const actions = element('dialog-actions');
   actions.replaceChildren();
@@ -286,6 +305,35 @@ async function changePassword(origin: string): Promise<void> {
     }
     if (app.signedIn(origin) == null) return;
   }
+}
+
+// Search
+
+/** The text last searched for, offered again the next time. */
+let lastSearch = '';
+
+/** Describe how many items on this device have names that contain text, and which of them is shown. */
+function searchSummary(text: string): string {
+  if (text.trim() === '') return 'Type part of an item\'s name.';
+  const count = app.searchCount(text);
+  if (count === 0) return 'No items match.';
+  const shown = app.shownMatch(text);
+  if (count === 1) return shown > 0 ? '1 item matches. It is the one shown.' : '1 item matches.';
+  return shown > 0 ? `${count} items match. Showing ${shown} of ${count}; Go shows the next.` : `${count} items match.`;
+}
+
+/**
+ * Ask for part of an item's name, showing how many items match as it is typed, and then show the
+ * list of the next match, or select all the matches.
+ */
+async function search(): Promise<void> {
+  const answer = await ask('Find items', searchSummary(lastSearch), [
+    { name: 'text', label: 'Name contains', value: lastSearch, type: 'search' },
+  ], [{ value: 'select', label: 'Select' }, { value: 'go', label: 'Go', primary: true }], [],
+  (values) => searchSummary(values.text));
+  if (!answer) return;
+  lastSearch = answer.values.text;
+  await perform(() => (answer.choice === 'select' ? app.selectMatches(lastSearch) : app.goToMatch(lastSearch)));
 }
 
 /** Show a pairing code that signs another device in to the account signed in to on the server at origin. */
@@ -537,6 +585,7 @@ function drawRow(row: Row): HTMLLIElement {
   if (row.completed) item.classList.add('completed');
   if (row.selected) item.classList.add('selected');
   if (row.late) item.classList.add('overdue');
+  if (row.found) item.classList.add('found');
 
   if (row.folder) {
     // Shared, which lists the user's shared lists, has a folder in place of a check box.
@@ -620,6 +669,9 @@ function folderIcon(): SVGSVGElement {
   return icon;
 }
 
+/** The list and item of the found row last scrolled into view, so that it is scrolled to once. */
+let revealed: string | null = null;
+
 /** The ID of the item whose children were last drawn, or null before the first drawing. */
 let shownId: string | null = null;
 
@@ -673,6 +725,10 @@ function render(): void {
     const left = view.rows.findIndex((row) => row.id === previous);
     if (left >= 0) rows.children[left].scrollIntoView({ block: 'center' });
   }
+  const found = view.rows.findIndex((row) => row.found);
+  const foundKey = found < 0 ? null : `${view.id} ${view.rows[found].id}`;
+  if (foundKey !== null && foundKey !== revealed) rows.children[found].scrollIntoView({ block: 'center' });
+  revealed = foundKey;
   element('empty').hidden = view.rows.length > 0;
   element('empty').textContent = view.folder ? 'Lists you share, and shared items you add here, appear here on every device you sign in to.' : 'No items yet.';
   // Shared holds only shared items, which are added to it by sharing lists or by selecting items
@@ -850,6 +906,7 @@ function setMenuOpen(open: boolean): void {
 
 function start(): void {
   element('up').addEventListener('click', () => { void perform(() => app.up()); });
+  element('search').addEventListener('click', () => { void search(); });
   element('show-completed').addEventListener('click', () => { void perform(() => app.toggleShowCompleted()); });
   element('menu-button').addEventListener('click', () => setMenuOpen(element('menu').hidden));
   document.addEventListener('click', (event) => {

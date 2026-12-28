@@ -64,8 +64,8 @@ The server keeps its lists and its session in
 | `attach`        | Adds the shared list at a share link |
 | `sign_in`       | Signs in with a pairing code |
 
-Every tool syncs with the server first, and again after a change, so the
-assistant works with current lists and its changes reach your other devices.
+Every tool syncs with the server, so the assistant works with current lists and
+its changes reach your other devices.
 
 Publishing makes a list available to anyone with its link, so the server tells
 the assistant to publish only when you ask it to. Claude Code asks before using

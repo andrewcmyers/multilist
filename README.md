@@ -54,6 +54,16 @@ The app maintains a current selection. Items in the current selection are
 highlighted in yellow. Items in the current selection can be removed or added
 to the current list. The "clear" action makes the current selection empty.
 
+To find an item in a big or deeply nested set of lists, tap the magnifying
+glass and type part of its name; the dialog counts the items on the device
+whose names contain what you type, ignoring case. **Go** shows the list
+containing the first match, in the order the items would appear if every list
+were expanded, with the match highlighted. While a match is shown, searching
+again and pressing **Go** shows the next one, and after the last, the first
+again. **Select** makes all the matches
+the current selection, wherever they are, so that they can be added to a list,
+checked off, or removed together.
+
 ## Shared lists
 
 Anyone with a link to a shared list can read the list, check items off, and

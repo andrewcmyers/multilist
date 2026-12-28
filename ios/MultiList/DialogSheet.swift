@@ -12,8 +12,9 @@ struct DialogSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if !dialog.message.isEmpty {
-                    Section { Text(dialog.message).textSelection(.enabled) }
+                let message = dialog.live?(values) ?? dialog.message
+                if !message.isEmpty {
+                    Section { Text(message).textSelection(.enabled) }
                 }
                 if !dialog.list.isEmpty {
                     Section {

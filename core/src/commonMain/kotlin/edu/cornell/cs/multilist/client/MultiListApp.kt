@@ -71,6 +71,8 @@ class Row internal constructor(
     val folder: Boolean,
     /** Whether the item is incomplete and it or an incomplete descendant is past due, so its box is red. */
     val late: Boolean,
+    /** Whether a search found this item and showed its list, so it is highlighted and scrolled into view. */
+    val found: Boolean,
 )
 
 /** A due date of a descendant, shown under the current item's own. [late] means it is past or after the item's due date. */
@@ -300,13 +302,15 @@ class MultiListApp @Throws(IllegalArgumentException::class) constructor(
         val editing = workspace.editedItem()
         val now = MilliDate(currentTimeMillis())
         val dates = HashMap<Item, Position.DateAnalysis>()
+        val found = position.found()
         for (item in position.items()) {
-            if (!current.showComplete() && item.isComplete()) continue
+            if (!current.showComplete() && item.isComplete() && item !== found) continue
             val folder = workspace.isFolder(item)
             rows.add(
                 Row(
                     item.id().toString(), item.name(), item.isComplete(), item.hasIncompleteKids(), workspace.isSelected(item),
                     item === editing, item.removeWhenComplete(), folder, !folder && position.isLate(dates, item, now),
+                    item === found,
                 ),
             )
         }
@@ -395,6 +399,25 @@ class MultiListApp @Throws(IllegalArgumentException::class) constructor(
 
     /** Select or deselect the child [id]. */
     fun toggleSelected(id: String): Outcome = act { workspace.toggleSelected(child(id)) }
+
+    /** Return the number of items on this device whose names contain [text], ignoring case. */
+    fun searchCount(text: String): Int = workspace.search(text).size
+
+    /**
+     * Return which match for [text] is shown as the found item, counting from 1 in outline order,
+     * or 0 if none is.
+     */
+    fun shownMatch(text: String): Int = position.foundIndex(text) + 1
+
+    /**
+     * Show the list that contains the next item whose name contains [text], with that item found:
+     * the match after the one shown, or the first after the last, if one is shown, and otherwise
+     * the first, in outline order.
+     */
+    fun goToMatch(text: String): Outcome = act { workspace.goToMatch(text) }
+
+    /** Select exactly the items whose names contain [text], ignoring case. */
+    fun selectMatches(text: String): Outcome = act { workspace.selectMatches(text) }
 
     /** Select every child of the current item. */
     fun selectAll(): Outcome = act { workspace.selectAll() }

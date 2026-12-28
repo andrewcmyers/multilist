@@ -4,8 +4,9 @@ import kotlin.jvm.JvmField
 
 /**
  * The current view of a [Model]: the item being shown, the path to it from the root, the item
- * being edited, and the items selected for copying. Listeners are notified when the view's items
- * change. This state is not saved with the model.
+ * being edited, the items selected for copying, and the item that a search found, if it is
+ * shown. Listeners are notified when the view's items change. This state is not saved with the
+ * model.
  */
 class Position(private val model: Model) {
     /** The ancestors of [current], from the root down. */
@@ -16,6 +17,9 @@ class Position(private val model: Model) {
     /** The child of [current] being edited, if [editing]. */
     private var edit_item: Item? = null
     private val copy_buffer: MutableSet<Item> = HashSet()
+
+    /** The child of [current] that [showFound] showed, until the view moves. */
+    private var found: Item? = null
     private val listeners = ArrayList<() -> Unit>()
 
     init {
@@ -39,16 +43,19 @@ class Position(private val model: Model) {
     /** Show the parent of the current item, through which it was reached. Requires that the current item is not the root. */
     fun moveUp() {
         debugAssert { invariant() }
+        found = null
         current = path.removeAt(path.size - 1)
         debugAssert { invariant() }
     }
 
     /** Trim the current path at its first link that no longer exists. */
     private fun moveUpUntilOk() {
+        if (found?.let { current.hasKid(it) } == false) found = null
         for (i in path.indices) {
             val parent = path[i]
             val child = if (i + 1 < path.size) path[i + 1] else current
             if (!parent.hasKid(child)) {
+                found = null
                 current = parent
                 path.subList(i, path.size).clear()
                 return
@@ -68,6 +75,7 @@ class Position(private val model: Model) {
     fun moveDownTo(k: Item) {
         debugAssert { invariant() }
         debugAssert { current.hasKid(k) }
+        found = null
         path.add(current)
         current = k
         debugAssert { invariant() }
@@ -81,6 +89,7 @@ class Position(private val model: Model) {
 
     /** Show the location [indexes] from [location], stopping at the deepest valid item. Requires that no edit is active. */
     fun restoreLocation(indexes: IntArray) {
+        found = null
         path.clear()
         current = model.root
         for (index in indexes) {
@@ -91,6 +100,83 @@ class Position(private val model: Model) {
 
     /** Return the children of the current item in display order. */
     fun items(): Iterable<Item> = current.shownKids()
+
+    /**
+     * Return the items whose names contain [text], ignoring case, in outline order: the order in
+     * which they appear if every list is expanded, from the top, in display order. Each item
+     * appears once, however many lists it is in. The Shared item is not a match, though the items
+     * under it are searched. Blank text matches nothing.
+     */
+    fun search(text: String): List<Item> {
+        val wanted = text.trim().lowercase()
+        if (wanted.isEmpty()) return emptyList()
+        val matches = ArrayList<Item>()
+        val seen = HashSet<Item>()
+        val sharing = model.sharingIfPresent()
+        fun visit(parent: Item) {
+            for (child in parent.shownKids()) {
+                if (!seen.add(child)) continue
+                if (child.name().lowercase().contains(wanted) && sharing?.isFolder(child) != true) matches.add(child)
+                visit(child)
+            }
+        }
+        visit(model.root)
+        return matches
+    }
+
+    /**
+     * Show the list that contains [item], reached along its first path in outline order, with
+     * [item] as the found item until the view moves. Requires that [item] is reachable from the
+     * root, is not the root, and that no edit is active.
+     */
+    fun showFound(item: Item) {
+        val route = ArrayList<Item>()
+        val seen = HashSet<Item>()
+        fun search(parent: Item): Boolean {
+            route.add(parent)
+            for (child in parent.shownKids()) {
+                if (child === item) return true
+                if (seen.add(child) && search(child)) return true
+            }
+            route.removeAt(route.size - 1)
+            return false
+        }
+        check(search(model.root)) { "The item is not in the lists." }
+        path.clear()
+        path.addAll(route.subList(0, route.size - 1))
+        current = route[route.size - 1]
+        found = item
+        debugAssert { invariant() }
+        notifyChanged()
+    }
+
+    /** Return the child of the current item that a search found and showed, or null if the view has moved since. */
+    fun found(): Item? = found
+
+    /**
+     * Return the position of the found item among the matches for [text], as [search] orders
+     * them, counting from 0, or -1 if there is no found item or it does not match.
+     */
+    fun foundIndex(text: String): Int = found?.let { search(text).indexOf(it) } ?: -1
+
+    /**
+     * Return the match for [text] to show next: the one after the found item in outline order,
+     * or the first after the last, if the found item matches; and otherwise the first. Return
+     * null if nothing matches.
+     */
+    fun nextMatch(text: String): Item? {
+        val matches = search(text)
+        if (matches.isEmpty()) return null
+        val index = found?.let { matches.indexOf(it) } ?: -1
+        return matches[(index + 1) % matches.size]
+    }
+
+    /** Replace the items selected for copying with [items]. Requires that no edit is active. */
+    fun select(items: Collection<Item>) {
+        debugAssert { !isEditing() }
+        copy_buffer.clear()
+        copy_buffer.addAll(items)
+    }
 
     /** Return the subscription through which the user reached [item], or null if it is not shared. */
     fun sharingView(item: Item): Sharing.Subscription? {
