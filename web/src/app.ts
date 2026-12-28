@@ -116,8 +116,9 @@ interface Choice { value: string; label: string; primary?: boolean }
 
 /**
  * Show a dialog, and return the chosen action's value with the fields' values, or null if it was
- * cancelled. If live is given, the message is what it returns for the fields' values whenever
- * they change, and Enter in a field chooses the primary action.
+ * cancelled. Enter in a field moves to the next empty field after it, or, if there is none,
+ * chooses the primary action. If live is given, the message is what it returns for the fields'
+ * values whenever they change.
  */
 function ask(title: string, message: string, fields: Field[], choices: Choice[], list: string[] = [],
     live?: (values: Record<string, string>) => string): Promise<{ choice: string; values: Record<string, string> } | null> {
@@ -148,21 +149,23 @@ function ask(title: string, message: string, fields: Field[], choices: Choice[],
     fieldArea.append(label);
     inputs.push(input);
   }
-  if (live) {
-    const primary = choices.find((choice) => choice.primary);
-    for (const input of inputs) {
+  const primary = choices.find((choice) => choice.primary);
+  inputs.forEach((input, index) => {
+    input.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      const next = inputs.slice(index + 1).find((later) => later.value === '');
+      if (next) next.focus();
+      else if (primary) dialog.close(primary.value);
+    });
+    if (live) {
       input.addEventListener('input', () => {
         const values: Record<string, string> = {};
         for (const each of inputs) values[each.name] = each.value;
         element('dialog-message').textContent = live(values);
       });
-      input.addEventListener('keydown', (event) => {
-        if (event.key !== 'Enter' || event.isComposing || !primary) return;
-        event.preventDefault();
-        dialog.close(primary.value);
-      });
     }
-  }
+  });
   const actions = element('dialog-actions');
   actions.replaceChildren();
   for (const choice of [{ value: 'cancel', label: 'Cancel' }, ...choices]) {

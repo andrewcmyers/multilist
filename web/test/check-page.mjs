@@ -380,7 +380,17 @@ try {
   await c.command('account');
   await c.answer('Change password');
   await c.until('document.getElementById("dialog-title").textContent === "Change password"', 'the change password dialog');
-  await c.answer('Change password', { current: 'wrong password', password: 'a new and better password' });
+  // Enter in a field moves to the next empty one, and in the last chooses the dialog's main action.
+  const enter = (name) => c.eval(`(() => {
+    const input = document.querySelector('#dialog-fields input[name="${name}"]');
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  })()`);
+  await c.eval('document.querySelector(\'#dialog-fields input[name="current"]\').value = "wrong password"');
+  await enter('current');
+  assert.equal(await c.eval('document.activeElement.name'), 'password', 'Enter moved to the empty password field');
+  assert.ok(await c.eval('document.getElementById("dialog").open'), 'Enter with a field empty does not close the dialog');
+  await c.eval('document.querySelector(\'#dialog-fields input[name="password"]\').value = "a new and better password"');
+  await enter('password');
   await c.until('document.querySelector("#messages")?.textContent.includes("Your current password is not right.")', 'the wrong password warning');
   await c.answer('Change password', { current: 'correct horse battery', password: 'a new and better password' });
   await c.until('document.querySelector("#messages")?.textContent.includes("Your password is changed.")', 'changing the password');
