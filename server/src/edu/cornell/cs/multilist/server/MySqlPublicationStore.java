@@ -43,7 +43,7 @@ final class MySqlPublicationStore implements PublicationStore {
 	/** The most keys in one IN list. */
 	private static final int CHUNK = 500;
 	private static final String ITEM_COLUMNS =
-			"item_id, name, note, due_ms, one_shot, item_version, retired_by, retirement_target, owner_id, size_bytes, stamp";
+			"item_id, name, note, due_ms, one_shot, annotation, item_version, retired_by, retirement_target, owner_id, size_bytes, stamp";
 	private static final String LINK_COLUMNS = "link_id, parent_id, child_id, position_no, owner_id, stamp";
 	private static final String USER_COLUMNS = "user_id, email, password_hash, quota_bytes, admin, created_ms";
 	/** Sessions record a use only after this long, so that not every request writes. */
@@ -61,7 +61,7 @@ final class MySqlPublicationStore implements PublicationStore {
 		try (Connection connection = store.connector.connect()) {
 			for (String check : List.of("SELECT store_id, last_stamp FROM store_state LIMIT 0",
 					"SELECT stamp FROM store_stamps LIMIT 0", "SELECT owner_id, stamp FROM store_links LIMIT 0",
-					"SELECT owner_id, size_bytes FROM store_items LIMIT 0", "SELECT " + USER_COLUMNS + " FROM account_users LIMIT 0",
+					"SELECT owner_id, size_bytes, annotation FROM store_items LIMIT 0", "SELECT " + USER_COLUMNS + " FROM account_users LIMIT 0",
 					"SELECT email FROM account_signups LIMIT 0", "SELECT reason FROM store_receipts LIMIT 0", "SELECT token_hash FROM account_sessions LIMIT 0",
 					"SELECT code_hash FROM account_pairings LIMIT 0", "SELECT item_id FROM account_shared_lists LIMIT 0",
 					"SELECT email FROM account_resets LIMIT 0")) {
@@ -71,7 +71,8 @@ final class MySqlPublicationStore implements PublicationStore {
 			}
 		} catch (SQLException e) {
 			throw new SQLException("Could not open MySQL storage. Check the mysql settings, credentials, and that "
-					+ "server/mysql-schema.sql has been applied.", e.getSQLState(), e.getErrorCode(), e);
+					+ "server/mysql-schema.sql has been applied, with server/mysql-annotations-migration.sql for a database made "
+					+ "before annotations.", e.getSQLState(), e.getErrorCode(), e);
 		}
 		store.initialize();
 		return store;
@@ -444,7 +445,7 @@ final class MySqlPublicationStore implements PublicationStore {
 			Map<Id, ItemRow> found = new HashMap<>();
 			for (ItemRow row : select("SELECT " + ITEM_COLUMNS + " FROM store_items WHERE item_id IN ", "", ids, r ->
 					new ItemRow(id(r, 1), r.getString(2), r.getString(3), r.getObject(4, Long.class), r.getBoolean(5),
-							id(r, 6), id(r, 7), id(r, 8), id(r, 9), r.getInt(10), r.getLong(11)))) {
+							r.getBoolean(6), id(r, 7), id(r, 8), id(r, 9), id(r, 10), r.getInt(11), r.getLong(12)))) {
 				found.put(row.id(), row);
 			}
 			return found;
@@ -544,9 +545,9 @@ final class MySqlPublicationStore implements PublicationStore {
 			List<Object[]> newItems = new ArrayList<>(), changedItems = new ArrayList<>();
 			for (ItemRow row : changes.newItems) newItems.add(itemParameters(row));
 			for (ItemRow row : changes.changedItems) changedItems.add(itemParameters(row));
-			batch("INSERT INTO store_items (name, note, due_ms, one_shot, item_version, retired_by, retirement_target, "
-					+ "owner_id, size_bytes, stamp, item_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", newItems);
-			batch("UPDATE store_items SET name = ?, note = ?, due_ms = ?, one_shot = ?, item_version = ?, retired_by = ?, "
+			batch("INSERT INTO store_items (name, note, due_ms, one_shot, annotation, item_version, retired_by, retirement_target, "
+					+ "owner_id, size_bytes, stamp, item_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", newItems);
+			batch("UPDATE store_items SET name = ?, note = ?, due_ms = ?, one_shot = ?, annotation = ?, item_version = ?, retired_by = ?, "
 					+ "retirement_target = ?, owner_id = ?, size_bytes = ?, stamp = ? WHERE item_id = ?", changedItems);
 
 			List<Object[]> newEntries = new ArrayList<>(), changedEntries = new ArrayList<>();
@@ -596,7 +597,7 @@ final class MySqlPublicationStore implements PublicationStore {
 		}
 
 		private static Object[] itemParameters(ItemRow row) {
-			return new Object[] {row.name(), row.note(), row.due(), row.oneShot(), row.version(), row.retiredBy(),
+			return new Object[] {row.name(), row.note(), row.due(), row.oneShot(), row.annotation(), row.version(), row.retiredBy(),
 					row.retirementTarget(), row.owner(), row.size(), row.stamp(), row.id()};
 		}
 

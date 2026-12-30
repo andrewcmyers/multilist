@@ -3,6 +3,7 @@
 // Usage: node check-page.mjs SERVER_LIB_DIR [CHROME]
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -463,6 +464,26 @@ try {
     .find((r) => r.querySelector(".name").textContent === "Eggs")?.querySelector("input[type=checkbox]").checked`, 'checking off Eggs');
   await a.click('#show-subitems');
   assert.deepEqual(await outline(), ['Shared', 'Groceries', 'Trip']);
+
+  // An annotation, as an agent adds one through the protocol, is listed under the note, not as a row.
+  const session = JSON.parse(await a.eval('localStorage.getItem("multilist.session:" + location.origin)'));
+  const groceriesId = await a.eval(`Array.from(document.querySelectorAll("#rows .row"))
+    .find((r) => r.querySelector(".name").textContent === "Groceries").dataset.id`);
+  const annotated = await fetch(`${link}/sync`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.token}` },
+    body: JSON.stringify({ operations: [{
+      type: 'createItem', opId: randomUUID(), itemId: randomUUID(), parentId: groceriesId, linkId: randomUUID(),
+      initialValues: { name: 'owner: agent-1', note: 'Since noon.', due: null, oneShot: false, annotation: true },
+    }] }),
+  });
+  assert.equal(annotated.status, 200, await annotated.text());
+  await a.menu('sync');
+  await a.clickRow('Groceries', '.opens');
+  await a.until('document.querySelector("#annotations li button")?.textContent === "owner: agent-1"', 'the annotation');
+  assert.equal(await a.eval('document.querySelector("#annotations .annotation-note").textContent'), 'Since noon.');
+  assert.ok(!(await a.rows()).some((row) => row.name === 'owner: agent-1'), 'An annotation is not a row');
+  await a.click('#up');
 
   // The browser reports the refusals of the short password, wrong code, wrong passwords, and reset above.
   const refused = /status of (40[013]|501) .*\/multilist\/account\/(signup|verify|signin|password|forgot)$/;

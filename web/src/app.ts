@@ -744,6 +744,21 @@ function render(): void {
   if (document.activeElement !== due) due.value = view.due == null ? '' : localInput(view.due);
   due.dataset.shown = view.due == null ? '' : String(view.due);
   element<HTMLButtonElement>('clear-due').disabled = view.due == null;
+  const annotations = element('annotations');
+  annotations.hidden = view.annotations.length === 0;
+  annotations.replaceChildren(...view.annotations.map((annotation) => {
+    const item = document.createElement('li');
+    const name = button(annotation.name, () => { void perform(() => app.open(annotation.key)); });
+    name.title = 'Annotation: open it to see or change it';
+    item.append(name);
+    if (annotation.note !== '') {
+      const note = document.createElement('p');
+      note.className = 'annotation-note';
+      note.textContent = annotation.note;
+      item.append(note);
+    }
+    return item;
+  }));
   const dueNotes = element('due-notes');
   dueNotes.replaceChildren();
   for (const dueNote of [view.firstDue, view.lastDue]) {

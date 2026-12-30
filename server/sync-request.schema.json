@@ -59,7 +59,12 @@
         "name": { "type": "string" },
         "note": { "type": "string" },
         "due": { "$ref": "#/$defs/due" },
-        "oneShot": { "type": "boolean" }
+        "oneShot": { "type": "boolean" },
+        "annotation": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether the new item is an annotation, which has no completion of its own and does not count toward its parents' completion."
+        }
       }
     },
     "createItem": {

@@ -55,6 +55,11 @@
           "default": false,
           "description": "Immutable flag identifying a one-shot item."
         },
+        "annotation": {
+          "type": "boolean",
+          "default": false,
+          "description": "Immutable flag identifying an annotation, which has no completion of its own and does not count toward its parents' completion."
+        },
         "completed": {
           "type": "boolean",
           "description": "True when the item has at least one active completion ID."

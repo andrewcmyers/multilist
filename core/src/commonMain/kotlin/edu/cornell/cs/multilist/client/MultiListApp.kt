@@ -84,6 +84,13 @@ class Row internal constructor(
     val repeated: Boolean,
 )
 
+/**
+ * An annotation of the current item, shown under its note: [key] names it for actions, as a
+ * row's key does, and [note] is its note.
+ */
+@JsExport
+class Annotation internal constructor(val key: String, val name: String, val note: String)
+
 /** A due date of a descendant, shown under the current item's own. [late] means it is past or after the item's due date. */
 @JsExport
 class DueNote internal constructor(val label: String, val name: String, val date: String, val late: Boolean)
@@ -119,8 +126,10 @@ class View internal constructor(
     val dueText: String?,
     val firstDue: DueNote?,
     val lastDue: DueNote?,
-    /** The visible children in display order. */
+    /** The visible children in display order, leaving out annotations. */
     val rows: Array<Row>,
+    /** The current item's annotations, in display order. */
+    val annotations: Array<Annotation>,
     /** A description of the selection, such as "2 items", or null if nothing is selected. */
     val selection: String?,
 )
@@ -356,6 +365,7 @@ class MultiListApp @Throws(IllegalArgumentException::class) constructor(
             current.note(),
             !folder && (current.isRoot() || !current.isComplete() || shared),
             due?.getTimeMillis()?.toDouble(), due?.toString(), firstDue, lastDue, rows.toTypedArray(),
+            position.annotations().map { Annotation(it.id().toString(), it.name(), it.note()) }.toTypedArray(),
             if (workspace.selectionSize() == 0) null else position.copybufferDesc(),
         )
     }
@@ -407,6 +417,9 @@ class MultiListApp @Throws(IllegalArgumentException::class) constructor(
      * [name] is required. Elsewhere, a null [name] leaves the new child being edited in place.
      */
     fun newItem(oneShot: Boolean, name: String?): Outcome = act { workspace.newItem(oneShot, name) }
+
+    /** Add an annotation named [name], which must not be blank, to the current item. */
+    fun newAnnotation(name: String): Outcome = act { workspace.newAnnotation(name) }
 
     /** Start editing the name of the private item of the row with [key] in place, showing its list first if it is indented. */
     fun startEditing(key: String): Outcome = act { workspace.startEditingAt(route(key)) }

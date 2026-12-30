@@ -98,6 +98,8 @@ final class Store {
     /// What to show for the current item.
     private(set) var view: CoreView
     private(set) var rows: [CoreRow] = []
+    /// The current item's annotations, shown under its note.
+    private(set) var annotations: [CoreAnnotation] = []
     /// The shared edits that the server rejected.
     private(set) var drafts: [String] = []
     /// The server this iPhone shares lists with, if any.
@@ -165,6 +167,7 @@ final class Store {
     func render() {
         view = app.view()
         rows = elements(view.rows)
+        annotations = elements(view.annotations)
         drafts = elements(app.drafts()).map { $0 as String }
         server = app.server()
     }
@@ -310,6 +313,7 @@ final class Store {
     }
 
     func open(_ row: CoreRow) { act { self.app.open(key: row.key) } }
+    func open(_ annotation: CoreAnnotation) { act { self.app.open(key: annotation.key) } }
     func up() { act { self.app.up() } }
     func tap(_ row: CoreRow) { act { self.app.tap(key: row.key) } }
     func toggleSelected(_ row: CoreRow) { act { self.app.toggleSelected(key: row.key) } }

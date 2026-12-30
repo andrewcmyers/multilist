@@ -1,6 +1,7 @@
 package edu.cornell.cs.multilist.model
 
 import kotlin.jvm.JvmField
+import kotlin.jvm.JvmOverloads
 
 /**
  * The current view of a [Model]: the item being shown, the path to it from the root, the item
@@ -102,11 +103,15 @@ class Position(private val model: Model) {
     /** Return the children of the current item in display order. */
     fun items(): Iterable<Item> = current.shownKids()
 
+    /** Return the annotations of the current item, in display order. */
+    fun annotations(): List<Item> = current.shownKids().filter { it.isAnnotation() }
+
     /**
      * Return the items whose names contain [text], ignoring case, in outline order: the order in
      * which they appear if every list is expanded, from the top, in display order. Each item
      * appears once, however many lists it is in. The Shared item is not a match, though the items
-     * under it are searched. Blank text matches nothing.
+     * under it are searched; annotations, and what is under them, are not searched. Blank text
+     * matches nothing.
      */
     fun search(text: String): List<Item> {
         val wanted = text.trim().lowercase()
@@ -116,7 +121,7 @@ class Position(private val model: Model) {
         val sharing = model.sharingIfPresent()
         fun visit(parent: Item) {
             for (child in parent.shownKids()) {
-                if (!seen.add(child)) continue
+                if (child.isAnnotation() || !seen.add(child)) continue
                 if (child.name().lowercase().contains(wanted) && sharing?.isFolder(child) != true) matches.add(child)
                 visit(child)
             }
@@ -136,6 +141,7 @@ class Position(private val model: Model) {
         fun search(parent: Item): Boolean {
             route.add(parent)
             for (child in parent.shownKids()) {
+                if (child.isAnnotation()) continue
                 if (child === item) return true
                 if (seen.add(child) && search(child)) return true
             }
@@ -190,9 +196,12 @@ class Position(private val model: Model) {
         return if (root != null && root.reaches(item)) root else sharing.subscription(item)
     }
 
-    /** Add a new unnamed child to the current item and return it. */
-    fun createKid(): Item {
-        val result = Item("", current)
+    /** Add a new unnamed child, an annotation if [annotation], to the current item and return it. */
+    @JvmOverloads
+    fun createKid(annotation: Boolean = false): Item {
+        val result = Item()
+        result.setName("")
+        result.setAnnotation(annotation)
         current.addKid(result)
         notifyChanged()
         return result
@@ -259,8 +268,8 @@ class Position(private val model: Model) {
      * Return the rows to show for the current item: its children in display order, and, if it
      * shows subitems, each child's descendants after it, in display order, to any depth. An item
      * reached a second time gets a row, marked repeated, but its children are not shown again.
-     * Completed items are left out, with what is under them, if the current item hides them,
-     * except for the found item.
+     * Annotations are left out, and so are completed items, with what is under them, if the
+     * current item hides them, except for the found item.
      */
     fun outline(): List<OutlineRow> {
         val rows = ArrayList<OutlineRow>()
@@ -268,7 +277,7 @@ class Position(private val model: Model) {
         val hideCompleted = !current.showComplete()
         fun visit(parent: Item, route: List<Item>) {
             for (child in parent.shownKids()) {
-                if (hideCompleted && child.isComplete() && child !== found) continue
+                if (child.isAnnotation() || (hideCompleted && child.isComplete() && child !== found)) continue
                 val childRoute = route + listOf(child)
                 val repeated = !shown.add(child)
                 rows.add(OutlineRow(child, parent, childRoute, repeated))
@@ -478,7 +487,7 @@ class Position(private val model: Model) {
 
     /** Reopen the current item, and so its ancestors, if it is complete and one of [added], its new children, is not entirely complete. */
     private fun reopenFor(added: List<Item>) {
-        if (!current.isComplete() || added.all { it.isComplete() && !it.hasIncompleteKids() }) return
+        if (!current.isComplete() || added.all { it.isAnnotation() || (it.isComplete() && !it.hasIncompleteKids()) }) return
         setCompleted(current, false, MilliDate(currentTimeMillis()))
     }
 

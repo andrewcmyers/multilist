@@ -23,6 +23,8 @@ class SyncEdit private constructor(
     @JvmField val beforeDue: Long?,
     @JvmField val afterDue: Long?,
     @JvmField val oneShot: Boolean,
+    /** For CREATE, whether the new item is an annotation. */
+    @JvmField val annotation: Boolean = false,
 ) : Sharing.Action {
     /** The kinds of edit. */
     enum class Kind { CREATE, ADD, REMOVE, CONTENT, DUE }
@@ -31,6 +33,18 @@ class SyncEdit private constructor(
 
     /** Return the ID that must be reachable through the publication to apply this edit. */
     fun target(): Id = parentId ?: itemId!!
+
+    /**
+     * Return whether applying this edit to [graph], as it is before the edit, can change the
+     * completion of its parent: whether it creates, adds, or removes a child that is not an
+     * annotation.
+     */
+    fun affectsCompletion(graph: Snapshot): Boolean = when (kind) {
+        Kind.CREATE -> !annotation
+        Kind.ADD -> graph.items[itemId!!]?.isAnnotation() != true
+        Kind.REMOVE -> graph.items[parentId!!]?.let { childWithLink(it, linkId!!) }?.isAnnotation() != true
+        Kind.CONTENT, Kind.DUE -> false
+    }
 
     /** Return the live target within this publication, or null if the root does not reach it. */
     fun visibleTarget(graph: Snapshot): Item? {
@@ -124,6 +138,7 @@ class SyncEdit private constructor(
                 created.setNote(note!!)
                 created.setDueDate(afterDue?.let { MilliDate(it) })
                 created.setRemoveOnFulfill(oneShot)
+                if (draft == null) created.setAnnotation(annotation)
                 created.applySharedCompleted(false)
                 graph.items[itemId] = created
                 graph.versions[itemId] = itemId
@@ -144,12 +159,13 @@ class SyncEdit private constructor(
     }
 
     companion object {
-        /** Create an item and its first attachment through one action. */
+        /** Create an item, an annotation if [annotation], and its first attachment through one action. */
         @JvmStatic
+        @JvmOverloads
         fun create(
             opId: Id, itemId: Id, parentId: Id, linkId: Id,
-            name: String, note: String, due: Long?, oneShot: Boolean,
-        ): SyncEdit = SyncEdit(Kind.CREATE, opId, itemId, parentId, linkId, null, null, null, name, note, null, due, oneShot)
+            name: String, note: String, due: Long?, oneShot: Boolean, annotation: Boolean = false,
+        ): SyncEdit = SyncEdit(Kind.CREATE, opId, itemId, parentId, linkId, null, null, null, name, note, null, due, oneShot, annotation)
 
         /** Attach a stored item with a fresh link ID. */
         @JvmStatic

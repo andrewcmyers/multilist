@@ -16,7 +16,7 @@ final class StoreRows {
 	 * The owner is the ID of the user who created the item, whose space it uses, or null if no user
 	 * did; size is the space a live item uses, from {@link #itemBytes}.
 	 */
-	record ItemRow(Id id, String name, String note, Long due, boolean oneShot, Id version,
+	record ItemRow(Id id, String name, String note, Long due, boolean oneShot, boolean annotation, Id version,
 			Id retiredBy, Id retirementTarget, Id owner, int size, long stamp) {
 		boolean retired() { return retiredBy != null; }
 
@@ -29,11 +29,11 @@ final class StoreRows {
 		}
 
 		ItemRow withSize(int value) {
-			return new ItemRow(id, name, note, due, oneShot, version, retiredBy, retirementTarget, owner, value, stamp);
+			return new ItemRow(id, name, note, due, oneShot, annotation, version, retiredBy, retirementTarget, owner, value, stamp);
 		}
 
 		ItemRow withStamp(long value) {
-			return new ItemRow(id, name, note, due, oneShot, version, retiredBy, retirementTarget, owner, size, value);
+			return new ItemRow(id, name, note, due, oneShot, annotation, version, retiredBy, retirementTarget, owner, size, value);
 		}
 	}
 

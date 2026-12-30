@@ -280,7 +280,7 @@ extension RowView {
     }
 }
 
-/// The current item's note and due date, and when its descendants are due.
+/// The current item's note, its annotations, and due date, and when its descendants are due.
 private struct DetailsSection: View {
     @Environment(Store.self) private var store
     @FocusState private var noteFocused: Bool
@@ -292,6 +292,18 @@ private struct DetailsSection: View {
                 .lineLimit(1...6)
                 .focused($noteFocused)
                 .onChange(of: noteFocused) { _, now in if !now { store.commitEdits() } }
+            // Annotations, information about the item that is not checked off, open to show more.
+            ForEach(store.annotations, id: \.key) { annotation in
+                Button { store.open(annotation) } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(annotation.name)
+                        if !annotation.note.isEmpty { Text(annotation.note).font(.footnote) }
+                    }
+                    .foregroundStyle(Color("Annotation"))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Annotation: \(annotation.name)")
+            }
             if view.showDue {
                 if let due = date(view.due) {
                     HStack {

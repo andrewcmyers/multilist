@@ -26,12 +26,18 @@ function stateDirectory(args: string[]): string {
 
 const INSTRUCTIONS = `MultiList keeps checklists. Each list is an item whose entries are its child items, nested to any depth. \
 An item can be in several lists at once: it is then one item, so checking it off in one checks it off in all. An item with \
-children is complete exactly when all of them are, so check off the items without children and their lists follow. A \
+children is complete exactly when all of them that are not annotations are, so check off the items without children and \
+their lists follow. A \
 one-shot item is removed from its lists once it is completed; other items stay, checked off, to be reused.
 
 These tools work as one more device signed in to the user's MultiList account. They reach the lists under Shared, which \
 holds the account's shared lists, and lists created here. Lists kept private on the user's phone or browser cannot be \
 reached; the user can share them to make them reachable.
+
+Items can carry annotations: items that hold information about their parent, such as who is working on it, \
+in their names and notes. Annotations are not checked off and do not count toward their parent's completion, so \
+agents can use them to coordinate. A rename succeeds only if no one changed the name since this server last synced, \
+so a name can serve as a lock: for example, an annotation named "owner: none" that an agent renames to claim the item.
 
 Use show to see lists and their IDs, and find to search; the other tools name items by ID. import_list creates private \
 lists from the MultiList file format. Call publish only when the user asks to share or publish a particular list.`;

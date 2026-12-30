@@ -8,6 +8,7 @@
   --surface: #f3f4f6;
   /* What is left to do: unchecked boxes, and the arrows of items with something incomplete under them. */
   --incomplete: #0090c0;
+  --annotation: #7c3aed;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   font-size: 16px;
 }
@@ -21,6 +22,7 @@
     --late: #fc8181;
     --surface: #1f2937;
     --incomplete: #20c8ff;
+    --annotation: #b794f4;
   }
 }
 
@@ -169,6 +171,20 @@ main { padding: 0.5rem 0.75rem 2rem; }
 .due { display: flex; gap: 0.5rem; align-items: end; margin-top: 0.5rem; }
 .due input { display: block; font: inherit; }
 #due-notes { margin: 0.25rem 0; font-size: 0.875rem; color: var(--muted); }
+
+/* Annotations: information about the item, which is not checked off, under its note. */
+#annotations { list-style: none; margin: 0.5rem 0 0; padding: 0; }
+#annotations li { margin: 0.25rem 0; }
+#annotations button {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--annotation);
+  text-align: left;
+  cursor: pointer;
+}
+#annotations .annotation-note { margin: 0; color: var(--annotation); opacity: 0.8; font-size: 0.875rem; white-space: pre-wrap; }
 #due-notes .late, .late { color: var(--late); }
 
 #rows { list-style: none; margin: 0; padding: 0; }

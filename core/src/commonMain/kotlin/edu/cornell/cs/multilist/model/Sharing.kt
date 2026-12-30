@@ -334,7 +334,7 @@ class Sharing {
         for (item in items.values) {
             val copy = Item.sharedItem(item.id())
             copyFields(item, copy)
-            copy.setRemoveOnFulfill(item.removeWhenComplete())
+            copy.copyKind(item)
             detached[copy.id()] = copy
             val known = if (item.id() in referenced) subscription(item)!!.versions[item.id()] else null
             versions[copy.id()] = known ?: copy.id()
@@ -370,7 +370,7 @@ class Sharing {
         if (snapshot.items.isEmpty()) throw Item.Warning("This shared item was removed.")
         for (item in snapshot.items.values) {
             val mine = local.items[item.id()] ?: continue
-            if (mine.removeWhenComplete() != item.removeWhenComplete()) throw Item.Warning("An item type changed on the server.")
+            if (!mine.sameKind(item)) throw Item.Warning("An item type changed on the server.")
         }
         val subscription = Subscription(url, local.items)
         subscriptions[url] = subscription
@@ -427,7 +427,7 @@ class Sharing {
         var overlaps = false
         for (incoming in snapshot.items.values) {
             val existingItem = knownItem(incoming.id()) ?: local[incoming.id()] ?: continue
-            if (existingItem.removeWhenComplete() != incoming.removeWhenComplete()) {
+            if (!existingItem.sameKind(incoming)) {
                 throw Item.Warning("An item type changed on the server.")
             }
             overlaps = true
@@ -437,7 +437,7 @@ class Sharing {
             for (incoming in snapshot.items.values) {
                 if (items[incoming.id()] === incoming) {
                     val local = Item.sharedItem(incoming.id())
-                    local.setRemoveOnFulfill(incoming.removeWhenComplete())
+                    local.copyKind(incoming)
                     items[incoming.id()] = local
                 }
             }
@@ -615,7 +615,7 @@ class Sharing {
      * nothing, if the subscription cannot reach the item or the action does not apply.
      */
     fun checkOff(subscription: Subscription?, item: Item, completed: Boolean): Boolean {
-        if (subscription == null || !isSubscribed(subscription) || !subscription.reaches(item)) return false
+        if (subscription == null || !isSubscribed(subscription) || !subscription.reaches(item) || item.isAnnotation()) return false
         val alreadyComplete = item.isComplete()
         if (completed == alreadyComplete && (!completed || !item.removeWhenComplete())) return false
         if (if (completed) item.hasIncompleteKids() else item.removeWhenComplete()) return false
@@ -701,7 +701,7 @@ class Sharing {
         val links = LinkedHashMap<Id, List<List<Id>>>()
         for (item in snapshot.items.values) {
             val local = knownItem(item.id())
-            if (local != null && item.removeWhenComplete() != local.removeWhenComplete()) {
+            if (local != null && !item.sameKind(local)) {
                 throw Item.Warning("An item type changed on the server. Pending edits are saved.")
             }
             val ordered = orderedChildren(item)
@@ -724,7 +724,7 @@ class Sharing {
                 var local = knownItem(item.id())
                 if (local == null) {
                     local = Item.sharedItem(item.id())
-                    local.setRemoveOnFulfill(item.removeWhenComplete())
+                    local.copyKind(item)
                 } else {
                     for (child in orderedChildren(local)) local.detachKid(child)
                 }
@@ -849,8 +849,9 @@ class Sharing {
         val versions = LinkedHashMap(subscription.versions)
         versions.remove(edit.target())
         val view = Snapshot(subscription.rootId(), subscription.items, versions)
+        val affectsCompletion = edit.affectsCompletion(view)
         if (edit.apply(view, retiredLinks, draft) != "accepted") return false
-        if (edit.parentId != null && edit.opId == versions[edit.parentId]) {
+        if (affectsCompletion && edit.parentId != null && edit.opId == versions[edit.parentId]) {
             previewParent(subscription.items[edit.parentId]!!, edit.opId)
         }
         return true
@@ -939,7 +940,7 @@ class Sharing {
             if (draft.items.keys != stored.items.keys) return false
             return draft.items.values.all { item ->
                 val copy = stored.items[item.id()]!!
-                copy.removeWhenComplete() == item.removeWhenComplete() && sameChildLinks(copy, item)
+                copy.sameKind(item) && sameChildLinks(copy, item)
             }
         }
 

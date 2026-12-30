@@ -97,6 +97,7 @@ object WireJson {
         put("note", item.note())
         put("due", item.dueDate()?.getTimeMillis())
         put("oneShot", item.removeWhenComplete())
+        if (item.isAnnotation()) put("annotation", true)
         put("completed", item.isComplete())
         version?.let { put("version", it) }
         put("completionIds", strings(item.completionIds(version)))
@@ -228,6 +229,7 @@ object WireJson {
             item.setNote(row.str("note"))
             item.setDueDate(if (row.isNull("due")) null else MilliDate(row.long("due")))
             if (row.containsKey("oneShot")) item.setRemoveOnFulfill(row.bool("oneShot"))
+            item.setAnnotation(row.optBool("annotation"))
             val version = id(row.str("version"))
             val completed = row.bool("completed")
             val completions: List<Id> = when {
@@ -342,6 +344,7 @@ object WireJson {
                         put("note", edit.note)
                         put("due", edit.afterDue)
                         put("oneShot", edit.oneShot)
+                        if (edit.annotation) put("annotation", true)
                     },
                 )
             }
@@ -381,10 +384,11 @@ object WireJson {
             "createItem" -> {
                 arity(json, 6)
                 val values = json.obj("initialValues")
-                arity(values, 4)
+                val annotation = values.optBool("annotation")
+                arity(values, if (values.containsKey("annotation")) 5 else 4)
                 SyncEdit.create(
                     op, id(json.str("itemId")), id(json.str("parentId")), id(json.str("linkId")),
-                    values.str("name"), values.str("note"), due(values, "due"), values.bool("oneShot"),
+                    values.str("name"), values.str("note"), due(values, "due"), values.bool("oneShot"), annotation,
                 )
             }
             "addLink" -> {

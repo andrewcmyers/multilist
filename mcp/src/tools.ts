@@ -72,8 +72,9 @@ function outline(lists: Lists, graph: Graph, start: string, depth: number, hideC
   const now = Date.now();
   const describe = (id: string, indent: string, levels: number): void => {
     const item = graph.items.get(id)!;
-    if (hideCompleted && item.completed && id !== start) return;
+    if (hideCompleted && item.completed && !item.annotation && id !== start) return;
     const facts: string[] = [`id ${id}`];
+    if (item.annotation) facts.push('annotation');
     if (id === graph.folder) facts.push('the Shared list: lists here appear on every device signed in to the account');
     if (item.oneShot) facts.push('one-shot');
     if (item.due != null) facts.push(`due ${formatTime(item.due)}${!item.completed && item.due < now ? ', late' : ''}`);
@@ -82,7 +83,7 @@ function outline(lists: Lists, graph: Graph, start: string, depth: number, hideC
     const repeated = item.children.length > 0 && expanded.has(id);
     if (repeated) facts.push('also shown above');
     else if (item.children.length > 0 && levels === 0) facts.push(`${item.children.length} items under it, not shown`);
-    const box = id === graph.folder ? '[Shared]' : item.completed ? '[x]' : '[ ]';
+    const box = id === graph.folder ? '[Shared]' : item.annotation ? '-' : item.completed ? '[x]' : '[ ]';
     lines.push(`${indent}${box} ${item.name} (${facts.join('; ')})`);
     if (item.note !== '') for (const line of item.note.split('\n')) lines.push(`${indent}    | ${line}`);
     if (repeated || levels === 0) return;
@@ -196,7 +197,8 @@ export function tools(lists: Lists): Tool[] {
           && (item.name.toLowerCase().includes(text) || item.note.toLowerCase().includes(text)));
         if (matches.length === 0) return 'No items match.';
         const found = matches.slice(0, FIND_LIMIT)
-          .map((item) => `${item.completed ? '[x]' : '[ ]'} ${pathName(lists, graph, item.id)} (id ${item.id})`);
+          .map((item) => `${item.annotation ? '-' : item.completed ? '[x]' : '[ ]'} ${pathName(lists, graph, item.id)} `
+            + `(id ${item.id}${item.annotation ? '; annotation' : ''})`);
         if (matches.length > FIND_LIMIT) found.push(`... and ${matches.length - FIND_LIMIT} more. Search for more specific text.`);
         return found.join('\n');
       }),
@@ -205,7 +207,9 @@ export function tools(lists: Lists): Tool[] {
       name: 'add_items',
       title: 'Add items',
       description: 'Add new items under a list, in order, after its existing items. In a shared list, each item needs '
-        + 'a name and the server must accept it.',
+        + 'a name and the server must accept it. An annotation is an item that carries information about its parent, '
+        + 'such as who is working on it, in its name and note: it is not checked off and does not count toward its '
+        + 'parent\'s completion.',
       inputSchema: schema({
         parent: { ...ID, description: 'The list to add to. Leave out for the top level.' },
         items: {
@@ -214,6 +218,7 @@ export function tools(lists: Lists): Tool[] {
           items: schema({
             name: { type: 'string' },
             one_shot: { type: 'boolean', description: 'Remove the item from its lists once it is completed, like an errand. Default false.' },
+            annotation: { type: 'boolean', description: 'Make the item an annotation of the list. Default false.' },
             note: { type: 'string', description: 'A longer note, shown when the item is open.' },
             due: DUE,
           }, ['name']),
@@ -230,7 +235,8 @@ export function tools(lists: Lists): Tool[] {
           const item = entry as Record<string, unknown>;
           const name = string(item, 'name');
           const dueDate = due(item, 'due');
-          const id = lists.addItem(parent, name, boolean(item, 'one_shot', false), optionalString(item, 'note') ?? null, dueDate ?? null);
+          const id = lists.addItem(parent, name, boolean(item, 'one_shot', false), boolean(item, 'annotation', false),
+            optionalString(item, 'note') ?? null, dueDate ?? null);
           added.push(`Added ${name} (id ${id}).`);
         }
         return added.join('\n');
@@ -239,7 +245,10 @@ export function tools(lists: Lists): Tool[] {
     {
       name: 'update_item',
       title: 'Change an item',
-      description: 'Rename an item, or change its note or due date. Fields left out stay as they are.',
+      description: 'Rename an item, or change its note or due date. Fields left out stay as they are. A rename is a '
+        + 'compare-and-set: it succeeds only if no one else changed the name since this server last synced, and '
+        + 'otherwise reports the name now, so a name can serve as a lock, such as an annotation named "owner: none" that '
+        + 'agents rename to claim. Concurrent changes to different parts of a note are merged.',
       inputSchema: schema({
         id: ID,
         name: { type: 'string' },
@@ -247,9 +256,18 @@ export function tools(lists: Lists): Tool[] {
         due: DUE,
       }, ['id']),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-      run: (args) => synced(true, () => {
+      run: (args) => synced(true, async () => {
         const id = string(args, 'id');
-        lists.edit(id, optionalString(args, 'name') ?? null, optionalString(args, 'note') ?? null, due(args, 'due'));
+        const name = optionalString(args, 'name');
+        lists.edit(id, name ?? null, optionalString(args, 'note') ?? null, due(args, 'due'));
+        if (name === undefined) return 'Changed.';
+        // Learn now whether the server accepted the rename, which it refuses if the name changed meanwhile.
+        await lists.sync();
+        const now = lists.graph().items.get(id)?.name;
+        if (now !== name.trim()) {
+          lists.clearRejected();
+          throw new Error(`The rename was refused: someone else changed the name first. It is now "${now ?? '(removed)'}".`);
+        }
         return 'Changed.';
       }),
     },

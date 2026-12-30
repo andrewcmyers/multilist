@@ -293,6 +293,22 @@ try {
   assert.deepEqual(phone.names(), ['Groceries', 'Trip']);
   phone.top();
 
+  // An annotation carries information about an item, such as who has claimed it, without affecting its completion.
+  text = await client.call('add_items', { parent: bread, items: [{ name: 'owner: none', annotation: true, note: 'Rename to claim.' }] });
+  const owner = idOf(text, 'owner: none');
+  text = await client.call('show', { id: bread });
+  assert.match(text, new RegExp(`- owner: none \\(id ${owner}; annotation; shared\\)`));
+  attempt = await client.attempt('set_completed', { ids: [owner], completed: true });
+  assert.ok(attempt.isError && /annotation/.test(attempt.text), attempt.text);
+  assert.match(await client.call('update_item', { id: owner, name: 'owner: agent-1' }), /Changed/);
+  await phone.sync();
+  phone.open('Shared');
+  phone.open('Groceries');
+  phone.open('Sourdough');
+  assert.deepEqual(phone.app.view().annotations.map((a) => a.name), ['owner: agent-1']);
+  assert.deepEqual(phone.names(), [], 'An annotation is not a row.');
+  phone.top();
+
   // Moving and removing items in shared lists.
   const packing = idOf(await client.call('show', { id: trip }), 'Packing');
   await client.call('move_items', { ids: [bread], to: packing });

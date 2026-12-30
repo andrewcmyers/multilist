@@ -450,7 +450,8 @@ final class LocalPublicationStore implements PublicationStore {
 		for (Object value : stored.getJSONArray("items")) {
 			JSONObject row = (JSONObject) value;
 			putItem(new ItemRow(id(row, "id"), optString(row, "name"), optString(row, "note"),
-					row.has("due") ? row.getLong("due") : null, row.getBoolean("oneShot"), optId(row, "version"),
+					row.has("due") ? row.getLong("due") : null, row.getBoolean("oneShot"), row.optBoolean("annotation"),
+					optId(row, "version"),
 					optId(row, "retiredBy"), optId(row, "retirementTarget"), optId(row, "owner"),
 					row.optInt("size"), row.getLong("stamp")));
 		}
@@ -527,7 +528,8 @@ final class LocalPublicationStore implements PublicationStore {
 		JSONArray itemRows = new JSONArray();
 		for (ItemRow row : items.values()) {
 			itemRows.put(new JSONObject().put("id", text(row.id())).put("name", row.name()).put("note", row.note())
-					.put("due", row.due()).put("oneShot", row.oneShot()).put("version", text(row.version()))
+					.put("due", row.due()).put("oneShot", row.oneShot()).put("annotation", row.annotation())
+					.put("version", text(row.version()))
 					.put("retiredBy", text(row.retiredBy())).put("retirementTarget", text(row.retirementTarget()))
 					.put("owner", text(row.owner())).put("size", row.size()).put("stamp", row.stamp()));
 		}

@@ -389,9 +389,9 @@ class Workspace(model: Model, private val sessions: SessionStore) {
         return false
     }
 
-    /** Set whether [item] is complete: locally, or through the shared action queue if it is shared. */
+    /** Set whether [item] is complete: locally, or through the shared action queue if it is shared. Shared and annotations have no completion. */
     fun setCompleted(item: Item, completed: Boolean) {
-        if (isFolder(item)) return
+        if (isFolder(item) || item.isAnnotation()) return
         if (isShared(item)) sharing().checkOff(position.sharingView(item), item, completed)
         else position.setCompleted(item, completed, MilliDate(currentTimeMillis()))
     }
@@ -421,6 +421,27 @@ class Workspace(model: Model, private val sessions: SessionStore) {
         if (oneShot) item.setRemoveOnFulfill(true)
         position.setCompleted(item, false, MilliDate(currentTimeMillis()))
         if (name == null) position.startEditing(item) else position.setName(item, name)
+    }
+
+    /**
+     * Add an annotation named [name], which must not be blank, to the current item: through the
+     * shared queue, with a signed-in user, if the current item is shared.
+     */
+    @Throws(Item.Warning::class)
+    fun newAnnotation(name: String) {
+        finishEditing()
+        val parent = position.current()
+        if (isFolder(parent)) throw Item.Warning(FOLDER_ONLY_SHARED)
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) throw Item.Warning("Enter a name for the annotation.")
+        if (isShared(parent)) {
+            requireSession()
+            sharing().queueEdit(
+                view(parent), SyncEdit.create(randomId(), randomId(), parent.id(), randomId(), trimmed, "", null, false, true),
+            )
+            return
+        }
+        position.setName(position.createKid(true), trimmed)
     }
 
     /** Start editing the name of [item], a private child of the current item, in place. */
@@ -489,10 +510,10 @@ class Workspace(model: Model, private val sessions: SessionStore) {
         if (!position.copyBuffer().remove(item)) position.extendCopy(item)
     }
 
-    /** Select every child of the current item. */
+    /** Select every child of the current item that is not an annotation. */
     fun selectAll() {
         finishEditing()
-        for (item in position.current()) position.extendCopy(item)
+        for (item in position.current()) if (!item.isAnnotation()) position.extendCopy(item)
     }
 
     /** Return the items whose names contain [text], ignoring case, in outline order, as Position.search finds them. */

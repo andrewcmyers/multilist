@@ -38,6 +38,14 @@ and grocery lists. One-shot items are created with the "+1" button; the "+∞"
 button creates permanent items.  When all of the children of an item are
 complete, the item itself automatically completes as well.
 
+A third kind of item, an annotation, holds information about the item it is
+under, such as who is working on it, in its name and note. Annotations are
+listed under the item's note, in violet, rather than as rows; tap one to open
+it. They are not checked off and do not count toward the completion of the item
+they are under. AI assistants can add them through the MCP server, for example
+to coordinate several agents working through a list (see
+[mcp/README.md](mcp/README.md)).
+
 Unlike in most checklist applications, an item can exist in multiple
 lists. However, an item cannot be an ancestor of itself: there cannot
 be any cycles. For example, if you have an item that can be bought in

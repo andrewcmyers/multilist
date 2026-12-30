@@ -83,6 +83,7 @@ receive a default value.
 | `note`          | string          | `""`       | A longer note, shown when the item is open. Line breaks are kept.
 | `due`           | number or null  | `null`     | The due date and time, in milliseconds since 1970-01-01T00:00:00Z, or `null` for none. See [Due dates](#due-dates).
 | `oneShot`       | boolean         | `false`    | Whether the item is removed from its lists once it is completed, like an errand, vs. permanent, like an item on a packing list that is reused later.
+| `annotation`    | boolean         | `false`    | Whether the item is an annotation: information about its parents, such as who is working on them, in its name and note. An annotation is not checked off and does not count toward its parents' completion.
 | `completed`     | boolean         | see below  | Whether the item is checked off.
 | `showCompleted` | boolean         | `true`     | Whether the item, when open, shows its completed children.
 | `sort`          | string          | none       | How the item, when open, sorts its children: `"name"` or `"date"` (by due date). Without it, they are shown in the order of `children`.

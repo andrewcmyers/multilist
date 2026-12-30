@@ -12,6 +12,7 @@ typealias CoreStarted = MultiListCore.Started
 typealias CoreAccountStart = MultiListCore.AccountStart
 typealias CoreAccountResult = MultiListCore.AccountResult
 typealias CoreDueNote = MultiListCore.DueNote
+typealias CoreAnnotation = MultiListCore.Annotation
 
 /// Return the elements of a Kotlin array.
 func elements<T>(_ array: KotlinArray<T>) -> [T] {

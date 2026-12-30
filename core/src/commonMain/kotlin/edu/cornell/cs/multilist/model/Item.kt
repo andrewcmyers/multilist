@@ -53,6 +53,13 @@ class Item : Iterable<Item>, JavaSerializable {
     @JvmField
     var removeOnFulfill = false
 
+    /**
+     * Whether the item is an annotation: information attached to its parents, which has no
+     * completion of its own and does not count toward theirs. Set when the item is made.
+     */
+    @kotlin.jvm.Transient
+    private var annotation = false
+
     @kotlin.jvm.Transient
     private var unfulfilledKids = false
 
@@ -220,6 +227,7 @@ class Item : Iterable<Item>, JavaSerializable {
         copy.sortOrder = sortOrder
         copy.showSubitems = showSubitems
         copy.removeOnFulfill = removeOnFulfill
+        copy.annotation = annotation
         copies[this] = copy
         ancestors.add(this)
         for (kid in kid_ordering) {
@@ -406,6 +414,27 @@ class Item : Iterable<Item>, JavaSerializable {
         removeOnFulfill = b
     }
 
+    /** Return whether the item is an annotation, which has no completion and does not count toward its parents'. */
+    fun isAnnotation(): Boolean = annotation
+
+    /** Set whether the item is an annotation. Requires that it has no parents yet. */
+    fun setAnnotation(b: Boolean) {
+        debugAssert { parents.isEmpty() }
+        annotation = b
+    }
+
+    /** Return whether this item and [other] are of the same kind: both one-shot or not, and both annotations or not. */
+    fun sameKind(other: Item): Boolean = removeOnFulfill == other.removeOnFulfill && annotation == other.annotation
+
+    /** Make this item, which must have no parents yet, of the same kind as [other]. */
+    fun copyKind(other: Item) {
+        removeOnFulfill = other.removeOnFulfill
+        setAnnotation(other.annotation)
+    }
+
+    /** Return whether some child is not an annotation, so that the children decide this item's completion. */
+    fun hasTasks(): Boolean = kids.any { !it.annotation }
+
     /** Set whether this item is complete, as [setCompleted] with [mayRemove] does, removing every completed one-shot. */
     fun setCompleted(f: Boolean, now: ItemDate): Boolean = setCompleted(f, now) { true }
 
@@ -415,10 +444,10 @@ class Item : Iterable<Item>, JavaSerializable {
      * children. Completing an item that is removed when complete, this one or an ancestor, removes
      * it from all its parents if [mayRemove] returns true for it; its children go with it unless
      * they have other parents. Return whether any items were removed as a result. A root item
-     * cannot be completed.
+     * and an annotation cannot be completed.
      */
     fun setCompleted(f: Boolean, now: ItemDate, mayRemove: (Item) -> Boolean): Boolean {
-        if (isRoot()) return false
+        if (isRoot() || annotation) return false
         if (fulfilled == f) return false
         var ret = false
         val due = due_date
@@ -443,7 +472,7 @@ class Item : Iterable<Item>, JavaSerializable {
             p.unfulfilledKids_computed = false
             if (remove) ret = ret or p.detachKid(this)
             for (k in p) {
-                if (!k.fulfilled) {
+                if (!k.fulfilled && !k.annotation) {
                     ret = ret or p.setCompleted(false, now, mayRemove)
                     continue@outer
                 }
@@ -511,15 +540,15 @@ class Item : Iterable<Item>, JavaSerializable {
     /** Return whether this item is complete. */
     fun isComplete(): Boolean = fulfilled
 
-    /** Return whether every immediate child is complete. */
-    fun childrenComplete(): Boolean = kids.all { it.fulfilled }
+    /** Return whether every immediate child that is not an annotation is complete. */
+    fun childrenComplete(): Boolean = kids.all { it.annotation || it.fulfilled }
 
-    /** Return whether any descendant is incomplete. */
+    /** Return whether any descendant is incomplete, not counting annotations and what is under them. */
     fun hasIncompleteKids(): Boolean {
         if (unfulfilledKids_computed) return unfulfilledKids
         unfulfilledKids_computed = true
         unfulfilledKids = false
-        unfulfilledKids = kids.any { !it.fulfilled || it.hasIncompleteKids() }
+        unfulfilledKids = kids.any { !it.annotation && (!it.fulfilled || it.hasIncompleteKids()) }
         return unfulfilledKids
     }
 

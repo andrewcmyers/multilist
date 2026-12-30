@@ -154,7 +154,9 @@ public class MainActivity extends Activity {
 			/** The boxes of late items, in the web app's red for dark themes. */
 			lateColor = Color.argb(255, 252, 129, 129),
 			/** The item that a search found, in a dark shade of the color of things still to do. */
-			foundColor = Color.argb(255, 16, 72, 96);
+			foundColor = Color.argb(255, 16, 72, 96),
+			/** Annotations, in the web app's violet for dark themes. */
+			annotationColor = Color.argb(255, 183, 148, 244);
 
 	int md5(byte[] b) {
 		MessageDigest md = null;
@@ -1296,7 +1298,8 @@ public class MainActivity extends Activity {
 		if (pos.current().isRoot() || !pos.current().isComplete() || shared(pos.current()))
 			box.addView(setup_due_date());
 		box.addView(setup_notes());
-		
+		for (Item annotation : pos.annotations()) box.addView(annotationView(annotation));
+
 		setup_bottom_line();
 
 		/* bring up soft keyboard -- why doesn't this work? */
@@ -2348,8 +2351,30 @@ public class MainActivity extends Activity {
 	private void select_all() {
 		finishEditing();
 		for (Item k : pos.current())
-			pos.extendCopy(k);
+			if (!k.isAnnotation()) pos.extendCopy(k);
 		setup();
+	}
+
+	/**
+	 * Return a view of annotation, an annotation of the current item, for under its note: its name,
+	 * and its note if it has one, in the color of annotations. Tapping it opens the annotation.
+	 */
+	private View annotationView(Item annotation) {
+		TextView view = new TextView(this);
+		SpannableStringBuilder text = new SpannableStringBuilder(annotation.name());
+		if (!annotation.note().isEmpty()) {
+			int start = text.length();
+			text.append('\n').append(annotation.note());
+			text.setSpan(new RelativeSizeSpan(0.85f), start, text.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+		}
+		view.setText(text);
+		view.setTextColor(annotationColor);
+		view.setTextSize(16);
+		int padding = Math.round(8 * getResources().getDisplayMetrics().density);
+		view.setPadding(padding, padding / 2, padding, padding / 2);
+		view.setContentDescription("Annotation: " + annotation.name());
+		view.setOnClickListener(v -> navigateAlong(Collections.singletonList(annotation)));
+		return view;
 	}
 
 	private void sort_by_date() {

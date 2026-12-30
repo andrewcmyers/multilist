@@ -668,7 +668,11 @@ public final class SharingServer {
 		for (Item item : added.values()) graph.create(item, item.id());
 		graph.loadReachable(root);
 		checkChecklist(graph.scope(id));
-		for (Id[] adoption : adopted) refreshAfterLinkEdit(graph, new JSONArray(), graph.items.get(adoption[0]), adoption[1]);
+		for (Id[] adoption : adopted) {
+			if (!added.get(adoption[2]).isAnnotation()) {
+				refreshAfterLinkEdit(graph, new JSONArray(), graph.items.get(adoption[0]), adoption[1]);
+			}
+		}
 		graph.save();
 		int total = reachable.size();
 		report[0] = "Shared " + id + " " + quoted(root.name()) + " with " + total
@@ -928,9 +932,11 @@ public final class SharingServer {
 
 		Id version = graph.versions.get(target.id());
 		Set<Id> before = new HashSet<>(graph.items.keySet());
+		boolean affectsCompletion = action.affectsCompletion(scope);
 		String status = action.apply(scope, graph.retiredLinks);
 		for (Id id : graph.items.keySet()) if (!before.contains(id)) graph.create(graph.items.get(id), graph.versions.get(id));
-		if (!status.equals("accepted") || version.equals(graph.versions.get(target.id())) || action.parentId == null) {
+		if (!status.equals("accepted") || version.equals(graph.versions.get(target.id())) || action.parentId == null
+				|| !affectsCompletion) {
 			return new Outcome(status);
 		}
 		JSONArray effects = new JSONArray();
@@ -977,7 +983,7 @@ public final class SharingServer {
 			}
 			return new Outcome("removed");
 		}
-		if (!visibleItems(scope).contains(item)) return new Outcome("conflict");
+		if (!visibleItems(scope).contains(item) || item.isAnnotation()) return new Outcome("conflict");
 		Set<Id> active = activeIds(graph, item);
 		if (action.completed) {
 			if (active.contains(action.opId) || graph.cleared(item.id()).contains(action.opId)) {

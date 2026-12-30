@@ -131,6 +131,7 @@ object StorageJson {
         put("note", item.note())
         put("due", item.dueDate()?.getTimeMillis())
         put("oneShot", item.removeWhenComplete())
+        if (item.isAnnotation()) put("annotation", true)
         put("completed", item.isComplete())
         put("showCompleted", item.showComplete())
         item.sortOrder()?.let { put("sort", if (it == SortOrder.ALPHABETIC) "name" else "date") }
@@ -143,9 +144,9 @@ object StorageJson {
      * Read the item records and install their links, validating the graph first, converting the
      * item and link IDs of the document with [ids]. Return the items by ID. An item record may
      * leave out its ID, which is then its name, and its note (empty), due date (none), oneShot
-     * (false), showCompleted (true), children (none), and completed: then an item is complete if it
-     * has children and all of them are, as when written by another program. A link may leave out
-     * its ID, and then gets a new one.
+     * (false), annotation (false), showCompleted (true), children (none), and completed: then an
+     * item is complete if it has children that are not annotations and all of those are, as when
+     * written by another program. A link may leave out its ID, and then gets a new one.
      */
     private fun decodeItems(json: JsonObject, ids: FileIds): Map<Id, Item> {
         val root = ids.of(json.str("root"))
@@ -163,6 +164,7 @@ object StorageJson {
             item.setNote(if (row.containsKey("note")) row.str("note") else "")
             item.setDueDate(if (row.isNull("due")) null else MilliDate(row.long("due")))
             item.setRemoveOnFulfill(row.optBool("oneShot"))
+            item.setAnnotation(row.optBool("annotation"))
             item.setShowComplete(!row.containsKey("showCompleted") || row.bool("showCompleted"))
             item.showSubitems = row.optBool("showSubitems")
             if (row.containsKey("sort")) {
@@ -203,14 +205,14 @@ object StorageJson {
 
     /**
      * Set the completion of [item], one of [unstated], whose records did not say whether they are
-     * complete: complete if it has children and all are complete, deriving theirs first if they are
-     * also unstated. [decided] holds the unstated items already set, and gains [item]. The graph
+     * complete: complete if it has children that are not annotations and all of those are complete,
+     * deriving theirs first if they are also unstated. [decided] holds the unstated items already set, and gains [item]. The graph
      * must be acyclic.
      */
     private fun deriveCompletion(item: Item, unstated: Set<Item>, decided: MutableSet<Item>) {
         if (!decided.add(item)) return
         for (child in item.orderedKids()) if (child in unstated) deriveCompletion(child, unstated, decided)
-        item.restoreCompletion(item.numKids() > 0 && item.childrenComplete(), null)
+        item.restoreCompletion(item.hasTasks() && item.childrenComplete(), null)
     }
 
     private fun sharing(sharing: Sharing): JsonObject = buildJsonObject {

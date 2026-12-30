@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS store_items (
     note MEDIUMTEXT CHARACTER SET utf8mb4,
     due_ms BIGINT,
     one_shot BOOLEAN NOT NULL,
+    annotation BOOLEAN NOT NULL DEFAULT FALSE,
     item_version BINARY(16),
     retired_by BINARY(16),
     retirement_target BINARY(16),

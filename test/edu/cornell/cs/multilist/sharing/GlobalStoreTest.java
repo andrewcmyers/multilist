@@ -5,6 +5,7 @@ import edu.cornell.cs.multilist.model.Id;
 import edu.cornell.cs.multilist.model.Item;
 import edu.cornell.cs.multilist.model.Sharing.Checkoff;
 import edu.cornell.cs.multilist.model.Sharing.Snapshot;
+import edu.cornell.cs.multilist.model.SyncEdit;
 import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -21,6 +22,7 @@ final class GlobalStoreTest {
 		publishAroundASharedChecklist(origin, key);
 		completeThroughAnotherLink(origin, key);
 		reopenThroughAnotherLink(origin, key);
+		annotateSharedItems(origin, key);
 		retireAOneShotWithAChildElsewhere(origin, key);
 		linkNewItemsUnderStoredOnes(origin, key);
 		shareTheLargestList(origin, key);
@@ -136,6 +138,64 @@ final class GlobalStoreTest {
 		Snapshot fromGear = SharingClient.fetch(gearPublication.link);
 		assert !fromGear.items.get(packs.id()).isComplete() && !fromGear.items.get(gear.id()).isComplete();
 		assert !SharingClient.fetch(tripPublication.link).items.get(trip.id()).isComplete() : "Trip stays complete.";
+	}
+
+	/**
+	 * Annotations on the server leave their parents' completion as it was, cannot be checked off,
+	 * and serve as locks: of two renames from the same name, only the first is accepted.
+	 */
+	private static void annotateSharedItems(String origin, String key) throws Exception {
+		Workspace author = Workspace.Companion.load(null, new TestSessions(key, origin));
+		author.newItem(false, "Tasks");
+		Item tasks = child(author, "Tasks");
+		author.open(tasks);
+		author.newItem(false, "Write report");
+		author.newItem(false, "Send invoice");
+		Item report = child(author, "Write report"), invoice = child(author, "Send invoice");
+		author.tap(invoice);
+		Workspace.Publish publication = author.publish(origin);
+		finish(publication);
+		String link = publication.link;
+
+		Id owner = Id.random(), status = Id.random();
+		assert outcome(SharingClient.sync(link, List.of(SyncEdit.create(Id.random(), owner, report.id(), Id.random(),
+				"owner: none", "", null, false, true)), key)).equals("accepted");
+		assert outcome(SharingClient.sync(link, List.of(SyncEdit.create(Id.random(), status, invoice.id(), Id.random(),
+				"status: sent", "", null, false, true)), key)).equals("accepted");
+		Snapshot stored = SharingClient.fetch(link);
+		assert stored.items.get(owner).isAnnotation() && stored.items.get(status).isAnnotation();
+		assert !stored.items.get(report.id()).isComplete() : "An annotation does not complete an open item.";
+		assert stored.items.get(invoice.id()).isComplete() : "An annotation does not reopen a completed item.";
+		assert outcome(SharingClient.sync(link, List.of(Checkoff.complete(Id.random(), owner)), key)).equals("conflict");
+
+		// Two agents claim the report at once: the first rename wins, and the second conflicts.
+		assert outcome(SharingClient.sync(link, List.of(SyncEdit.content(Id.random(), owner, "name", "owner: none",
+				"owner: agent-1")), key)).equals("accepted");
+		assert outcome(SharingClient.sync(link, List.of(SyncEdit.content(Id.random(), owner, "name", "owner: none",
+				"owner: agent-2")), key)).equals("conflict");
+		assert SharingClient.fetch(link).items.get(owner).name().equals("owner: agent-1");
+
+		// The report is checked off directly, its annotation notwithstanding.
+		assert outcome(SharingClient.sync(link, List.of(Checkoff.complete(Id.random(), report.id())), key)).equals("accepted");
+		stored = SharingClient.fetch(link);
+		assert stored.items.get(report.id()).isComplete() && stored.items.get(tasks.id()).isComplete();
+
+		// Removing an annotation leaves its parent as it was, and the author's device sees the annotations.
+		Id ownerLink = stored.items.get(report.id()).linkId(stored.items.get(owner));
+		assert outcome(SharingClient.sync(link, List.of(SyncEdit.remove(Id.random(), report.id(), ownerLink)), key))
+				.equals("accepted");
+		stored = SharingClient.fetch(link);
+		assert !stored.items.containsKey(owner) || !stored.items.get(report.id()).hasKid(stored.items.get(owner));
+		assert stored.items.get(report.id()).isComplete();
+		sync(author);
+		Item synced = find(invoice, "status: sent");
+		assert synced.isAnnotation() && invoice.isComplete() && !invoice.hasIncompleteKids();
+		System.out.println("Annotations left completion alone and served as locks.");
+	}
+
+	/** Return the status of the first outcome in the reply to a sync. */
+	private static String outcome(JSONObject reply) {
+		return reply.getJSONArray("outcomes").getJSONObject(0).getString("status");
 	}
 
 	/** A completed one-shot retires when its child stays reachable through another link, and is announced to the links that saw it. */

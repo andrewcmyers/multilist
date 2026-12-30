@@ -53,8 +53,8 @@ The server keeps its lists and its session in
 |-----------------|--------------|
 | `show`          | Shows a list and the items under it as an outline, with IDs, completion, due dates, notes, and sharing |
 | `find`          | Finds items by text in their names or notes |
-| `add_items`     | Adds items to a list |
-| `update_item`   | Renames an item or changes its note or due date |
+| `add_items`     | Adds items, or annotations, to a list |
+| `update_item`   | Renames an item or changes its note or due date; a rename reports whether it won a race |
 | `set_completed` | Checks off or reopens items |
 | `remove_items`  | Removes items from a list |
 | `link_items`    | Puts existing items in another list as well |
@@ -63,6 +63,14 @@ The server keeps its lists and its session in
 | `publish`       | Shares a list under its own link |
 | `attach`        | Adds the shared list at a share link |
 | `sign_in`       | Signs in with a pairing code |
+
+Annotations let agents coordinate on a shared list. An annotation is an item
+that holds information about its parent, such as who is working on it, and is
+not checked off. Renaming is a compare-and-set: a rename succeeds only if no one
+changed the name since the server last synced, so a name can serve as a lock.
+For example, agents can claim an item by renaming its annotation from
+`owner: none` to their own name; only one of them succeeds, and the others are
+told who has it.
 
 Every tool syncs with the server, so the assistant works with current lists and
 its changes reach your other devices.

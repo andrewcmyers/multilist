@@ -17,6 +17,8 @@ export interface ItemRecord {
   /** The due date in milliseconds since the Unix epoch, or null. */
   due: number | null;
   oneShot: boolean;
+  /** Whether the item is an annotation, which has no completion and does not count toward its parents'. */
+  annotation: boolean;
   completed: boolean;
   /** The IDs of the children, in the order they were added. */
   children: string[];
@@ -188,7 +190,7 @@ export class Lists {
   graph(): Graph {
     const state = JSON.parse(this.app.save()) as {
       root: string;
-      items: { id: string; name: string; note?: string; due?: number | null; oneShot?: boolean; completed?: boolean;
+      items: { id: string; name: string; note?: string; due?: number | null; oneShot?: boolean; annotation?: boolean; completed?: boolean;
         children?: { itemId: string }[] }[];
       sharing?: { shared?: { item: string }; subscriptions: { url: string; items: string[] }[] };
     };
@@ -196,6 +198,7 @@ export class Lists {
     for (const item of state.items) {
       items.set(item.id, {
         id: item.id, name: item.name, note: item.note ?? '', due: item.due ?? null, oneShot: item.oneShot ?? false,
+        annotation: item.annotation ?? false,
         completed: item.completed ?? false, children: (item.children ?? []).map((link) => link.itemId),
       });
     }
@@ -296,14 +299,15 @@ export class Lists {
   }
 
   /**
-   * Add an item named name under parent, removed when complete if oneShot, with note and due
-   * date due, in milliseconds, if not null. Return its ID.
+   * Add an item named name under parent: an annotation if annotation, and otherwise an item
+   * removed when complete if oneShot. Give it note and due date due, in milliseconds, if not null.
+   * Return its ID.
    */
-  addItem(parent: string, name: string, oneShot: boolean, note: string | null, due: number | null): string {
+  addItem(parent: string, name: string, oneShot: boolean, annotation: boolean, note: string | null, due: number | null): string {
     return this.change(() => {
       this.goTo(parent);
       const before = this.graph().items.get(parent)!.children;
-      check(this.app.newItem(oneShot, name));
+      check(annotation ? this.app.newAnnotation(name) : this.app.newItem(oneShot, name));
       const [id] = this.added(parent, before);
       if (id === undefined) throw new Error(`${name} was not added.`);
       if (note != null || due != null) this.edit(id, null, note, due === null ? undefined : due);
@@ -339,6 +343,7 @@ export class Lists {
       const graph = this.graph();
       const item = graph.items.get(id);
       if (!item || !graph.parents.has(id)) throw new Error(`There is no item with ID ${id}.`);
+      if (item.annotation) throw new Error(`${item.name} is an annotation, which is not checked off.`);
       if (item.completed === completed && !(completed && item.oneShot)) return;
       if (completed) {
         const open = this.incomplete(graph, id);
@@ -361,6 +366,7 @@ export class Lists {
         if (seen.has(child)) continue;
         seen.add(child);
         const record = graph.items.get(child)!;
+        if (record.annotation) continue;
         if (!record.completed) names.push(record.name);
         visit(child);
       }
@@ -416,6 +422,11 @@ export class Lists {
       result.file!.add();
       return this.added(parent, before);
     });
+  }
+
+  /** Forget the edits that the server rejected, which are kept for review. */
+  clearRejected(): void {
+    this.change(() => this.app.clearDrafts());
   }
 
   /** Publish the item id under its own share link, and return the link. */

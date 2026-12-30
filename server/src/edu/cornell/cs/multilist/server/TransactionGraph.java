@@ -124,6 +124,7 @@ final class TransactionGraph {
 			item.setNote(row.note());
 			item.setDueDate(row.due() == null ? null : new MilliDate(row.due()));
 			item.setRemoveOnFulfill(row.oneShot());
+			item.setAnnotation(row.annotation());
 			Set<Id> active = new TreeSet<>(), clearedIds = new TreeSet<>();
 			for (Map.Entry<Id, Boolean> completion : completions.get(id).entrySet()) {
 				(completion.getValue() ? clearedIds : active).add(completion.getKey());
@@ -340,7 +341,7 @@ final class TransactionGraph {
 		items.remove(id);
 		versions.remove(id);
 		ItemRow row = read.get(id);
-		retiring.put(id, new ItemRow(id, null, null, null, true, null, opId, actionItem,
+		retiring.put(id, new ItemRow(id, null, null, null, true, false, null, opId, actionItem,
 				row == null ? owner : row.owner(), 0, 0));
 		retiringRoots.put(id, roots);
 	}
@@ -381,7 +382,7 @@ final class TransactionGraph {
 			Id id = item.id();
 			ItemRow before = read.get(id);
 			ItemRow row = new ItemRow(id, item.name(), item.note(), SyncEdit.dueOf(item), item.removeWhenComplete(),
-					versions.get(id), null, null, before == null ? owner : before.owner(),
+					item.isAnnotation(), versions.get(id), null, null, before == null ? owner : before.owner(),
 					StoreRows.itemBytes(item.name(), item.note()), stamp);
 			boolean linksChanged = diffLinks(id, item, stamp, changes, newLinkStamps);
 			boolean completionsChanged = diffCompletions(id, completionsOf(item), changes);
