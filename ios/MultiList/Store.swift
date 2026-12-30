@@ -315,7 +315,7 @@ final class Store {
     func open(_ row: CoreRow) { act { self.app.open(key: row.key) } }
     func open(_ annotation: CoreAnnotation) { act { self.app.open(key: annotation.key) } }
     func up() { act { self.app.up() } }
-    func tap(_ row: CoreRow) { act { self.app.tap(key: row.key) } }
+    func tap(_ row: CoreRow) { act { self.app.tap(key: row.tapKey) } }
     func toggleSelected(_ row: CoreRow) { act { self.app.toggleSelected(key: row.key) } }
     func remove(_ row: CoreRow) { Task { await perform { self.app.remove(key: row.key, confirmed: $0) } } }
     func setDue(_ due: Date?) {

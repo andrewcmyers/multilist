@@ -1675,8 +1675,8 @@ public class MainActivity extends Activity {
 			}
 		}
 		// A ticked box means the item is complete, as in the web app.
-		cb.setChecked(k.isComplete());
-		showCompletion(cb, k);
+		cb.setChecked(r.last().isComplete());
+		showCompletion(cb, k, rowName(r));
 
 		ViewGroup buttons = new LinearLayout(this);
 
@@ -1801,24 +1801,26 @@ public class MainActivity extends Activity {
 
 	private void addHandlers(final CheckBox cb, Button down, final Position.OutlineRow r) {
 		final Item k = r.item;
+		// The check box acts on the row's last item, which decides the row's completion.
+		final Item last = r.last();
 
 		cb.setOnClickListener(new OnClickListener() {
 			@Override
 			public void onClick(View v) {
 				// Shared has no completion: tapping it opens it.
-				if (k.hasIncompleteKids() || isFolder(k)) {
-					navigateAlong(r.route);
+				if (last.hasIncompleteKids() || isFolder(k)) {
+					navigateAlong(r.lastRoute());
 					return;
 				}
 				Item viewedItem = pos.current();
-				boolean completed = (shared(k) && k.removeWhenComplete() && k.isComplete()) || cb.isChecked();
-				boolean removed = setItemCompleted(k, completed);
+				boolean completed = (shared(last) && last.removeWhenComplete() && last.isComplete()) || cb.isChecked();
+				boolean removed = setItemCompleted(last, completed);
 				// In an outline, completing an item can change the rows of its lists.
 				if (removed || !pos.showCompleted() || pos.current().showsSubitems()) {
 					finishEditing(viewedItem);
 					setup();
 				} else {
-					showCompletion(cb, k);
+					showCompletion(cb, k, rowName(r));
 				}
 			}
 		});
@@ -1834,11 +1836,12 @@ public class MainActivity extends Activity {
 	private ColorStateList normalTextColor;
 
 	/**
-	 * Show a completed item quietly, as the web app does: a gray box and gray, struck-out text.
-	 * An incomplete item's box is in the arrows' cyan, so that what is left to do stands out, or
-	 * red if the item or an incomplete descendant is past due.
+	 * Show the check box cb of a row whose first item is k, labeled name. A completed item is shown
+	 * quietly, as the web app does: a gray box and gray, struck-out text. An incomplete item's box
+	 * is in the arrows' cyan, so that what is left to do stands out, or red if the item or an
+	 * incomplete descendant is past due.
 	 */
-	private void showCompletion(CheckBox cb, Item k) {
+	private void showCompletion(CheckBox cb, Item k, String name) {
 		if (isFolder(k)) {
 			// Shared, which shows the user's shared lists, has the share icon in place of a box.
 			cb.setButtonDrawable(android.R.drawable.ic_menu_share);
@@ -1859,7 +1862,7 @@ public class MainActivity extends Activity {
 		cb.setTextColor(complete ? ColorStateList.valueOf(completedColor) : normalTextColor);
 		// A box whose name is being edited has no label.
 		if (cb.getTag() != k) return;
-		SpannableStringBuilder label = new SpannableStringBuilder(k.name());
+		SpannableStringBuilder label = new SpannableStringBuilder(name);
 		if (complete) label.setSpan(new StrikethroughSpan(), 0, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 		if (k.removeWhenComplete()) {
 			// A one-shot item, removed when complete, has a small raised circled 1 after its name,
@@ -1871,11 +1874,21 @@ public class MainActivity extends Activity {
 			label.setSpan(new SuperscriptSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 			label.setSpan(new RelativeSizeSpan(0.8f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 			label.setSpan(new ForegroundColorSpan(completedColor), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-			cb.setContentDescription(k.name() + ", removed when complete");
+			cb.setContentDescription(name + ", removed when complete");
 		} else {
 			cb.setContentDescription(null);
 		}
 		cb.setText(label);
+	}
+
+	/** Return the text of row r: the names of its items, joined by " : ". */
+	private static String rowName(Position.OutlineRow r) {
+		StringBuilder name = new StringBuilder();
+		for (Item item : r.items()) {
+			if (name.length() > 0) name.append(" : ");
+			name.append(item.name());
+		}
+		return name.toString();
 	}
 
 	/** Show the last item of route, whose items lead down from a child of the current item. */

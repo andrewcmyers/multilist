@@ -517,17 +517,29 @@ try {
   for (const name of ['Task 1', 'Task 3']) {
     await iphone.clickRow(name, '.opens');
     await iphone.add(`Under ${name}`);
+    await iphone.add(`Also under ${name}`);
     await iphone.click('#up');
   }
   const named = (name) => `Array.from(document.querySelectorAll("#rows .row")).find((r) => r.querySelector(".name").textContent === ${JSON.stringify(name)})`;
   await iphone.eval(`${named('Task 30')}.scrollIntoView({ block: "center" })`);
   const before = await iphone.eval(`${named('Task 30')}.getBoundingClientRect().top`);
   await iphone.click('#show-subitems');
-  await iphone.until('document.querySelectorAll("#rows .row").length === 42', 'expanding');
+  await iphone.until('document.querySelectorAll("#rows .row").length === 44', 'expanding');
   assert.ok(Math.abs(await iphone.eval(`${named('Task 30')}.getBoundingClientRect().top`) - before) < 2, 'Expanding keeps Task 30 in place');
   await iphone.click('#show-subitems');
   await iphone.until('document.querySelectorAll("#rows .row").length === 40', 'collapsing');
   assert.ok(Math.abs(await iphone.eval(`${named('Task 30')}.getBoundingClientRect().top`) - before) < 2, 'Collapsing keeps Task 30 in place');
+  // In the outline, an only child shares its parent's row, and the row's arrow opens the parent.
+  await iphone.clickRow('Task 5', '.opens');
+  await iphone.add('Only child');
+  await iphone.click('#up');
+  await iphone.click('#show-subitems');
+  await iphone.until(`Array.from(document.querySelectorAll("#rows .name")).some((n) => n.textContent === "Task 5 : Only child")`, 'the shared row');
+  await iphone.eval(`${named('Task 5 : Only child')}.scrollIntoView({ block: "center" })`);
+  await iphone.clickRow('Task 5 : Only child', '.opens');
+  assert.equal(await iphone.title(), 'Task 5');
+  await iphone.click('#up');
+  await iphone.click('#show-subitems');
   for (const page of [a, b, c, iphone]) {
     assert.deepEqual(page.errors.filter((error) => !refused.test(error)), [], `${page.name} reported errors`);
   }

@@ -60,17 +60,31 @@ class Outcome internal constructor(
  */
 @JsExport
 class Row internal constructor(
-    /** The row's name for actions: the IDs of the items from a child of the current item to this one, joined by "/". A child's key is its ID. */
+    /**
+     * The row's name for opening, editing, selecting, and removing its first item: the IDs of the
+     * items from a child of the current item to that one, joined by "/". A child's key is its ID.
+     */
     val key: String,
+    /** The row's name for its check box, which acts on its last item, as [key] names the first. */
+    val tapKey: String,
+    /** The ID of the row's first item. */
     val id: String,
+    /** The name of the row's first item. */
     val name: String,
+    /**
+     * The names of the row's items: its first item and, when the current item shows subitems,
+     * each only child after it, which share the row. They are shown joined by " : ".
+     */
+    val names: Array<String>,
     val completed: Boolean,
-    /** Whether some descendant is incomplete, so tapping the row opens it. */
+    /** Whether some descendant of the last item is incomplete, so tapping the row's check box opens it. */
     val hasIncompleteKids: Boolean,
+    /** Whether some descendant of the first item is incomplete, so the row's arrow, which opens it, stands out. */
+    val opensIncomplete: Boolean,
     val selected: Boolean,
     /** Whether the name is being edited in place. */
     val editing: Boolean,
-    /** Whether the item is removed when complete. */
+    /** Whether the last item is removed when complete. */
     val oneShot: Boolean,
     /** Whether this is the Shared item, which shows the lists the user has shared or added to it and has no check box. */
     val folder: Boolean,
@@ -80,7 +94,7 @@ class Row internal constructor(
     val found: Boolean,
     /** How far the row is indented: 0 for a child of the current item. */
     val depth: Int,
-    /** Whether the item has children that an earlier row shows, so they are not shown again here. */
+    /** Whether the last item has children that an earlier row shows, so they are not shown again here. */
     val repeated: Boolean,
 )
 
@@ -325,13 +339,15 @@ class MultiListApp @Throws(IllegalArgumentException::class) constructor(
         val found = position.found()
         for (row in position.outline()) {
             val item = row.item
+            val last = row.last()
             val folder = workspace.isFolder(item)
             rows.add(
                 Row(
-                    row.route.joinToString("/") { it.id().toString() }, item.id().toString(), item.name(), item.isComplete(),
-                    item.hasIncompleteKids(), workspace.isSelected(item), item === editing && row.depth() == 0,
-                    item.removeWhenComplete(), folder, !folder && position.isLate(dates, item, now), item === found,
-                    row.depth(), row.repeated && item.numKids() > 0,
+                    row.route.joinToString("/") { it.id().toString() }, row.lastRoute().joinToString("/") { it.id().toString() },
+                    item.id().toString(), item.name(), row.items().map { it.name() }.toTypedArray(), last.isComplete(),
+                    last.hasIncompleteKids(), item.hasIncompleteKids(), workspace.isSelected(item), item === editing && row.depth() == 0,
+                    last.removeWhenComplete(), folder, !folder && position.isLate(dates, item, now), item === found,
+                    row.depth(), row.repeated && last.hasTasks(),
                 ),
             )
         }
@@ -400,15 +416,15 @@ class MultiListApp @Throws(IllegalArgumentException::class) constructor(
         Outcome(e.message, false, null, null)
     }
 
-    /** Show the item of the row with [key]. */
+    /** Show the item that [key], a row's key, names. */
     fun open(key: String): Outcome = act { workspace.openAt(route(key)) }
 
     /** Show the parent of the current item. Requires that the current item is not the root. */
     fun up(): Outcome = act { workspace.up() }
 
     /**
-     * Respond to a tap on the check box of the row with [key]: open its item if it has incomplete
-     * descendants, and otherwise toggle its completion.
+     * Respond to a tap on the check box of the item that [key], a row's key or tap key, names: open
+     * it if it has incomplete descendants, and otherwise toggle its completion.
      */
     fun tap(key: String): Outcome = act { workspace.tapAt(route(key)) }
 

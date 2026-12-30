@@ -230,9 +230,9 @@ private struct RowView: View {
             // Every item opens, to show or add its children. The arrow stands out when some are incomplete.
             Button { store.open(row) } label: {
                 Image(systemName: "chevron.forward.circle")
-                    .symbolVariant(row.hasIncompleteKids ? .fill : .none)
+                    .symbolVariant(row.opensIncomplete ? .fill : .none)
                     .font(.title2)
-                    .foregroundStyle(row.hasIncompleteKids ? Color("Incomplete") : Color.secondary.opacity(0.6))
+                    .foregroundStyle(row.opensIncomplete ? Color("Incomplete") : Color.secondary.opacity(0.6))
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("Open \(row.name)")
@@ -271,7 +271,8 @@ extension RowView {
     /// The name, struck out when complete, and for a one-shot item, which is removed when
     /// complete, a small raised ①, like the +1 that adds one.
     fileprivate var nameText: Text {
-        let name = Text(row.name).strikethrough(row.completed)
+        // Only children share their parent's row, their names joined.
+        let name = Text(elements(row.names).map { $0 as String }.joined(separator: " : ")).strikethrough(row.completed)
         guard row.oneShot else { return name }
         return name + Text(" ") + Text(Image(systemName: "1.circle"))
             .font(.caption2)

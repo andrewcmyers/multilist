@@ -586,6 +586,8 @@ function drawRow(row: Row): HTMLLIElement {
   item.className = 'row';
   item.dataset.id = row.id;
   item.dataset.key = row.key;
+  // Only children share their parent's row, their names joined.
+  const label = row.names.join(' : ');
   if (row.depth > 0) item.style.setProperty('--depth', String(row.depth));
   if (row.completed) item.classList.add('completed');
   if (row.selected) item.classList.add('selected');
@@ -600,11 +602,11 @@ function drawRow(row: Row): HTMLLIElement {
     const check = document.createElement('input');
     check.type = 'checkbox';
     check.checked = row.completed;
-    check.setAttribute('aria-label', (row.hasIncompleteKids ? `Open ${row.name}` : `Complete ${row.name}`)
+    check.setAttribute('aria-label', (row.hasIncompleteKids ? `Open ${label}` : `Complete ${label}`)
       + (row.oneShot ? ', removed when complete' : ''));
     check.addEventListener('click', (event) => {
       event.preventDefault();
-      void perform(() => app.tap(row.key));
+      void perform(() => app.tap(row.tapKey));
     });
     item.append(check);
   }
@@ -635,7 +637,7 @@ function drawRow(row: Row): HTMLLIElement {
   } else {
     // As on the phone, the name acts like the check box; the arrow opens the item.
     // A one-shot item, removed when complete, has a small raised ① after its name (style.css).
-    const name = button(row.name, () => { void perform(() => app.tap(row.key)); }, row.oneShot ? 'name one-shot' : 'name');
+    const name = button(label, () => { void perform(() => app.tap(row.tapKey)); }, row.oneShot ? 'name one-shot' : 'name');
     if (row.oneShot) name.title = 'One-shot: removed when complete';
     item.append(name);
   }
@@ -662,7 +664,7 @@ function drawRow(row: Row): HTMLLIElement {
     item.append(more);
   }
   // Every item opens, to show or add its children. The arrow stands out when some are incomplete.
-  const opens = button('›', () => { void perform(() => app.open(row.key)); }, row.hasIncompleteKids ? 'opens active' : 'opens');
+  const opens = button('›', () => { void perform(() => app.open(row.key)); }, row.opensIncomplete ? 'opens active' : 'opens');
   opens.setAttribute('aria-label', `Open ${row.name}`);
   item.append(opens);
   return item;

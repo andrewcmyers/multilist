@@ -27,7 +27,7 @@ class OutlineTest {
 
     /** Return the rows of the current view as indented names, with "*" after a repeated item. */
     private fun MultiListApp.outline(): List<String> =
-        view().rows.map { "  ".repeat(it.depth) + it.name + if (it.repeated) "*" else "" }
+        view().rows.map { "  ".repeat(it.depth) + it.names.joinToString(" : ") + if (it.repeated) "*" else "" }
 
     /**
      * A list that shows subitems shows every descendant indented under its list, in display order,
@@ -43,7 +43,7 @@ class OutlineTest {
         app.openNamed("Packing")
         app.add("Electronics", "Socks")
         app.openNamed("Electronics")
-        app.add("Cable")
+        app.add("Cable", "Adapter")
         app.up()
         assertTrue(app.toggleSelected(app.row("Electronics").key).ok)
         app.up()
@@ -58,7 +58,7 @@ class OutlineTest {
         assertTrue(app.toggleShowSubitems().ok)
         assertTrue(app.view().showSubitems)
         assertEquals(
-            listOf("Packing", "  Electronics", "    Cable", "  Socks", "Before leaving", "  Electronics*", "  Water the plants"),
+            listOf("Packing", "  Electronics", "    Cable", "    Adapter", "  Socks", "Before leaving", "  Electronics*", "  Water the plants"),
             app.outline(),
         )
         val cable = app.row("Cable")
@@ -71,7 +71,9 @@ class OutlineTest {
 
         // Checking off an indented item completes it, and its lists that are then complete.
         assertTrue(app.tap(cable.key).ok)
-        assertTrue(app.row("Cable").completed && app.row("Electronics").completed)
+        assertTrue(app.row("Cable").completed && !app.row("Electronics").completed)
+        assertTrue(app.tap(app.row("Adapter").key).ok)
+        assertTrue(app.row("Adapter").completed && app.row("Electronics").completed)
         assertEquals("Trip", app.view().title.substringBefore("→"))
 
         // Hiding completed items hides them, and what is under them, at every level.
@@ -81,7 +83,8 @@ class OutlineTest {
 
         // Removing an indented row removes it from its own list, and the view stays.
         assertTrue(app.remove(app.row("Water the plants").key, false).ok)
-        assertEquals(listOf("Packing", "  Electronics", "    Cable", "  Socks", "Before leaving", "  Electronics*"), app.outline())
+        assertEquals(listOf("Packing", "  Electronics", "    Cable", "    Adapter", "  Socks", "Before leaving : Electronics*"), app.outline(),
+            "Before leaving now has only one child, which shares its row.")
 
         // Opening an indented row shows its item; that list does not show subitems.
         assertTrue(app.open(app.row("Cable").key).ok)
@@ -107,5 +110,52 @@ class OutlineTest {
         assertEquals(6, restored.view().rows.size)
         restored.openNamed("Packing")
         assertFalse(restored.view().showSubitems)
+    }
+
+    /**
+     * In an outline, an item with only one child, not counting annotations, shares its row with
+     * it, and so on down a chain of only children. The row's check box acts on its last item, which
+     * decides the row's completion, and its arrow and other actions on its first.
+     */
+    @Test
+    fun mergeOnlyChildren() {
+        val app = newApp()
+        app.add("Errands")
+        app.openNamed("Errands")
+        app.add("Post office", "Bank")
+        app.openNamed("Post office")
+        app.add("Stamps")
+        app.openNamed("Stamps")
+        app.add("Forever stamps")
+        assertTrue(app.newAnnotation("owner: agent-1").ok)
+        app.up()
+        app.up()
+        app.openNamed("Bank")
+        app.add("Deposit", "Withdraw")
+        app.up()
+
+        assertEquals(listOf("Post office", "Bank"), app.outline(), "Collapsed, every child has its own row.")
+        assertTrue(app.toggleShowSubitems().ok)
+        assertEquals(listOf("Post office : Stamps : Forever stamps", "Bank", "  Deposit", "  Withdraw"), app.outline())
+        val chain = app.view().rows[0]
+        assertEquals("Post office", chain.name)
+        assertEquals(chain.id, chain.key)
+        assertTrue(chain.tapKey.startsWith(chain.key + "/") && chain.tapKey.count { it == '/' } == 2)
+
+        // The check box checks off the last item, and the whole chain with it.
+        assertTrue(app.tap(chain.tapKey).ok)
+        assertEquals("Errands", app.view().title.substringBefore("→"))
+        assertTrue(app.view().rows[0].completed)
+        app.up()
+        assertFalse(app.view().rows.single().completed, "The bank's items are still open.")
+        app.openNamed("Errands")
+
+        // The arrow opens the first item, the one in the list shown, and selecting selects it.
+        assertTrue(app.open(app.view().rows[0].key).ok)
+        assertEquals("Post office", app.view().title.substringBefore("→"))
+        app.up()
+        assertTrue(app.toggleSelected(app.view().rows[0].key).ok)
+        assertTrue(app.view().rows[0].selected)
+        assertEquals("1 item", app.view().selection)
     }
 }

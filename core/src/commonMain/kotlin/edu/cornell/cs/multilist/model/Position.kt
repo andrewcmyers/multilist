@@ -251,37 +251,60 @@ class Position(private val model: Model) {
     /**
      * A row of the outline of the current item: [item], shown in the list [parent], reached from
      * the current item through [route], which starts with a child of the current item and ends
-     * with [item]. [repeated] means that [item] appears in an earlier row, so this row does not
-     * show its children.
+     * with [item]; then [chain], the items that share the row because each is the only child, not
+     * counting annotations, of the one before. [repeated] means that the row's last item appears
+     * in an earlier row, so this row does not show its children.
      */
     class OutlineRow internal constructor(
         @JvmField val item: Item,
         @JvmField val parent: Item,
         @JvmField val route: List<Item>,
         @JvmField val repeated: Boolean,
+        @JvmField val chain: List<Item>,
     ) {
         /** Return how far the row is indented: 0 for a child of the current item. */
         fun depth(): Int = route.size - 1
+
+        /** Return the row's last item, which decides its completion: the end of [chain], or [item] if the chain is empty. */
+        fun last(): Item = chain.lastOrNull() ?: item
+
+        /** Return the route from the current item to [last]. */
+        fun lastRoute(): List<Item> = route + chain
+
+        /** Return the items of the row, from [item] through [chain]. */
+        fun items(): List<Item> = listOf(item) + chain
     }
 
     /**
      * Return the rows to show for the current item: its children in display order, and, if it
-     * shows subitems, each child's descendants after it, in display order, to any depth. An item
-     * reached a second time gets a row, marked repeated, but its children are not shown again.
-     * Annotations are left out, and so are completed items, with what is under them, if the
-     * current item hides them, except for the found item.
+     * shows subitems, each child's descendants after it, in display order, to any depth. When it
+     * shows subitems, an item whose only child, not counting annotations, is not the Shared item
+     * shares its row with that child, and so on down. An item reached a second time gets a row,
+     * marked repeated, but its children are not shown again. Annotations are left out, and so are
+     * completed items, with what is under them, if the current item hides them, except for the
+     * found item.
      */
     fun outline(): List<OutlineRow> {
         val rows = ArrayList<OutlineRow>()
         val shown = HashSet<Item>()
         val hideCompleted = !current.showComplete()
+        val sharing = model.sharingIfPresent()
         fun visit(parent: Item, route: List<Item>) {
             for (child in parent.shownKids()) {
                 if (child.isAnnotation() || (hideCompleted && child.isComplete() && child !== found)) continue
                 val childRoute = route + listOf(child)
-                val repeated = !shown.add(child)
-                rows.add(OutlineRow(child, parent, childRoute, repeated))
-                if (current.showSubitems && !repeated) visit(child, childRoute)
+                var repeated = !shown.add(child)
+                val chain = ArrayList<Item>()
+                var last = child
+                while (current.showSubitems && !repeated && sharing?.isFolder(last) != true) {
+                    val tasks = last.shownKids().filter { !it.isAnnotation() }
+                    if (tasks.size != 1) break
+                    last = tasks[0]
+                    chain.add(last)
+                    repeated = !shown.add(last)
+                }
+                rows.add(OutlineRow(child, parent, childRoute, repeated, chain))
+                if (current.showSubitems && !repeated) visit(last, childRoute + chain)
             }
         }
         visit(current, emptyList())
