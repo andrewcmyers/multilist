@@ -251,8 +251,8 @@ class Position(private val model: Model) {
     /**
      * A row of the outline of the current item: [item], shown in the list [parent], reached from
      * the current item through [route], which starts with a child of the current item and ends
-     * with [item]; then [chain], the items that share the row because each is the only child, not
-     * counting annotations, of the one before. [repeated] means that the row's last item appears
+     * with [item]; then [chain], the items that share the row because each is the only child shown
+     * of the one before. [repeated] means that the row's last item appears
      * in an earlier row, so this row does not show its children.
      */
     class OutlineRow internal constructor(
@@ -278,8 +278,8 @@ class Position(private val model: Model) {
     /**
      * Return the rows to show for the current item: its children in display order, and, if it
      * shows subitems, each child's descendants after it, in display order, to any depth. When it
-     * shows subitems, an item whose only child, not counting annotations, is not the Shared item
-     * shares its row with that child, and so on down. An item reached a second time gets a row,
+     * shows subitems, an item other than the Shared item that has only one child shown shares its
+     * row with that child, and so on down. An item reached a second time gets a row,
      * marked repeated, but its children are not shown again. Annotations are left out, and so are
      * completed items, with what is under them, if the current item hides them, except for the
      * found item.
@@ -297,7 +297,7 @@ class Position(private val model: Model) {
                 val chain = ArrayList<Item>()
                 var last = child
                 while (current.showSubitems && !repeated && sharing?.isFolder(last) != true) {
-                    val tasks = last.shownKids().filter { !it.isAnnotation() }
+                    val tasks = last.shownKids().filter { !it.isAnnotation() && !(hideCompleted && it.isComplete()) }
                     if (tasks.size != 1) break
                     last = tasks[0]
                     chain.add(last)

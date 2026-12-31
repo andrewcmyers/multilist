@@ -78,7 +78,8 @@ class OutlineTest {
 
         // Hiding completed items hides them, and what is under them, at every level.
         assertTrue(app.toggleShowCompleted().ok)
-        assertEquals(listOf("Packing", "  Socks", "Before leaving", "  Water the plants"), app.outline())
+        assertEquals(listOf("Packing : Socks", "Before leaving : Water the plants"), app.outline(),
+            "Each list has one item left to show, which shares its row.")
         assertTrue(app.toggleShowCompleted().ok)
 
         // Removing an indented row removes it from its own list, and the view stays.
@@ -113,8 +114,8 @@ class OutlineTest {
     }
 
     /**
-     * In an outline, an item with only one child, not counting annotations, shares its row with
-     * it, and so on down a chain of only children. The row's check box acts on its last item, which
+     * In an outline, an item with only one child shown shares its row with it, and so on down a
+     * chain of only children. The row's check box acts on its last item, which
      * decides the row's completion, and its arrow and other actions on its first.
      */
     @Test
@@ -149,6 +150,18 @@ class OutlineTest {
         app.up()
         assertFalse(app.view().rows.single().completed, "The bank's items are still open.")
         app.openNamed("Errands")
+
+        // With completed items hidden, an item with one child left to show shares its row with it.
+        app.openNamed("Bank")
+        assertTrue(app.tap(app.row("Deposit").key).ok)
+        app.up()
+        assertEquals(listOf("Post office : Stamps : Forever stamps", "Bank", "  Deposit", "  Withdraw"), app.outline())
+        assertTrue(app.toggleShowCompleted().ok)
+        assertEquals(listOf("Bank : Withdraw"), app.outline())
+        assertTrue(app.tap(app.view().rows[0].tapKey).ok)
+        assertTrue(app.view().rows.isEmpty(), "Checking off Withdraw completed the bank, which is hidden too.")
+        assertTrue(app.toggleShowCompleted().ok)
+        assertEquals(listOf("Post office : Stamps : Forever stamps", "Bank", "  Deposit", "  Withdraw"), app.outline())
 
         // The arrow opens the first item, the one in the list shown, and selecting selects it.
         assertTrue(app.open(app.view().rows[0].key).ok)

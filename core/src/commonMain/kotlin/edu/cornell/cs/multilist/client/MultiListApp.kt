@@ -73,7 +73,7 @@ class Row internal constructor(
     val name: String,
     /**
      * The names of the row's items: its first item and, when the current item shows subitems,
-     * each only child after it, which share the row. They are shown joined by " : ".
+     * each only child shown after it, which share the row. They are shown joined by " : ".
      */
     val names: Array<String>,
     val completed: Boolean,

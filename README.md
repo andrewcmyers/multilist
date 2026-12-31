@@ -66,8 +66,8 @@ shown only the first time; later it says "shown above". Items in the outline
 can be checked off, opened, selected, edited, and removed from their own lists
 where they are shown.
 
-To save space, an item in the outline whose only child is not an annotation
-shares its line with that child, their names separated by a colon, and so on
+To save space, an item in the outline with only one child shown shares its line
+with that child, their names separated by a colon, and so on
 down a chain of only children. The line's checkbox checks off the last item,
 which completes the whole chain; its arrow and its other actions act on the first
 item, the one in the list shown.
