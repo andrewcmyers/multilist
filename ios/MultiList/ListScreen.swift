@@ -1,4 +1,4 @@
-// The app's one screen: the current item's children, with its note and due date, the controls
+// The app's one screen: the current item's children, then its note and due date, the controls
 // for adding and changing items, and the menu. Opening an item shows its children here, and Up
 // (or swiping from the left edge) goes back to its parent.
 
@@ -21,7 +21,6 @@ struct ListScreen: View {
                         }
                         .foregroundStyle(Color("Late"))
                     }
-                    if !store.view.isRoot && !store.view.folder { DetailsSection() }
                     Section {
                         ForEach(store.rows, id: \.key) { RowView(row: $0) }
                         if store.rows.isEmpty {
@@ -29,6 +28,8 @@ struct ListScreen: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    // The note and due date are used less often than the items, so they come after them.
+                    if !store.view.isRoot && !store.view.folder { DetailsSection() }
                 }
                 .listStyle(.plain)
                 .onChange(of: store.view.id) { left, _ in

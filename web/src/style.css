@@ -157,7 +157,7 @@ main { padding: 0.5rem 0.75rem 2rem; }
 [hidden] { display: none !important; }
 .banner span { flex: 1; min-width: 8rem; }
 
-#details { margin-bottom: 0.5rem; }
+#details { margin-top: 1rem; }
 #details label { display: block; color: var(--muted); font-size: 0.875rem; }
 
 #note {
